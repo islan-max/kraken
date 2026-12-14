@@ -29,6 +29,17 @@ fn main() {
         kraken_dock::print_apps();
         return;
     }
+    let args: Vec<String> = std::env::args().collect();
+    if cfg!(debug_assertions) && args.get(1).is_some_and(|a| a == "--desenhar") {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let mouse = args.get(3).and_then(|v| v.parse().ok());
+        let light = args.iter().any(|a| a == "claro");
+        kraken_dock::render_sample(args.get(2).map_or("doca.bmp", |s| s.as_str()), mouse, light);
+        return;
+    }
     // `kraken --sair`: asks the running kraken to close cleanly.
     if std::env::args().any(|a| a == "--sair") {
         kraken_dock::ask_running_to_quit();

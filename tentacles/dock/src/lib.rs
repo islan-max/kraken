@@ -37,7 +37,7 @@ use windows::core::BOOL;
 
 use apps::AppGroup;
 use icons::IconCache;
-use render::{IconView, Metrics};
+use render::{IconView, Metrics, Theme};
 use taskbar::NativeTaskbar;
 
 const CLASS: &str = "KrakenDock";
@@ -48,6 +48,7 @@ const REFRESH_MS: u32 = 250;
 const TICK_MS: u32 = 40;
 const ANIM_MS: u32 = 15;
 const SLIDE_SECS: f32 = 0.18;
+const ZOOM_SECS: f32 = 0.14;
 const PREVIEW_DELAY: Duration = Duration::from_millis(350);
 const VOLUME_HINT: Duration = Duration::from_millis(1200);
 const BOUNCE: Duration = Duration::from_millis(1600);
@@ -101,6 +102,12 @@ struct DockWin {
     /// Resizing by the edge: mouse x on screen, icon size and width at the start, and which edge
     /// (-1 left, 1 right).
     resize: Option<(i32, f32, i32, i32)>,
+    /// Mouse x in the window for the hover wave, and how open the wave is (0–1).
+    mouse_x: Option<f32>,
+    zoom: f32,
+    /// Icon positions (left x, size) and panel (left x, width) of the last drawing.
+    slots: Vec<(f32, f32)>,
+    panel: (f32, f32),
     volume_hint: Option<(String, f32, Instant)>,
 }
 
@@ -116,6 +123,7 @@ struct State {
     kb_hook: Option<HHOOK>,
     /// Icon size in logical pixels, chosen by dragging the dock's edge.
     icon_size: f32,
+    theme: render::Theme,
 }
 
 thread_local! {
@@ -160,6 +168,7 @@ impl Tentacle for Dock {
                 menu_open: false,
                 kb_hook,
                 icon_size: load_icon_size(),
+                theme: read_theme(),
             })
         });
         rebuild_docks();
@@ -240,6 +249,74 @@ pub fn print_apps() {
             }
         }
     }
+}
+
+/// `kraken --desenhar <arquivo.bmp> [mouse 0–1] [claro]` (só na versão de teste): desenha a dock do
+/// monitor principal num arquivo, com a onda aberta no ponto pedido.
+pub fn render_sample(path: &str, mouse: Option<f32>, light: bool) {
+    let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTONEAREST) };
+    let scale = scale_of(monitor);
+    let m = Metrics::new(scale, load_icon_size());
+    let groups = apps::groups_on(monitor);
+    let mut cache = IconCache::default();
+    let imgs: Vec<_> = groups
+        .iter()
+        .map(|g| {
+            (
+                cache.get(&g.exe, m.icon).clone(),
+                cache.get(&g.exe, m.hover_icon).clone(),
+            )
+        })
+        .collect();
+    let views: Vec<IconView> = imgs
+        .iter()
+        .enumerate()
+        .map(|(i, (img, big))| IconView {
+            img,
+            big,
+            focused: i == 0,
+            lift: 0.0,
+            alert: (i == 2).then_some(ATTENTION),
+            progress: (i == 1).then_some((0.6, PROGRESS_NORMAL)),
+            volume: None,
+        })
+        .collect();
+    let w = m.window_width(views.len()) as f32;
+    let row = m.layout(views.len(), None, 0.0);
+    let (a, b) = (row.panel.0, row.panel.0 + row.panel.1);
+    let layout = m.layout(views.len(), mouse.map(|f| a + (b - a) * f), 1.0);
+    let theme = Theme::new(light, read_theme().accent);
+    let c = render::draw(&m, &views, &layout, &theme);
+    let _ = w;
+    // BMP with a checker background so transparency shows.
+    let mut px = Vec::with_capacity(c.w * c.h * 4);
+    for y in (0..c.h).rev() {
+        for x in 0..c.w {
+            let bg = if (x / 12 + y / 12) % 2 == 0 {
+                200u32
+            } else {
+                90
+            };
+            let o = (y * c.w + x) * 4;
+            let a = c.px[o + 3] as u32;
+            for k in 0..3 {
+                px.push((c.px[o + k] as u32 + bg * (255 - a) / 255) as u8);
+            }
+            px.push(255);
+        }
+    }
+    let mut f = Vec::new();
+    let size = 54 + px.len() as u32;
+    f.extend_from_slice(b"BM");
+    f.extend_from_slice(&size.to_le_bytes());
+    f.extend_from_slice(&[0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
+    f.extend_from_slice(&(c.w as i32).to_le_bytes());
+    f.extend_from_slice(&(c.h as i32).to_le_bytes());
+    f.extend_from_slice(&[1, 0, 32, 0, 0, 0, 0, 0]);
+    f.extend_from_slice(&(px.len() as u32).to_le_bytes());
+    f.extend_from_slice(&[0u8; 16]);
+    f.extend_from_slice(&px);
+    let _ = std::fs::write(path, f);
 }
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -343,6 +420,10 @@ fn rebuild_docks() {
                 press: None,
                 dragging: false,
                 resize: None,
+                mouse_x: None,
+                zoom: 0.0,
+                slots: Vec::new(),
+                panel: (0.0, 0.0),
                 volume_hint: None,
             })
         });
@@ -419,9 +500,11 @@ fn paint(i: usize) {
             docks,
             icons,
             attention,
+            theme,
             ..
         } = st;
         let d = &mut docks[i];
+        let fg = unsafe { GetForegroundWindow() };
         if d.groups.is_empty() {
             if d.shown {
                 unsafe {
@@ -432,16 +515,21 @@ fn paint(i: usize) {
             return;
         }
         let now = Instant::now();
-        let imgs: Vec<icons::Image> = d
+        let imgs: Vec<(icons::Image, icons::Image)> = d
             .groups
             .iter()
-            .map(|g| icons.get(&g.exe, d.metrics.icon).clone())
+            .map(|g| {
+                (
+                    icons.get(&g.exe, d.metrics.icon).clone(),
+                    icons.get(&g.exe, d.metrics.hover_icon).clone(),
+                )
+            })
             .collect();
         let views: Vec<IconView> = d
             .groups
             .iter()
             .zip(imgs.iter())
-            .map(|(g, img)| {
+            .map(|(g, (img, big))| {
                 let since = g
                     .windows
                     .iter()
@@ -473,23 +561,27 @@ fn paint(i: usize) {
                     progress::INDETERMINATE => (1.0, PROGRESS_BUSY),
                     _ => (p.value, PROGRESS_NORMAL),
                 });
-                // The dot tells what the app wants: red for an error, amber for attention.
-                let dot = if prog.is_some_and(|p| p.state == progress::ERROR) {
+                // The line under the icon tells what the app wants: red error, amber attention.
+                let alert = if prog.is_some_and(|p| p.state == progress::ERROR) {
                     Some(PROGRESS_ERROR)
                 } else {
                     since.map(|_| ATTENTION)
                 };
                 IconView {
                     img,
+                    big,
+                    focused: g.windows.contains(&fg),
                     lift,
-                    dot,
+                    alert,
                     progress,
                     volume,
                 }
             })
             .collect();
-        let hover = if d.dragging { None } else { d.hover };
-        let canvas = render::draw(&d.metrics, &views, hover);
+        let layout = d.metrics.layout(views.len(), d.mouse_x, d.zoom);
+        let canvas = render::draw(&d.metrics, &views, &layout, theme);
+        d.slots = layout.slots;
+        d.panel = layout.panel;
 
         let r = d.mon_rect;
         let (w, h) = (canvas.w as i32, canvas.h as i32);
@@ -594,9 +686,9 @@ fn panel_rect(d: &DockWin) -> RECT {
     let m = &d.metrics;
     let bottom = d.pos.1 + d.size.1 - m.bottom as i32;
     RECT {
-        left: d.pos.0,
+        left: d.pos.0 + d.panel.0 as i32,
         top: bottom - m.panel_height() as i32,
-        right: d.pos.0 + d.size.0,
+        right: d.pos.0 + (d.panel.0 + d.panel.1) as i32,
         bottom,
     }
 }
@@ -746,15 +838,89 @@ fn tick() {
             None => {}
         }
     }
-    if animate && let Some(h) = first_dock() {
+    if animate {
+        start_anim();
+    }
+}
+
+fn start_anim() {
+    if let Some(h) = first_dock() {
         unsafe { SetTimer(Some(h), TIMER_ANIM, ANIM_MS, None) };
     }
+}
+
+/// Light or dark like the Windows taskbar, with the Windows accent colour.
+fn read_theme() -> Theme {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RegGetValueW,
+    };
+    let mut light = 0u32;
+    let mut size = 4u32;
+    let key = WideStr::new(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = WideStr::new("SystemUsesLightTheme");
+    unsafe {
+        let _ = RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.pcwstr(),
+            name.pcwstr(),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut light as *mut _ as *mut _),
+            Some(&mut size),
+        );
+    }
+    // Accent palette of Windows: 8 RGBA colours from lightest to darkest. Like the taskbar, a
+    // light shade on the dark theme and a dark shade on the light one.
+    let mut palette = [0u8; 32];
+    let mut psize = 32u32;
+    let pkey = WideStr::new(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent");
+    let pname = WideStr::new("AccentPalette");
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            pkey.pcwstr(),
+            pname.pcwstr(),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(palette.as_mut_ptr() as *mut _),
+            Some(&mut psize),
+        )
+    }
+    .is_ok()
+        && psize >= 32;
+    let accent = if ok {
+        let i = if light == 1 { 4 } else { 1 } * 4;
+        [palette[i + 2], palette[i + 1], palette[i]]
+    } else {
+        [215, 120, 0]
+    };
+    Theme::new(light == 1, accent)
 }
 
 /// One animation frame of the slide in/out.
 fn animate() {
     let step = ANIM_MS as f32 / 1000.0 / SLIDE_SECS;
     let mut busy = false;
+    let zstep = ANIM_MS as f32 / 1000.0 / ZOOM_SECS;
+    let mut repaint = Vec::new();
+    with_state(|st| {
+        for (i, d) in st.docks.iter_mut().enumerate() {
+            let wave = d.tracking && !d.dragging && d.resize.is_none() && d.slide == 0.0;
+            let zt = if wave { 1.0 } else { 0.0 };
+            if d.zoom != zt {
+                d.zoom = if zt > d.zoom {
+                    (d.zoom + zstep).min(1.0)
+                } else {
+                    (d.zoom - zstep).max(0.0)
+                };
+                repaint.push(i);
+                busy = true;
+            }
+        }
+    });
+    for i in repaint {
+        paint(i);
+    }
     with_state(|st| {
         for d in st.docks.iter_mut() {
             let target = if d.hidden_target { 1.0 } else { 0.0 };
@@ -789,7 +955,8 @@ fn show_preview(i: usize, g: usize) {
         let d = &docks[i];
         let group = d.groups.get(g)?;
         let m = &d.metrics;
-        let anchor = d.pos.0 + (m.icon_x(g) + m.icon / 2) as i32;
+        let (sx, size) = d.slots.get(g).copied().unwrap_or_default();
+        let anchor = d.pos.0 + (sx + size / 2.0) as i32;
         let bottom = panel_rect(d).top - (8.0 * d.scale) as i32;
         let icon = icons.get(&group.exe, m.icon).clone();
         Some((
@@ -817,10 +984,14 @@ fn edge_at(d: &DockWin, x: i32) -> Option<i32> {
     if d.groups.is_empty() {
         return None;
     }
-    let m = &d.metrics;
-    let first = m.icon_x(0) as i32;
-    let last = (m.icon_x(d.groups.len() - 1) + m.icon) as i32;
-    if x < first {
+    let (Some(f), Some(l)) = (d.slots.first(), d.slots.last()) else {
+        return None;
+    };
+    let (first, last) = (f.0 as i32, (l.0 + l.1) as i32);
+    let (left, right) = (d.panel.0 as i32, (d.panel.0 + d.panel.1) as i32);
+    if x < left || x >= right {
+        None
+    } else if x < first {
         Some(-1)
     } else if x >= last {
         Some(1)
@@ -878,18 +1049,27 @@ fn set_icon_size(size: f32) {
 
 /// Icon under a point in window coordinates.
 fn hit(d: &DockWin, x: i32) -> Option<usize> {
-    (0..d.groups.len()).find(|&i| {
-        let left = d.metrics.icon_x(i) as i32 - (d.metrics.gap / 2) as i32;
-        let right = left + (d.metrics.icon + d.metrics.gap) as i32;
-        x >= left && x < right
-    })
+    let half = d.metrics.gap as f32 / 2.0;
+    let x = x as f32;
+    d.slots
+        .iter()
+        .take(d.groups.len())
+        .position(|&(left, size)| x >= left - half && x < left + size + half)
 }
 
 /// Slot a dragged icon falls into (clamped to the ends).
 fn slot(d: &DockWin, x: i32) -> usize {
-    let step = (d.metrics.icon + d.metrics.gap) as i32;
-    let first = d.metrics.icon_x(0) as i32;
-    (((x - first) / step.max(1)).max(0) as usize).min(d.groups.len().saturating_sub(1))
+    let x = x as f32;
+    d.slots
+        .iter()
+        .take(d.groups.len())
+        .enumerate()
+        .min_by(|a, b| {
+            let da = (a.1.0 + a.1.1 / 2.0 - x).abs();
+            let db = (b.1.0 + b.1.1 / 2.0 - x).abs();
+            da.total_cmp(&db)
+        })
+        .map_or(0, |(i, _)| i)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -920,6 +1100,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let had = d.hover.take().is_some();
                     had && !d.dragging
                 });
+                start_anim();
                 if repaint == Some(true) {
                     paint(i);
                 }
@@ -1024,6 +1205,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
+            let theme = read_theme();
+            with_state(|st| st.theme = theme);
+            repaint_all();
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
         WM_SETCURSOR => {
             let mut pt = POINT::default();
             unsafe {
@@ -1104,14 +1291,17 @@ fn on_mouse_move(hwnd: HWND, x: i32) {
                 return false;
             }
         }
+        let moved = d.mouse_x != Some(x as f32);
+        d.mouse_x = Some(x as f32);
         let h = hit(d, x);
         if h != d.hover {
             d.hover = h;
             d.hover_since = Instant::now();
             return true;
         }
-        false
+        moved && d.zoom > 0.0
     });
+    start_anim();
     if with_state(|st| st.docks[i].dragging).unwrap_or(false) {
         preview::hide();
     }
@@ -1186,9 +1376,8 @@ fn on_shell_event(code: u32, hwnd: HWND) {
             }
         }
         HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED => {
-            if with_state(|st| st.attention.remove(&(hwnd.0 as isize)).is_some()).unwrap_or(false) {
-                repaint_all();
-            }
+            with_state(|st| st.attention.remove(&(hwnd.0 as isize)));
+            repaint_all();
         }
         HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED => refresh_all(false),
         _ => {}
