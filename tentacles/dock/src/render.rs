@@ -17,14 +17,16 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    pub fn for_scale(scale: f32) -> Self {
-        let px = |v: f32| (v * scale).round() as usize;
+    /// `icon` is the icon size in logical pixels (48 by default); everything else follows it.
+    pub fn new(scale: f32, icon: f32) -> Self {
+        let k = icon / 48.0;
+        let px = |v: f32| (v * scale * k).round() as usize;
         Metrics {
             icon: px(48.0),
             hover_icon: px(56.0),
             gap: px(10.0),
             pad: px(9.0),
-            radius: 16.0 * scale,
+            radius: 16.0 * scale * k,
             bottom: px(6.0),
             headroom: px(18.0),
         }

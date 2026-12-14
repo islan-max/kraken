@@ -98,6 +98,9 @@ struct DockWin {
     revealed: bool,
     press: Option<(usize, i32)>,
     dragging: bool,
+    /// Resizing by the edge: mouse x on screen, icon size and width at the start, and which edge
+    /// (-1 left, 1 right).
+    resize: Option<(i32, f32, i32, i32)>,
     volume_hint: Option<(String, f32, Instant)>,
 }
 
@@ -111,6 +114,8 @@ struct State {
     attention: HashMap<isize, Instant>,
     menu_open: bool,
     kb_hook: Option<HHOOK>,
+    /// Icon size in logical pixels, chosen by dragging the dock's edge.
+    icon_size: f32,
 }
 
 thread_local! {
@@ -154,6 +159,7 @@ impl Tentacle for Dock {
                 attention: HashMap::new(),
                 menu_open: false,
                 kb_hook,
+                icon_size: load_icon_size(),
             })
         });
         rebuild_docks();
@@ -311,13 +317,14 @@ fn rebuild_docks() {
         let Ok(hwnd) = hwnd else { continue };
         first.get_or_insert(hwnd);
         let scale = scale_of(monitor);
+        let icon_size = with_state(|st| st.icon_size).unwrap_or(DEFAULT_ICON);
         with_state(|st| {
             st.docks.push(DockWin {
                 hwnd,
                 monitor,
                 mon_rect: monitor_rect(monitor),
                 scale,
-                metrics: Metrics::for_scale(scale),
+                metrics: Metrics::new(scale, icon_size),
                 groups: Vec::new(),
                 order: Vec::new(),
                 hover: None,
@@ -331,6 +338,7 @@ fn rebuild_docks() {
                 revealed: false,
                 press: None,
                 dragging: false,
+                resize: None,
                 volume_hint: None,
             })
         });
@@ -667,7 +675,7 @@ fn tick() {
                         };
                         contains(&band, pt)
                     }));
-            let keep = over_dock || over_preview || d.dragging || menu_open;
+            let keep = over_dock || over_preview || d.dragging || d.resize.is_some() || menu_open;
             let full = fullscreen_on(d);
             if at_edge && !full {
                 d.revealed = true;
@@ -795,6 +803,70 @@ fn dock_index(hwnd: HWND) -> Option<usize> {
     with_state(|st| st.docks.iter().position(|d| d.hwnd == hwnd)).flatten()
 }
 
+/// The edge strip of the panel under x (window coordinates): -1 left, 1 right.
+fn edge_at(d: &DockWin, x: i32) -> Option<i32> {
+    if d.groups.is_empty() {
+        return None;
+    }
+    let m = &d.metrics;
+    let first = m.icon_x(0) as i32;
+    let last = (m.icon_x(d.groups.len() - 1) + m.icon) as i32;
+    if x < first {
+        Some(-1)
+    } else if x >= last {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+fn cursor_x() -> i32 {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    pt.x
+}
+
+const DEFAULT_ICON: f32 = 48.0;
+const MIN_ICON: f32 = 28.0;
+const MAX_ICON: f32 = 96.0;
+
+fn icon_size_file() -> std::path::PathBuf {
+    kraken_core::log::data_dir().join("tamanho-dock.txt")
+}
+
+fn load_icon_size() -> f32 {
+    std::fs::read_to_string(icon_size_file())
+        .ok()
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .map_or(DEFAULT_ICON, |v| v.clamp(MIN_ICON, MAX_ICON))
+}
+
+fn save_icon_size() {
+    if let Some(v) = with_state(|st| st.icon_size) {
+        let _ = std::fs::write(icon_size_file(), format!("{v}"));
+    }
+}
+
+/// Changes the icon size of every dock (snapped to 2 px steps) and redraws them.
+fn set_icon_size(size: f32) {
+    let size = ((size / 2.0).round() * 2.0).clamp(MIN_ICON, MAX_ICON);
+    let changed = with_state(|st| {
+        if st.icon_size == size {
+            return false;
+        }
+        st.icon_size = size;
+        for d in &mut st.docks {
+            d.metrics = Metrics::new(d.scale, size);
+        }
+        true
+    });
+    if changed == Some(true) {
+        repaint_all();
+    }
+}
+
 /// Icon under a point in window coordinates.
 fn hit(d: &DockWin, x: i32) -> Option<usize> {
     (0..d.groups.len()).find(|&i| {
@@ -847,10 +919,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LBUTTONDOWN => {
             if let Some(i) = dock_index(hwnd) {
+                let icon_size = with_state(|st| st.icon_size).unwrap_or(DEFAULT_ICON);
                 with_state(|st| {
                     let d = &mut st.docks[i];
-                    d.press = hit(d, x).map(|g| (g, x));
+                    if let Some(side) = edge_at(d, x) {
+                        d.resize = Some((cursor_x(), icon_size, side, d.size.0));
+                        if cfg!(debug_assertions) {
+                            info!(
+                                "redimensionar: lado {side}, x {}, largura {}",
+                                cursor_x(),
+                                d.size.0
+                            );
+                        }
+                    } else {
+                        d.press = hit(d, x).map(|g| (g, x));
+                    }
                 });
+                preview::hide();
                 unsafe { SetCapture(hwnd) };
             }
             LRESULT(0)
@@ -862,6 +947,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let Some(i) = dock_index(hwnd) else {
                 return LRESULT(0);
             };
+            if let Some(Some(_)) = with_state(|st| st.docks[i].resize.take()) {
+                save_icon_size();
+                return LRESULT(0);
+            }
             let click = with_state(|st| {
                 let d = &mut st.docks[i];
                 let was_drag = std::mem::take(&mut d.dragging);
@@ -902,12 +991,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_CAPTURECHANGED => {
             if let Some(i) = dock_index(hwnd) {
-                let was = with_state(|st| {
+                let (was, resized) = with_state(|st| {
                     let d = &mut st.docks[i];
                     d.press = None;
-                    std::mem::take(&mut d.dragging)
-                });
-                if was == Some(true) {
+                    (std::mem::take(&mut d.dragging), d.resize.take().is_some())
+                })
+                .unwrap_or_default();
+                if resized {
+                    save_icon_size();
+                }
+                if was {
                     paint(i);
                 }
             }
@@ -922,6 +1015,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_SETCURSOR => {
+            let mut pt = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut pt);
+                let _ = ScreenToClient(hwnd, &mut pt);
+            }
+            let on_edge = dock_index(hwnd)
+                .and_then(|i| {
+                    with_state(|st| {
+                        st.docks[i].resize.is_some() || edge_at(&st.docks[i], pt.x).is_some()
+                    })
+                })
+                .unwrap_or(false);
+            if on_edge {
+                unsafe {
+                    if let Ok(c) = LoadCursorW(None, IDC_SIZEWE) {
+                        SetCursor(Some(c));
+                    }
+                }
+                return LRESULT(1);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
         _ => {
             let (created, shell) =
                 with_state(|st| (st.taskbar_created, st.shell_hook)).unwrap_or((0, 0));
@@ -940,6 +1056,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 fn on_mouse_move(hwnd: HWND, x: i32) {
     let Some(i) = dock_index(hwnd) else { return };
+    if let Some(Some((start_x, start_icon, side, start_w))) = with_state(|st| st.docks[i].resize) {
+        // The dock stays centred, so each pixel the edge moves out grows it by two.
+        let grow = (cursor_x() - start_x) * side * 2;
+        let size = start_icon * (start_w + grow) as f32 / start_w.max(1) as f32;
+        set_icon_size(size);
+        return;
+    }
     let repaint = with_state(|st| {
         let d = &mut st.docks[i];
         if !d.tracking {
