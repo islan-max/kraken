@@ -48,8 +48,15 @@ const TIMER_ANIM: usize = 3;
 const REFRESH_MS: u32 = 250;
 const TICK_MS: u32 = 40;
 const ANIM_MS: u32 = 15;
-const SLIDE_SECS: f32 = 0.18;
-const ZOOM_SECS: f32 = 0.14;
+// Timings measured on MyDockFinder (2026-12-14): it shows ~250 ms after the mouse reaches the
+// edge and slides in over ~150 ms, slowing down at the end; it hides ~200 ms after the mouse
+// leaves, almost at once. The hover zoom is nearly instant.
+const SLIDE_IN_SECS: f32 = 0.13;
+const SLIDE_OUT_SECS: f32 = 0.06;
+// Ours are a bit shorter: the auto-hide check itself runs every 40 ms.
+const REVEAL_DELAY: Duration = Duration::from_millis(200);
+const HIDE_DELAY: Duration = Duration::from_millis(140);
+const ZOOM_SECS: f32 = 0.08;
 const PREVIEW_DELAY: Duration = Duration::from_millis(350);
 const VOLUME_HINT: Duration = Duration::from_millis(1200);
 const BOUNCE: Duration = Duration::from_millis(1600);
@@ -98,6 +105,9 @@ struct DockWin {
     hidden_target: bool,
     /// The mouse touched the bottom edge: stay visible while it is over the dock.
     revealed: bool,
+    /// Since when the mouse is at the bottom edge, and since when it left the revealed dock.
+    edge_since: Option<Instant>,
+    leave_since: Option<Instant>,
     press: Option<(usize, i32)>,
     dragging: bool,
     /// Resizing by the edge: mouse x on screen, icon size and width at the start, and which edge
@@ -277,7 +287,7 @@ pub fn render_sample(path: &str, mouse: Option<f32>, light: bool) {
         .map(|(i, (img, big))| IconView {
             img,
             big,
-            focused: i == 0,
+            hovered: mouse.is_some() && i == 1,
             lift: 0.0,
             alert: (i == 2).then_some(ATTENTION),
             progress: (i == 1).then_some((0.6, PROGRESS_NORMAL)),
@@ -420,6 +430,8 @@ fn rebuild_docks() {
                 slide: 0.0,
                 hidden_target: false,
                 revealed: false,
+                edge_since: None,
+                leave_since: None,
                 press: None,
                 dragging: false,
                 resize: None,
@@ -496,9 +508,10 @@ fn refresh_all(force: bool) {
     progress::keep_in_front();
 }
 
-fn smoothstep(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+/// How far down the dock is for a slide value: coming up it slows down at the end, going down
+/// it speeds up.
+fn ease(t: f32) -> f32 {
+    t.clamp(0.0, 1.0).powi(3)
 }
 
 /// Draws dock `i` and places it at the bottom center of its monitor (moved down while hiding).
@@ -512,7 +525,6 @@ fn paint(i: usize) {
             ..
         } = st;
         let d = &mut docks[i];
-        let fg = unsafe { GetForegroundWindow() };
         if d.groups.is_empty() {
             if d.shown {
                 unsafe {
@@ -538,7 +550,8 @@ fn paint(i: usize) {
             .groups
             .iter()
             .zip(imgs.iter())
-            .map(|(g, (img, big))| {
+            .enumerate()
+            .map(|(gi, (g, (img, big)))| {
                 let since = g
                     .windows
                     .iter()
@@ -579,7 +592,7 @@ fn paint(i: usize) {
                 IconView {
                     img,
                     big,
-                    focused: g.windows.contains(&fg),
+                    hovered: d.hover == Some(gi) && !d.dragging,
                     lift,
                     alert,
                     progress,
@@ -604,7 +617,7 @@ fn paint(i: usize) {
         let y = r.bottom - h;
         d.size = (w, h);
         d.pos = (x, y);
-        let offset = (smoothstep(d.slide) * (h + 2) as f32).round() as i32;
+        let offset = (ease(d.slide) * (h + 2) as f32).round() as i32;
         update_layered(d.hwnd, x, y + offset, &canvas);
         set_visible(d);
         sync_glass(d);
@@ -613,7 +626,7 @@ fn paint(i: usize) {
 
 /// Keeps the glass under the panel, following the slide.
 fn sync_glass(d: &mut DockWin) {
-    let offset = (smoothstep(d.slide) * (d.size.1 + 2) as f32).round() as i32;
+    let offset = (ease(d.slide) * (d.size.1 + 2) as f32).round() as i32;
     let mut r = panel_rect(d);
     r.top += offset;
     r.bottom += offset;
@@ -636,7 +649,7 @@ fn set_visible(d: &mut DockWin) {
 
 /// Moves dock `i` according to its slide value without redrawing it.
 fn place(d: &mut DockWin) {
-    let offset = (smoothstep(d.slide) * (d.size.1 + 2) as f32).round() as i32;
+    let offset = (ease(d.slide) * (d.size.1 + 2) as f32).round() as i32;
     unsafe {
         let _ = SetWindowPos(
             d.hwnd,
@@ -808,11 +821,23 @@ fn tick() {
                     }));
             let keep = over_dock || over_preview || d.dragging || d.resize.is_some() || menu_open;
             let full = fullscreen_on(d);
+            let now = Instant::now();
             if at_edge && !full {
-                d.revealed = true;
+                let since = *d.edge_since.get_or_insert(now);
+                if now.duration_since(since) >= REVEAL_DELAY || !d.hidden_target {
+                    d.revealed = true;
+                }
+            } else {
+                d.edge_since = None;
             }
             if d.revealed && !keep && !at_edge {
-                d.revealed = false;
+                let since = *d.leave_since.get_or_insert(now);
+                if now.duration_since(since) >= HIDE_DELAY {
+                    d.revealed = false;
+                    d.leave_since = None;
+                }
+            } else {
+                d.leave_since = None;
             }
             let overlap = d
                 .groups
@@ -929,7 +954,8 @@ fn read_theme() -> Theme {
 
 /// One animation frame of the slide in/out.
 fn animate() {
-    let step = ANIM_MS as f32 / 1000.0 / SLIDE_SECS;
+    let step_in = ANIM_MS as f32 / 1000.0 / SLIDE_IN_SECS;
+    let step_out = ANIM_MS as f32 / 1000.0 / SLIDE_OUT_SECS;
     let mut busy = false;
     let zstep = ANIM_MS as f32 / 1000.0 / ZOOM_SECS;
     let mut repaint = Vec::new();
@@ -958,9 +984,9 @@ fn animate() {
                 continue;
             }
             d.slide = if target > d.slide {
-                (d.slide + step).min(1.0)
+                (d.slide + step_out).min(1.0)
             } else {
-                (d.slide - step).max(0.0)
+                (d.slide - step_in).max(0.0)
             };
             if d.slide > 0.0 && d.hidden_target {
                 d.hover = None;
@@ -1038,9 +1064,9 @@ fn cursor_x() -> i32 {
     pt.x
 }
 
-const DEFAULT_ICON: f32 = 48.0;
-const MIN_ICON: f32 = 28.0;
-const MAX_ICON: f32 = 96.0;
+const DEFAULT_ICON: f32 = 60.0;
+const MIN_ICON: f32 = 32.0;
+const MAX_ICON: f32 = 112.0;
 
 fn icon_size_file() -> std::path::PathBuf {
     kraken_core::log::data_dir().join("tamanho-dock.txt")
