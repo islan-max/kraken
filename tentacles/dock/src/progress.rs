@@ -1,0 +1,209 @@
+//! Taskbar progress (downloads, file copies) received directly, without explorer.exe.
+//!
+//! ITaskbarList3 looks for the first "Shell_TrayWnd" window and sends progress to the window in
+//! its "TaskbandHWND" property (seen with a probe on 2026-12-14):
+//! - WM_USER + 65: SetProgressState, wParam = app window, lParam = TBPF flags
+//!   (0 none, 1 indeterminate, 2 normal, 4 error, 8 paused);
+//! - WM_USER + 64: SetProgressValue, wParam = app window, lParam = value scaled to 0..0xFFFF.
+//!
+//! kraken creates its own Shell_TrayWnd in front, pointing TaskbandHWND to a receiver window.
+//! Everything else sent to it (tray icons, app bars) is passed on to explorer's taskbar while
+//! explorer still runs, so nothing else changes.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use kraken_core::win::WideStr;
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::BOOL;
+
+const MSG_VALUE: u32 = WM_USER + 64;
+const MSG_STATE: u32 = WM_USER + 65;
+
+pub const NONE: u32 = 0;
+pub const INDETERMINATE: u32 = 1;
+pub const ERROR: u32 = 4;
+pub const PAUSED: u32 = 8;
+
+#[derive(Clone, Copy, Default)]
+pub struct Progress {
+    pub state: u32,
+    pub value: f32,
+}
+
+struct Receiver {
+    tray: HWND,
+    recv: HWND,
+    /// Called when some progress changes.
+    on_change: fn(),
+    map: HashMap<isize, Progress>,
+}
+
+thread_local! {
+    static RECEIVER: RefCell<Option<Receiver>> = const { RefCell::new(None) };
+}
+
+/// Starts receiving progress; `on_change` runs whenever something changes.
+pub fn start(on_change: fn()) {
+    let instance = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
+    let tray_class = WideStr::new("Shell_TrayWnd");
+    let recv_class = WideStr::new("KrakenProgress");
+    unsafe {
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(tray_proc),
+            hInstance: instance.into(),
+            lpszClassName: tray_class.pcwstr(),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(recv_proc),
+            hInstance: instance.into(),
+            lpszClassName: recv_class.pcwstr(),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let Ok(recv) = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            recv_class.pcwstr(),
+            None,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        ) else {
+            return;
+        };
+        let Ok(tray) = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            tray_class.pcwstr(),
+            None,
+            WS_POPUP,
+            -32000,
+            -32000,
+            1,
+            1,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        ) else {
+            let _ = DestroyWindow(recv);
+            return;
+        };
+        let _ = SetPropW(
+            tray,
+            WideStr::new("TaskbandHWND").pcwstr(),
+            Some(HANDLE(recv.0)),
+        );
+        // Visible (off screen) and topmost so FindWindow finds ours before explorer's.
+        let _ = SetWindowPos(
+            tray,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        RECEIVER.with(|r| {
+            *r.borrow_mut() = Some(Receiver {
+                tray,
+                recv,
+                on_change,
+                map: HashMap::new(),
+            })
+        });
+    }
+}
+
+pub fn stop() {
+    if let Some(r) = RECEIVER.with(|r| r.borrow_mut().take()) {
+        unsafe {
+            let _ = RemovePropW(r.tray, WideStr::new("TaskbandHWND").pcwstr());
+            let _ = DestroyWindow(r.tray);
+            let _ = DestroyWindow(r.recv);
+        }
+    }
+}
+
+/// Progress of a window, if it reports any.
+pub fn of(hwnd: HWND) -> Option<Progress> {
+    RECEIVER
+        .with(|r| r.borrow().as_ref()?.map.get(&(hwnd.0 as isize)).copied())
+        .filter(|p| p.state != NONE)
+}
+
+/// Forgets windows that no longer exist.
+pub fn prune() {
+    RECEIVER.with(|r| {
+        if let Some(r) = r.borrow_mut().as_mut() {
+            r.map
+                .retain(|&h, _| unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool());
+        }
+    });
+}
+
+unsafe extern "system" fn recv_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == MSG_STATE || msg == MSG_VALUE {
+        let notify = RECEIVER.with(|r| {
+            let mut b = r.borrow_mut();
+            let r = b.as_mut()?;
+            let p = r.map.entry(wp.0 as isize).or_default();
+            let before = *p;
+            if msg == MSG_STATE {
+                p.state = lp.0 as u32;
+            } else {
+                p.value = (lp.0 as u32 & 0xFFFF) as f32 / 65535.0;
+                if p.state == NONE {
+                    p.state = 2; // a value without a state means normal progress
+                }
+            }
+            let changed = before.state != p.state || (before.value - p.value).abs() >= 0.01;
+            changed.then_some(r.on_change)
+        });
+        if let Some(f) = notify {
+            f();
+        }
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// Our Shell_TrayWnd: anything that is not ours goes on to explorer's taskbar, if it exists.
+unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_COPYDATA || msg >= WM_USER {
+        if let Some(real) = explorer_tray(hwnd) {
+            return unsafe { SendMessageW(real, msg, Some(wp), Some(lp)) };
+        }
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+fn explorer_tray(ours: HWND) -> Option<HWND> {
+    struct Find {
+        ours: HWND,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        let f = unsafe { &mut *(l.0 as *mut Find) };
+        if h != f.ours && crate::apps::class_name(h) == "Shell_TrayWnd" {
+            f.found = Some(h);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut f = Find { ours, found: None };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut _ as isize));
+    }
+    f.found
+}
