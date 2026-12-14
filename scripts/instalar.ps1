@@ -1,0 +1,31 @@
+﻿#Requires -RunAsAdministrator
+# Instala o kraken para o usuário atual: compila a versão final, copia para
+# %LOCALAPPDATA%\Programs\kraken e cria a tarefa "kraken" que abre ele como administrador no logon.
+# Desfazer: scripts\desinstalar.ps1
+
+$ErrorActionPreference = 'Stop'
+$raiz = Split-Path $PSScriptRoot -Parent
+$destino = Join-Path $env:LOCALAPPDATA 'Programs\kraken'
+$exe = Join-Path $destino 'kraken.exe'
+
+Write-Host 'Compilando a versão final...'
+Push-Location $raiz
+try { cargo build --release } finally { Pop-Location }
+if ($LASTEXITCODE -ne 0) { throw 'A compilação falhou.' }
+
+# Fecha o kraken que estiver rodando antes de trocar o arquivo.
+if (Test-Path $exe) { & $exe --sair; Start-Sleep -Milliseconds 800 }
+New-Item -ItemType Directory -Force $destino | Out-Null
+Copy-Item (Join-Path $raiz 'target\release\kraken.exe') $exe -Force
+
+$usuario = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$acao = New-ScheduledTaskAction -Execute $exe
+$gatilho = New-ScheduledTaskTrigger -AtLogOn -User $usuario
+$quem = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Highest
+$opcoes = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable
+Register-ScheduledTask -TaskName 'kraken' -Action $acao -Trigger $gatilho -Principal $quem -Settings $opcoes `
+    -Description 'kraken: dock e shell próprios (abre como administrador no logon)' -Force | Out-Null
+
+Start-ScheduledTask -TaskName 'kraken'
+Write-Host "kraken instalado em $destino e aberto. Ele abre sozinho no próximo logon."
