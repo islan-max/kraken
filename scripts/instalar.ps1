@@ -9,8 +9,9 @@ $destino = Join-Path $env:LOCALAPPDATA 'Programs\kraken'
 $exe = Join-Path $destino 'kraken.exe'
 
 Write-Host 'Compilando a versão final...'
+# O cargo escreve o andamento no stderr; no PowerShell 5.1 isso viraria erro com 'Stop'.
 Push-Location $raiz
-try { cargo build --release } finally { Pop-Location }
+try { $ErrorActionPreference = 'Continue'; cargo build --release 2>&1 | Out-Host } finally { $ErrorActionPreference = 'Stop'; Pop-Location }
 if ($LASTEXITCODE -ne 0) { throw 'A compilação falhou.' }
 
 # Fecha o kraken que estiver rodando antes de trocar o arquivo.
