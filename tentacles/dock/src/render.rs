@@ -9,7 +9,11 @@ pub struct Metrics {
     pub icon: usize,
     pub hover_icon: usize,
     pub gap: usize,
+    /// Space left and right of the icons.
     pub pad: usize,
+    /// Space above the icons, and below them (where the dots go).
+    pub pad_top: usize,
+    pub pad_bottom: usize,
     pub radius: f32,
     pub bottom: usize,
     /// Free space above the icons for the hover zoom and the attention bounce.
@@ -17,33 +21,36 @@ pub struct Metrics {
 }
 
 /// How far the hover wave reaches, in icons to each side.
-const WAVE_REACH: f32 = 2.5;
+const WAVE_REACH: f32 = 1.5;
 
 impl Metrics {
-    /// `icon` is the icon size in logical pixels (48 by default); everything else follows it.
+    /// `icon` is the icon size in logical pixels (60 by default); everything else follows it.
+    /// Proportions measured on MyDockFinder at 1080p (icon 60, magnified 70, 70 px per slot).
     pub fn new(scale: f32, icon: f32) -> Self {
-        let k = icon / 48.0;
+        let k = icon / 60.0;
         let px = |v: f32| (v * scale * k).round() as usize;
-        let icon = px(48.0);
-        let hover_icon = px(72.0);
+        let icon = px(60.0);
+        let hover_icon = px(70.0);
         Metrics {
             icon,
             hover_icon,
-            gap: px(8.0),
-            pad: px(8.0),
+            gap: px(10.0),
+            pad: px(10.0),
+            pad_top: px(4.0),
+            pad_bottom: px(13.0),
             // Same radius as the rounded corners DWM gives the glass behind the panel.
             radius: 8.0 * scale,
             bottom: px(6.0),
-            headroom: hover_icon - icon + px(14.0),
+            headroom: hover_icon - icon + px(16.0),
         }
     }
 
     pub fn panel_height(&self) -> usize {
-        self.icon + 2 * self.pad
+        self.icon + self.pad_top + self.pad_bottom
     }
 
     pub fn window_height(&self) -> usize {
-        self.icon + 2 * self.pad + self.bottom + self.headroom
+        self.panel_height() + self.bottom + self.headroom
     }
 
     fn row(&self, n: usize) -> f32 {
@@ -130,10 +137,10 @@ impl Theme {
                 fill: [243, 243, 243],
                 fill_alpha: 0.04,
                 solid_alpha: 0.72,
-                tint: 0x40F3F3F3,
+                tint: 0x30E0E0E0,
                 border: [0, 0, 0],
                 border_alpha: 0.10,
-                idle: [120, 120, 120],
+                idle: [60, 60, 60],
                 accent,
             }
         } else {
@@ -141,10 +148,10 @@ impl Theme {
                 fill: [32, 32, 32],
                 fill_alpha: 0.04,
                 solid_alpha: 0.68,
-                tint: 0x40202020,
+                tint: 0x30404040,
                 border: [255, 255, 255],
-                border_alpha: 0.12,
-                idle: [170, 170, 170],
+                border_alpha: 0.18,
+                idle: [235, 235, 235],
                 accent,
             }
         }
@@ -162,8 +169,8 @@ pub struct IconView<'a> {
     pub img: &'a Image,
     /// The same icon at the magnified size, scaled down for the wave.
     pub big: &'a Image,
-    /// The app has the window in front.
-    pub focused: bool,
+    /// The mouse is over the icon: drawn a little brighter.
+    pub hovered: bool,
     /// How many pixels the icon is lifted (bounce when the app wants attention).
     pub lift: f32,
     /// Colour of the indicator when the app wants something (attention, error...).
@@ -200,25 +207,24 @@ pub fn draw(m: &Metrics, icons: &[IconView], layout: &Layout, theme: &Theme) -> 
     );
 
     let unit = (m.icon as f32 / 48.0).max(1.0);
-    let icon_bottom = (top + m.pad + m.icon) as f32;
+    let icon_bottom = (top + m.pad_top + m.icon) as f32;
     for (v, &(x, size)) in icons.iter().zip(layout.slots.iter()) {
         let s = size.round() as usize;
         let y = (icon_bottom - size - v.lift).round() as isize;
-        if s == v.img.w {
-            blit(&mut c, v.img, x.round() as isize, y);
+        let mut img = if s == v.img.w {
+            v.img.clone()
         } else {
-            blit(&mut c, &resize(v.big, s), x.round() as isize, y);
-        }
-        // Windows 11 style line under the icon: longer and in the accent colour when in front.
-        let cx = x + size / 2.0;
-        let (len, col) = match v.alert {
-            Some(col) => (16.0 * unit, col),
-            None if v.focused => (16.0 * unit, theme.accent),
-            None => (6.0 * unit, theme.idle),
+            resize(v.big, s)
         };
-        let lh = 3.0 * unit;
-        let ly = (top + m.panel_height()) as f32 - 2.0 * unit - lh;
-        pill(&mut c, cx - len / 2.0, ly, len, lh, col);
+        if v.hovered {
+            brighten(&mut img, 0.15);
+        }
+        blit(&mut c, &img, x.round() as isize, y);
+        // Dot under the icon like MyDockFinder; coloured when the app wants something.
+        let col = v.alert.unwrap_or(theme.idle);
+        let r = 2.0 * unit;
+        let cy = (top + m.panel_height()) as f32 - m.pad_bottom as f32 / 2.0;
+        pill(&mut c, x + size / 2.0 - r, cy - r, 2.0 * r, 2.0 * r, col);
 
         let bar_w = size * 0.8;
         let bar_x = x + (size - bar_w) / 2.0;
@@ -239,6 +245,15 @@ pub fn draw(m: &Metrics, icons: &[IconView], layout: &Layout, theme: &Theme) -> 
         }
     }
     c
+}
+
+/// Moves the colours a bit towards white (hover highlight).
+fn brighten(img: &mut Image, amount: f32) {
+    for p in img.px.as_chunks_mut::<4>().0 {
+        for c in &mut p[..3] {
+            *c = (*c as f32 + (255.0 - *c as f32) * amount) as u8;
+        }
+    }
 }
 
 /// Solid capsule with anti-aliased ends.
