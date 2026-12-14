@@ -1,0 +1,9 @@
+[package]
+name = "kraken-dock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kraken-core.workspace = true
+windows.workspace = true
