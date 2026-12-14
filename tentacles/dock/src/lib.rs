@@ -6,6 +6,7 @@ mod audio;
 mod icons;
 mod jumplist;
 mod preview;
+mod progress;
 mod render;
 mod taskbar;
 
@@ -53,7 +54,12 @@ const BOUNCE: Duration = Duration::from_millis(1600);
 /// Posted by the keyboard hook: wParam = position (1–9), lParam = 1 when Shift is held.
 const WM_APP_HOTKEY: u32 = WM_APP + 1;
 
-const ATTENTION: [u8; 3] = [255, 170, 0];
+// Colours are BGR (the canvas is BGRA).
+const ATTENTION: [u8; 3] = [0, 170, 255];
+const PROGRESS_NORMAL: [u8; 3] = [37, 176, 6];
+const PROGRESS_ERROR: [u8; 3] = [35, 17, 232];
+const PROGRESS_PAUSED: [u8; 3] = [0, 200, 250];
+const PROGRESS_BUSY: [u8; 3] = [215, 120, 0];
 
 // Menu command ids.
 const CMD_CLOSE: usize = 10;
@@ -152,12 +158,14 @@ impl Tentacle for Dock {
         });
         rebuild_docks();
         with_state(|st| st.taskbar.hide());
+        progress::start(repaint_all);
         info!("dock ligada");
         Ok(())
     }
 
     fn disable(&mut self) {
         preview::hide();
+        progress::stop();
         let docks: Vec<HWND> = with_state(|st| {
             st.taskbar.restore();
             if let Some(h) = st.kb_hook.take() {
@@ -383,6 +391,7 @@ fn refresh_all(force: bool) {
             .retain(|&h, _| unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool());
         st.taskbar.hide();
     });
+    progress::prune();
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -444,11 +453,24 @@ fn paint(i: usize) {
                         exe.eq_ignore_ascii_case(&g.exe) && now.duration_since(*t) < VOLUME_HINT
                     })
                     .map(|(_, v, _)| *v);
+                let prog = g.windows.iter().find_map(|&w| progress::of(w));
+                let progress = prog.map(|p| match p.state {
+                    progress::ERROR => (p.value.max(0.05), PROGRESS_ERROR),
+                    progress::PAUSED => (p.value.max(0.05), PROGRESS_PAUSED),
+                    progress::INDETERMINATE => (1.0, PROGRESS_BUSY),
+                    _ => (p.value, PROGRESS_NORMAL),
+                });
+                // The dot tells what the app wants: red for an error, amber for attention.
+                let dot = if prog.is_some_and(|p| p.state == progress::ERROR) {
+                    Some(PROGRESS_ERROR)
+                } else {
+                    since.map(|_| ATTENTION)
+                };
                 IconView {
                     img,
                     lift,
-                    dot: since.map(|_| ATTENTION),
-                    progress: None,
+                    dot,
+                    progress,
                     volume,
                 }
             })

@@ -3,11 +3,10 @@
 //! While explorer.exe still runs, its taskbar is set to auto-hide (so it stops reserving
 //! screen space) and its windows are hidden. The original state is restored on `restore`.
 
-use kraken_core::win::WideStr;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::Shell::{ABM_GETSTATE, ABM_SETSTATE, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
+    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
 };
 use windows::core::BOOL;
 
@@ -62,9 +61,11 @@ impl NativeTaskbar {
     }
 }
 
+/// Explorer's main taskbar (not kraken's own Shell_TrayWnd).
 fn main_tray() -> Option<HWND> {
-    let class = WideStr::new("Shell_TrayWnd");
-    unsafe { FindWindowW(class.pcwstr(), None).ok() }
+    trays()
+        .into_iter()
+        .find(|&h| crate::apps::class_name(h) == "Shell_TrayWnd")
 }
 
 /// Main taskbar plus the ones on secondary monitors.
@@ -73,7 +74,11 @@ fn trays() -> Vec<HWND> {
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let list = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
         let class = crate::apps::class_name(hwnd);
-        if class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if (class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd")
+            && pid != std::process::id()
+        {
             list.push(hwnd);
         }
         BOOL(1)
