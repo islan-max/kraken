@@ -12,6 +12,8 @@ pub struct Metrics {
     pub pad: usize,
     pub radius: f32,
     pub bottom: usize,
+    /// Free space above the icons for the hover zoom and the attention bounce.
+    pub headroom: usize,
 }
 
 impl Metrics {
@@ -24,6 +26,7 @@ impl Metrics {
             pad: px(9.0),
             radius: 16.0 * scale,
             bottom: px(6.0),
+            headroom: px(18.0),
         }
     }
 
@@ -32,7 +35,7 @@ impl Metrics {
     }
 
     pub fn window_height(&self) -> usize {
-        self.hover_icon + 2 * self.pad + self.bottom
+        self.icon + 2 * self.pad + self.bottom + self.headroom
     }
 
     pub fn window_width(&self, count: usize) -> usize {
@@ -52,8 +55,21 @@ pub struct Canvas {
     pub px: Vec<u8>,
 }
 
+/// What to draw for one icon besides the picture.
+pub struct IconView<'a> {
+    pub img: &'a Image,
+    /// How many pixels the icon is lifted (bounce when the app wants attention).
+    pub lift: f32,
+    /// Coloured dot under the icon (attention, error...).
+    pub dot: Option<[u8; 3]>,
+    /// Progress 0.0–1.0 and its colour, drawn as a bar over the bottom of the icon.
+    pub progress: Option<(f32, [u8; 3])>,
+    /// Volume level shown while scrolling over the icon.
+    pub volume: Option<f32>,
+}
+
 /// Draws the panel and icons. `hover` is the icon under the mouse.
-pub fn draw(m: &Metrics, icons: &[&Image], hover: Option<usize>) -> Canvas {
+pub fn draw(m: &Metrics, icons: &[IconView], hover: Option<usize>) -> Canvas {
     let w = m.window_width(icons.len());
     let h = m.window_height();
     let mut c = Canvas { w, h, px: vec![0u8; w * h * 4] };
@@ -61,18 +77,59 @@ pub fn draw(m: &Metrics, icons: &[&Image], hover: Option<usize>) -> Canvas {
     let top = h - m.bottom - m.panel_height();
     rounded_rect(&mut c, 0, top, w, m.panel_height(), m.radius, [28, 28, 30], 0.62, [255, 255, 255], 0.22);
 
-    for (i, img) in icons.iter().enumerate() {
+    for (i, v) in icons.iter().enumerate() {
         let x = m.icon_x(i);
-        let base_y = top + m.pad;
+        let base_y = (top + m.pad) as isize - v.lift.round() as isize;
         if hover == Some(i) {
-            let big = resize(img, m.hover_icon);
+            let big = resize(v.img, m.hover_icon);
             let d = (m.hover_icon - m.icon) as isize;
-            blit(&mut c, &big, x as isize - d / 2, base_y as isize - d);
+            blit(&mut c, &big, x as isize - d / 2, base_y - d);
         } else {
-            blit(&mut c, img, x as isize, base_y as isize);
+            blit(&mut c, v.img, x as isize, base_y);
+        }
+        let unit = (m.icon as f32 / 48.0).max(1.0);
+        if let Some(col) = v.dot {
+            let r = 2.5 * unit;
+            let cx = x as f32 + m.icon as f32 / 2.0;
+            let cy = (top + m.panel_height()) as f32 - m.pad as f32 / 2.0;
+            circle(&mut c, cx, cy, r, col);
+        }
+        let bar_w = m.icon as f32 * 0.8;
+        let bar_x = x as f32 + (m.icon as f32 - bar_w) / 2.0;
+        let bar_y = (top + m.pad + m.icon) as f32 - 6.0 * unit;
+        if let Some((p, col)) = v.progress {
+            bar(&mut c, bar_x, bar_y, bar_w, 4.0 * unit, p, col);
+        }
+        if let Some(vol) = v.volume {
+            bar(&mut c, bar_x, bar_y - 6.0 * unit, bar_w, 4.0 * unit, vol, [255, 255, 255]);
         }
     }
     c
+}
+
+/// Rounded bar: dark track with a filled part.
+fn bar(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, value: f32, col: [u8; 3]) {
+    let (xi, yi) = (x.max(0.0) as usize, y.max(0.0) as usize);
+    let (wi, hi) = (w.round() as usize, h.round().max(2.0) as usize);
+    rounded_rect(c, xi, yi, wi, hi, h / 2.0, [20, 20, 20], 0.75, [20, 20, 20], 0.0);
+    let filled = ((wi as f32) * value.clamp(0.0, 1.0)).round() as usize;
+    if filled > 0 {
+        rounded_rect(c, xi, yi, filled.max(hi), hi, h / 2.0, col, 1.0, col, 0.0);
+    }
+}
+
+fn circle(c: &mut Canvas, cx: f32, cy: f32, r: f32, col: [u8; 3]) {
+    let (x0, x1) = ((cx - r - 1.0).max(0.0) as usize, (cx + r + 1.0) as usize);
+    let (y0, y1) = ((cy - r - 1.0).max(0.0) as usize, (cy + r + 1.0) as usize);
+    for y in y0..y1.min(c.h) {
+        for x in x0..x1.min(c.w) {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let a = (r + 0.5 - d).clamp(0.0, 1.0);
+            if a > 0.0 {
+                put(c, x, y, col, a);
+            }
+        }
+    }
 }
 
 /// Filled rounded rectangle with a 1 px border, anti-aliased.
