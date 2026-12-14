@@ -113,7 +113,7 @@ pub struct Theme {
     pub fill_alpha: f32,
     /// Fill when there is no glass.
     pub solid_alpha: f32,
-    /// Tint of the acrylic glass, 0xAABBGGRR.
+    /// Tint of the acrylic glass, 0xAABBGGRR. 25% like MyDockFinder's default (blur_dock=25).
     pub tint: u32,
     pub border: [u8; 3],
     pub border_alpha: f32,
@@ -130,7 +130,7 @@ impl Theme {
                 fill: [243, 243, 243],
                 fill_alpha: 0.04,
                 solid_alpha: 0.72,
-                tint: 0x88F3F3F3,
+                tint: 0x40F3F3F3,
                 border: [0, 0, 0],
                 border_alpha: 0.10,
                 idle: [120, 120, 120],
@@ -141,7 +141,7 @@ impl Theme {
                 fill: [32, 32, 32],
                 fill_alpha: 0.04,
                 solid_alpha: 0.68,
-                tint: 0x80202020,
+                tint: 0x40202020,
                 border: [255, 255, 255],
                 border_alpha: 0.12,
                 idle: [170, 170, 170],
