@@ -72,10 +72,25 @@ pub struct IconView<'a> {
 pub fn draw(m: &Metrics, icons: &[IconView], hover: Option<usize>) -> Canvas {
     let w = m.window_width(icons.len());
     let h = m.window_height();
-    let mut c = Canvas { w, h, px: vec![0u8; w * h * 4] };
+    let mut c = Canvas {
+        w,
+        h,
+        px: vec![0u8; w * h * 4],
+    };
 
     let top = h - m.bottom - m.panel_height();
-    rounded_rect(&mut c, 0, top, w, m.panel_height(), m.radius, [28, 28, 30], 0.62, [255, 255, 255], 0.22);
+    rounded_rect(
+        &mut c,
+        0,
+        top,
+        w,
+        m.panel_height(),
+        m.radius,
+        [28, 28, 30],
+        0.62,
+        [255, 255, 255],
+        0.22,
+    );
 
     for (i, v) in icons.iter().enumerate() {
         let x = m.icon_x(i);
@@ -101,7 +116,15 @@ pub fn draw(m: &Metrics, icons: &[IconView], hover: Option<usize>) -> Canvas {
             bar(&mut c, bar_x, bar_y, bar_w, 4.0 * unit, p, col);
         }
         if let Some(vol) = v.volume {
-            bar(&mut c, bar_x, bar_y - 6.0 * unit, bar_w, 4.0 * unit, vol, [255, 255, 255]);
+            bar(
+                &mut c,
+                bar_x,
+                bar_y - 6.0 * unit,
+                bar_w,
+                4.0 * unit,
+                vol,
+                [255, 255, 255],
+            );
         }
     }
     c
@@ -111,7 +134,18 @@ pub fn draw(m: &Metrics, icons: &[IconView], hover: Option<usize>) -> Canvas {
 fn bar(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, value: f32, col: [u8; 3]) {
     let (xi, yi) = (x.max(0.0) as usize, y.max(0.0) as usize);
     let (wi, hi) = (w.round() as usize, h.round().max(2.0) as usize);
-    rounded_rect(c, xi, yi, wi, hi, h / 2.0, [20, 20, 20], 0.75, [20, 20, 20], 0.0);
+    rounded_rect(
+        c,
+        xi,
+        yi,
+        wi,
+        hi,
+        h / 2.0,
+        [20, 20, 20],
+        0.75,
+        [20, 20, 20],
+        0.0,
+    );
     let filled = ((wi as f32) * value.clamp(0.0, 1.0)).round() as usize;
     if filled > 0 {
         rounded_rect(c, xi, yi, filled.max(hi), hi, h / 2.0, col, 1.0, col, 0.0);
@@ -134,7 +168,18 @@ fn circle(c: &mut Canvas, cx: f32, cy: f32, r: f32, col: [u8; 3]) {
 
 /// Filled rounded rectangle with a 1 px border, anti-aliased.
 #[allow(clippy::too_many_arguments)]
-fn rounded_rect(c: &mut Canvas, x: usize, y: usize, w: usize, h: usize, r: f32, fill: [u8; 3], fa: f32, border: [u8; 3], ba: f32) {
+fn rounded_rect(
+    c: &mut Canvas,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    r: f32,
+    fill: [u8; 3],
+    fa: f32,
+    border: [u8; 3],
+    ba: f32,
+) {
     for py in y..(y + h).min(c.h) {
         for px in x..(x + w).min(c.w) {
             let fx = px as f32 + 0.5 - x as f32;
@@ -185,7 +230,13 @@ fn blit(c: &mut Canvas, img: &Image, x: isize, y: isize) {
             if s[3] == 0 {
                 continue;
             }
-            put(c, cx as usize, cy as usize, [s[0], s[1], s[2]], s[3] as f32 / 255.0);
+            put(
+                c,
+                cx as usize,
+                cy as usize,
+                [s[0], s[1], s[2]],
+                s[3] as f32 / 255.0,
+            );
         }
     }
 }

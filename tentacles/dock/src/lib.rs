@@ -4,6 +4,7 @@ mod actions;
 mod apps;
 mod audio;
 mod icons;
+mod jumplist;
 mod preview;
 mod render;
 mod taskbar;
@@ -17,18 +18,18 @@ use kraken_core::{Tentacle, info};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
-    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetMonitorInfoW, HDC,
-    HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
-    ScreenToClient, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+    EnumDisplayMonitors, GetDC, GetMonitorInfoW, HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromPoint, MonitorFromWindow, ReleaseDC, ScreenToClient, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, ReleaseCapture,
-    SendInput, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU,
-    VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_KEYUP, ReleaseCapture, SendInput, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::BOOL;
@@ -63,6 +64,8 @@ const CMD_PIN: usize = 14;
 const CMD_TASKMGR: usize = 20;
 const CMD_SETTINGS: usize = 21;
 const CMD_QUIT: usize = 22;
+/// App tasks use ids from here on.
+const CMD_TASK: usize = 100;
 
 /// One dock window, bound to one monitor.
 struct DockWin {
@@ -130,9 +133,11 @@ impl Tentacle for Dock {
     fn enable(&mut self) -> windows::core::Result<()> {
         register_class()?;
         preview::register_class();
-        let taskbar_created = unsafe { RegisterWindowMessageW(WideStr::new("TaskbarCreated").pcwstr()) };
+        let taskbar_created =
+            unsafe { RegisterWindowMessageW(WideStr::new("TaskbarCreated").pcwstr()) };
         let shell_hook = unsafe { RegisterWindowMessageW(WideStr::new("SHELLHOOK").pcwstr()) };
-        let kb_hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) }.ok();
+        let kb_hook =
+            unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) }.ok();
         STATE.with(|s| {
             *s.borrow_mut() = Some(State {
                 docks: Vec::new(),
@@ -188,6 +193,41 @@ pub fn ask_running_to_quit() {
     }
 }
 
+/// `kraken --listar`: prints the apps each dock would show and their tasks (for testing).
+pub fn print_apps() {
+    let mut monitors: Vec<HMONITOR> = Vec::new();
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+        unsafe { (*(l.0 as *mut Vec<HMONITOR>)).push(m) };
+        BOOL(1)
+    }
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(each),
+            LPARAM(&mut monitors as *mut _ as isize),
+        );
+    }
+    for (i, m) in monitors.into_iter().enumerate() {
+        println!("monitor {i} (escala {:.2})", scale_of(m));
+        for g in apps::groups_on(m) {
+            println!(
+                "  {} — {} janela(s), volume {:?}",
+                g.exe,
+                g.windows.len(),
+                audio::level(&g)
+            );
+            for t in jumplist::tasks(&g) {
+                if t.separator {
+                    println!("      ----");
+                } else {
+                    println!("      tarefa: {}", t.title);
+                }
+            }
+        }
+    }
+}
+
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut b| b.as_mut().map(f)))
 }
@@ -207,7 +247,10 @@ fn register_class() -> windows::core::Result<()> {
 }
 
 fn monitor_rect(monitor: HMONITOR) -> RECT {
-    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
     unsafe {
         let _ = GetMonitorInfoW(monitor, &mut mi);
     }
@@ -217,7 +260,8 @@ fn monitor_rect(monitor: HMONITOR) -> RECT {
 /// Creates one dock per monitor, destroying the old ones (monitors or DPI changed).
 fn rebuild_docks() {
     preview::hide();
-    let old: Vec<HWND> = with_state(|st| st.docks.drain(..).map(|d| d.hwnd).collect()).unwrap_or_default();
+    let old: Vec<HWND> =
+        with_state(|st| st.docks.drain(..).map(|d| d.hwnd).collect()).unwrap_or_default();
     for h in old {
         unsafe {
             let _ = DeregisterShellHookWindow(h);
@@ -230,7 +274,12 @@ fn rebuild_docks() {
         BOOL(1)
     }
     unsafe {
-        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut monitors as *mut _ as isize));
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(each),
+            LPARAM(&mut monitors as *mut _ as isize),
+        );
     }
     let class = WideStr::new(CLASS);
     let mut first: Option<HWND> = None;
@@ -311,7 +360,8 @@ fn refresh_all(force: bool) {
             }
             let mut groups = apps::groups_on(d.monitor);
             // Keep the user's order: known apps stay in place, new ones go to the end.
-            d.order.retain(|e| groups.iter().any(|g| g.exe.eq_ignore_ascii_case(e)));
+            d.order
+                .retain(|e| groups.iter().any(|g| g.exe.eq_ignore_ascii_case(e)));
             for g in &groups {
                 if !d.order.iter().any(|e| e.eq_ignore_ascii_case(&g.exe)) {
                     d.order.push(g.exe.clone());
@@ -329,7 +379,8 @@ fn refresh_all(force: bool) {
     }
     // Forget attention requests of windows that are gone.
     with_state(|st| {
-        st.attention.retain(|&h, _| unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool());
+        st.attention
+            .retain(|&h, _| unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool());
         st.taskbar.hide();
     });
 }
@@ -342,7 +393,12 @@ fn smoothstep(t: f32) -> f32 {
 /// Draws dock `i` and places it at the bottom center of its monitor (moved down while hiding).
 fn paint(i: usize) {
     with_state(|st| {
-        let State { docks, icons, attention, .. } = st;
+        let State {
+            docks,
+            icons,
+            attention,
+            ..
+        } = st;
         let d = &mut docks[i];
         if d.groups.is_empty() {
             if d.shown {
@@ -354,27 +410,47 @@ fn paint(i: usize) {
             return;
         }
         let now = Instant::now();
-        let imgs: Vec<icons::Image> = d.groups.iter().map(|g| icons.get(&g.exe, d.metrics.icon).clone()).collect();
+        let imgs: Vec<icons::Image> = d
+            .groups
+            .iter()
+            .map(|g| icons.get(&g.exe, d.metrics.icon).clone())
+            .collect();
         let views: Vec<IconView> = d
             .groups
             .iter()
             .zip(imgs.iter())
             .map(|(g, img)| {
-                let since = g.windows.iter().filter_map(|w| attention.get(&(w.0 as isize))).min().copied();
+                let since = g
+                    .windows
+                    .iter()
+                    .filter_map(|w| attention.get(&(w.0 as isize)))
+                    .min()
+                    .copied();
                 let lift = since.map_or(0.0, |t| {
                     let e = now.duration_since(t);
                     if e > BOUNCE {
                         return 0.0;
                     }
                     let s = e.as_secs_f32();
-                    (s * std::f32::consts::PI * 2.5).sin().abs() * 12.0 * d.scale * (1.0 - s / BOUNCE.as_secs_f32())
+                    (s * std::f32::consts::PI * 2.5).sin().abs()
+                        * 12.0
+                        * d.scale
+                        * (1.0 - s / BOUNCE.as_secs_f32())
                 });
                 let volume = d
                     .volume_hint
                     .as_ref()
-                    .filter(|(exe, _, t)| exe.eq_ignore_ascii_case(&g.exe) && now.duration_since(*t) < VOLUME_HINT)
+                    .filter(|(exe, _, t)| {
+                        exe.eq_ignore_ascii_case(&g.exe) && now.duration_since(*t) < VOLUME_HINT
+                    })
                     .map(|(_, v, _)| *v);
-                IconView { img, lift, dot: since.map(|_| ATTENTION), progress: None, volume }
+                IconView {
+                    img,
+                    lift,
+                    dot: since.map(|_| ATTENTION),
+                    progress: None,
+                    volume,
+                }
             })
             .collect();
         let hover = if d.dragging { None } else { d.hover };
@@ -446,7 +522,10 @@ fn update_layered(hwnd: HWND, x: i32, y: i32, c: &render::Canvas) {
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let pos = POINT { x, y };
-            let size = SIZE { cx: c.w as i32, cy: c.h as i32 };
+            let size = SIZE {
+                cx: c.w as i32,
+                cy: c.h as i32,
+            };
             let src = POINT { x: 0, y: 0 };
             let _ = UpdateLayeredWindow(
                 hwnd,
@@ -479,13 +558,25 @@ fn intersects(a: &RECT, b: &RECT) -> bool {
 fn panel_rect(d: &DockWin) -> RECT {
     let m = &d.metrics;
     let bottom = d.pos.1 + d.size.1 - m.bottom as i32;
-    RECT { left: d.pos.0, top: bottom - m.panel_height() as i32, right: d.pos.0 + d.size.0, bottom }
+    RECT {
+        left: d.pos.0,
+        top: bottom - m.panel_height() as i32,
+        right: d.pos.0 + d.size.0,
+        bottom,
+    }
 }
 
 fn window_bounds(hwnd: HWND) -> RECT {
     let mut r = RECT::default();
     unsafe {
-        if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, 16).is_err() {
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut r as *mut _ as *mut _,
+            16,
+        )
+        .is_err()
+        {
             let _ = GetWindowRect(hwnd, &mut r);
         }
     }
@@ -500,7 +591,10 @@ fn fullscreen_on(d: &DockWin) -> bool {
             return false;
         }
         let class = apps::class_name(fg);
-        if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "KrakenDock" | "KrakenPreview") {
+        if matches!(
+            class.as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "KrakenDock" | "KrakenPreview"
+        ) {
             return false;
         }
         let mut r = RECT::default();
@@ -522,18 +616,32 @@ fn tick() {
     let mut animate = false;
     for i in 0..n {
         let (need_paint, preview_wanted) = with_state(|st| {
-            let bouncing = st.attention.values().any(|t| now.duration_since(*t) < BOUNCE + Duration::from_millis(80));
+            let bouncing = st
+                .attention
+                .values()
+                .any(|t| now.duration_since(*t) < BOUNCE + Duration::from_millis(80));
             let d = &mut st.docks[i];
             let panel = panel_rect(d);
-            let win_rect = RECT { left: d.pos.0, top: d.pos.1, right: d.pos.0 + d.size.0, bottom: d.pos.1 + d.size.1 };
+            let win_rect = RECT {
+                left: d.pos.0,
+                top: d.pos.1,
+                right: d.pos.0 + d.size.0,
+                bottom: d.pos.1 + d.size.1,
+            };
             let m = d.mon_rect;
-            let at_edge = pt.x >= m.left && pt.x < m.right && pt.y >= m.bottom - 2 && pt.y < m.bottom;
+            let at_edge =
+                pt.x >= m.left && pt.x < m.right && pt.y >= m.bottom - 2 && pt.y < m.bottom;
             let over_dock = d.slide < 0.5 && contains(&win_rect, pt);
             let over_preview = preview::shown_key().is_some_and(|k| k.0 == d.hwnd.0 as isize)
                 && (preview::contains(pt)
                     || preview::bounds().is_some_and(|b| {
                         // The gap between the previews and the dock also counts.
-                        let band = RECT { left: b.left.min(win_rect.left), top: b.top, right: b.right.max(win_rect.right), bottom: win_rect.bottom };
+                        let band = RECT {
+                            left: b.left.min(win_rect.left),
+                            top: b.top,
+                            right: b.right.max(win_rect.right),
+                            bottom: win_rect.bottom,
+                        };
                         contains(&band, pt)
                     }));
             let keep = over_dock || over_preview || d.dragging || menu_open;
@@ -544,9 +652,15 @@ fn tick() {
             if d.revealed && !keep && !at_edge {
                 d.revealed = false;
             }
-            let overlap = d.groups.iter().flat_map(|g| g.windows.iter()).any(|&w| unsafe {
-                !IsIconic(w).as_bool() && IsWindowVisible(w).as_bool() && intersects(&window_bounds(w), &panel)
-            });
+            let overlap = d
+                .groups
+                .iter()
+                .flat_map(|g| g.windows.iter())
+                .any(|&w| unsafe {
+                    !IsIconic(w).as_bool()
+                        && IsWindowVisible(w).as_bool()
+                        && intersects(&window_bounds(w), &panel)
+                });
             let hidden = full || (overlap && !d.revealed && !keep);
             if hidden != d.hidden_target {
                 d.hidden_target = hidden;
@@ -604,7 +718,11 @@ fn animate() {
             if (d.slide - target).abs() <= f32::EPSILON {
                 continue;
             }
-            d.slide = if target > d.slide { (d.slide + step).min(1.0) } else { (d.slide - step).max(0.0) };
+            d.slide = if target > d.slide {
+                (d.slide + step).min(1.0)
+            } else {
+                (d.slide - step).max(0.0)
+            };
             if d.slide > 0.0 && d.hidden_target {
                 d.hover = None;
             }
@@ -631,7 +749,15 @@ fn show_preview(i: usize, g: usize) {
         let anchor = d.pos.0 + (m.icon_x(g) + m.icon / 2) as i32;
         let bottom = panel_rect(d).top - (8.0 * d.scale) as i32;
         let icon = icons.get(&group.exe, m.icon).clone();
-        Some((d.hwnd.0 as isize, group.windows.clone(), icon, anchor, bottom, d.mon_rect, d.scale))
+        Some((
+            d.hwnd.0 as isize,
+            group.windows.clone(),
+            icon,
+            anchor,
+            bottom,
+            d.mon_rect,
+            d.scale,
+        ))
     })
     .flatten();
     if let Some((key, wins, icon, anchor, bottom, mon, scale)) = args {
@@ -707,7 +833,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             unsafe {
                 let _ = ReleaseCapture();
             }
-            let Some(i) = dock_index(hwnd) else { return LRESULT(0) };
+            let Some(i) = dock_index(hwnd) else {
+                return LRESULT(0);
+            };
             let click = with_state(|st| {
                 let d = &mut st.docks[i];
                 let was_drag = std::mem::take(&mut d.dragging);
@@ -769,7 +897,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => {
-            let (created, shell) = with_state(|st| (st.taskbar_created, st.shell_hook)).unwrap_or((0, 0));
+            let (created, shell) =
+                with_state(|st| (st.taskbar_created, st.shell_hook)).unwrap_or((0, 0));
             if created != 0 && msg == created {
                 with_state(|st| st.taskbar.hide());
                 return LRESULT(0);
@@ -835,12 +964,17 @@ fn on_mouse_move(hwnd: HWND, x: i32) {
 
 /// Scroll over an icon: volume of that app, 5% per notch.
 fn on_wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
-    let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+    let mut pt = POINT {
+        x: (lp.0 & 0xFFFF) as i16 as i32,
+        y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
+    };
     unsafe {
         let _ = ScreenToClient(hwnd, &mut pt);
     }
     let Some(i) = dock_index(hwnd) else { return };
-    let Some(group) = group_at(hwnd, pt.x) else { return };
+    let Some(group) = group_at(hwnd, pt.x) else {
+        return;
+    };
     let notches = ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / WHEEL_DELTA as f32;
     let level = audio::nudge(&group, notches * 0.05).or_else(|| audio::level(&group));
     if let Some(v) = level {
@@ -857,7 +991,11 @@ fn on_hotkey(n: usize, new_instance: bool) {
     }
     let mon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
     let group = with_state(|st| {
-        let d = st.docks.iter().find(|d| d.monitor == mon).or(st.docks.first())?;
+        let d = st
+            .docks
+            .iter()
+            .find(|d| d.monitor == mon)
+            .or(st.docks.first())?;
         d.groups.get(n.checked_sub(1)?).cloned()
     })
     .flatten();
@@ -882,7 +1020,9 @@ fn on_shell_event(code: u32, hwnd: HWND) {
             let fg = unsafe { GetForegroundWindow() };
             if hwnd != fg {
                 with_state(|st| {
-                    st.attention.entry(hwnd.0 as isize).or_insert_with(Instant::now);
+                    st.attention
+                        .entry(hwnd.0 as isize)
+                        .or_insert_with(Instant::now);
                 });
                 repaint_all();
             }
@@ -913,12 +1053,23 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
         let is_digit = (0x31..=0x39).contains(&k.vkCode);
-        let pressed = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0;
-        if is_digit && down && (pressed(VK_LWIN) || pressed(VK_RWIN)) && !pressed(VK_CONTROL) && !pressed(VK_MENU) {
+        let pressed =
+            |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0;
+        if is_digit
+            && down
+            && (pressed(VK_LWIN) || pressed(VK_RWIN))
+            && !pressed(VK_CONTROL)
+            && !pressed(VK_MENU)
+        {
             let shift = pressed(VK_SHIFT);
             if let Some(h) = first_dock() {
                 unsafe {
-                    let _ = PostMessageW(Some(h), WM_APP_HOTKEY, WPARAM((k.vkCode - 0x30) as usize), LPARAM(shift as isize));
+                    let _ = PostMessageW(
+                        Some(h),
+                        WM_APP_HOTKEY,
+                        WPARAM((k.vkCode - 0x30) as usize),
+                        LPARAM(shift as isize),
+                    );
                 }
             }
             // A dummy key so releasing Win alone does not open the Start menu.
@@ -937,7 +1088,13 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
 fn send_dummy_key() {
     let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0xE8), dwFlags: flags, ..Default::default() } },
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0xE8),
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
     };
     let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
     unsafe {
@@ -964,10 +1121,26 @@ fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
         let sep = || {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         };
+        let tasks = group.as_ref().map(jumplist::tasks).unwrap_or_default();
+        if !tasks.is_empty() {
+            add(0, "Tarefas", MF_GRAYED);
+            for (i, t) in tasks.iter().enumerate() {
+                if t.separator {
+                    sep();
+                } else {
+                    add(CMD_TASK + i, &t.title, MF_ENABLED);
+                }
+            }
+            sep();
+        }
         match &group {
             Some(g) => {
                 add(CMD_PIN, "Fixar na dock (em breve)", MF_GRAYED);
-                let close = if g.windows.len() > 1 { "Fechar todas as janelas" } else { "Fechar janela" };
+                let close = if g.windows.len() > 1 {
+                    "Fechar todas as janelas"
+                } else {
+                    "Fechar janela"
+                };
                 add(CMD_CLOSE, close, MF_ENABLED);
                 add(CMD_KILL, "Finalizar tarefa", MF_ENABLED);
                 sep();
@@ -986,7 +1159,15 @@ fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, Some(0), hwnd, None);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
+            pt.x,
+            pt.y,
+            Some(0),
+            hwnd,
+            None,
+        );
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         let cmd = cmd.0 as usize;
@@ -998,6 +1179,9 @@ fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
             (CMD_TASKMGR, _) => actions::open_task_manager(),
             (CMD_SETTINGS, _) => actions::open_settings(),
             (CMD_QUIT, _) => PostQuitMessage(0),
+            (c, _) if c >= CMD_TASK && c - CMD_TASK < tasks.len() => {
+                jumplist::run(&tasks[c - CMD_TASK])
+            }
             _ => {}
         }
     }

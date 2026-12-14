@@ -10,7 +10,9 @@ static LOCK: Mutex<()> = Mutex::new(());
 
 /// Folder where kraken keeps its data.
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     let dir = base.join("kraken");
     let _ = fs::create_dir_all(&dir);
     dir
@@ -27,7 +29,11 @@ pub fn write(level: &str, msg: &str) {
     if cfg!(debug_assertions) {
         eprint!("{line}");
     }
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(data_dir().join("kraken.log")) {
+    if let Ok(mut f) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir().join("kraken.log"))
+    {
         let _ = f.write_all(line.as_bytes());
     }
 }

@@ -8,13 +8,25 @@ use kraken_core::{Tentacle, error, info};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
-use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+};
 
 fn main() {
     // `kraken --restaurar`: gives the native Windows pieces back (after a crash or a kill).
     if std::env::args().any(|a| a == "--restaurar") {
         kraken_dock::restore_native_taskbar();
+        return;
+    }
+    if std::env::args().any(|a| a == "--listar") {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        kraken_dock::print_apps();
         return;
     }
     // `kraken --sair`: asks the running kraken to close cleanly.

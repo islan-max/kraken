@@ -3,14 +3,17 @@
 use kraken_core::win::from_wide;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromRect, MonitorFromWindow};
+use windows::Win32::Graphics::Gdi::{
+    HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromRect, MonitorFromWindow,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW,
-    GetWindowPlacement, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WINDOWPLACEMENT,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowTextLengthW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, WINDOWPLACEMENT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::BOOL;
 
@@ -38,14 +41,21 @@ pub fn groups_on(monitor: HMONITOR) -> Vec<AppGroup> {
         if w.monitor != monitor {
             continue;
         }
-        match groups.iter_mut().find(|g| g.exe.eq_ignore_ascii_case(&w.exe)) {
+        match groups
+            .iter_mut()
+            .find(|g| g.exe.eq_ignore_ascii_case(&w.exe))
+        {
             Some(g) => {
                 g.windows.push(w.hwnd);
                 if !g.pids.contains(&w.pid) {
                     g.pids.push(w.pid);
                 }
             }
-            None => groups.push(AppGroup { exe: w.exe, pids: vec![w.pid], windows: vec![w.hwnd] }),
+            None => groups.push(AppGroup {
+                exe: w.exe,
+                pids: vec![w.pid],
+                windows: vec![w.hwnd],
+            }),
         }
     }
     groups
@@ -60,7 +70,12 @@ fn app_windows() -> Vec<AppWindow> {
         .filter(|&h| is_app_window(h))
         .filter_map(|hwnd| {
             let (pid, exe) = owning_process(hwnd)?;
-            Some(AppWindow { hwnd, pid, exe, monitor: monitor_of(hwnd) })
+            Some(AppWindow {
+                hwnd,
+                pid,
+                exe,
+                monitor: monitor_of(hwnd),
+            })
         })
         .collect()
 }
@@ -99,7 +114,10 @@ fn is_app_window(hwnd: HWND) -> bool {
             return false;
         }
         let class = class_name(hwnd);
-        !matches!(class.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW" | "KrakenDock")
+        !matches!(
+            class.as_str(),
+            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW" | "KrakenDock"
+        )
     }
 }
 
@@ -115,11 +133,14 @@ fn owning_process(hwnd: HWND) -> Option<(u32, String)> {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     let exe = process_path(pid)?;
-    if exe.to_ascii_lowercase().ends_with("\\applicationframehost.exe")
+    if exe
+        .to_ascii_lowercase()
+        .ends_with("\\applicationframehost.exe")
         && let Some(inner) = core_window_pid(hwnd, pid)
-            && let Some(p) = process_path(inner) {
-                return Some((inner, p));
-            }
+        && let Some(p) = process_path(inner)
+    {
+        return Some((inner, p));
+    }
     Some((pid, exe))
 }
 
@@ -138,7 +159,10 @@ fn core_window_pid(host: HWND, host_pid: u32) -> Option<u32> {
         }
         BOOL(1)
     }
-    let mut f = Find { host_pid, found: None };
+    let mut f = Find {
+        host_pid,
+        found: None,
+    };
     unsafe {
         let _ = EnumChildWindows(Some(host), Some(each), LPARAM(&mut f as *mut _ as isize));
     }
@@ -150,7 +174,12 @@ pub fn process_path(pid: u32) -> Option<String> {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len);
+        let ok = QueryFullProcessImageNameW(
+            h,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
         let _ = CloseHandle(h);
         ok.ok()?;
         Some(from_wide(&buf[..len as usize]))
@@ -163,8 +192,15 @@ pub fn monitor_of(hwnd: HWND) -> HMONITOR {
         if !IsIconic(hwnd).as_bool() {
             return MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         }
-        let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-        let rect: RECT = if GetWindowPlacement(hwnd, &mut wp).is_ok() { wp.rcNormalPosition } else { RECT::default() };
+        let mut wp = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        let rect: RECT = if GetWindowPlacement(hwnd, &mut wp).is_ok() {
+            wp.rcNormalPosition
+        } else {
+            RECT::default()
+        };
         MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST)
     }
 }

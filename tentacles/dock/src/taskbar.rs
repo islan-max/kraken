@@ -19,7 +19,9 @@ pub struct NativeTaskbar {
 
 impl NativeTaskbar {
     pub const fn new() -> Self {
-        NativeTaskbar { original_state: None }
+        NativeTaskbar {
+            original_state: None,
+        }
     }
 
     /// Hides every native taskbar. Safe to call repeatedly (explorer may show it again).
@@ -83,7 +85,11 @@ fn trays() -> Vec<HWND> {
 }
 
 fn get_state(tray: HWND) -> u32 {
-    let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: tray, ..Default::default() };
+    let mut abd = APPBARDATA {
+        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+        hWnd: tray,
+        ..Default::default()
+    };
     unsafe { SHAppBarMessage(ABM_GETSTATE, &mut abd) as u32 }
 }
 
@@ -108,5 +114,9 @@ fn save_state(state: u32) {
 }
 
 fn saved_state() -> Option<u32> {
-    std::fs::read_to_string(state_file()).ok()?.trim().parse().ok()
+    std::fs::read_to_string(state_file())
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }

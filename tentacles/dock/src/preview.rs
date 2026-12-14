@@ -7,13 +7,14 @@ use std::cell::RefCell;
 use kraken_core::win::WideStr;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
-    DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmQueryThumbnailSourceSize,
-    DwmRegisterThumbnail, DwmSetWindowAttribute, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY,
+    DWM_TNP_VISIBLE, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmSetWindowAttribute,
+    DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
 };
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, EndPaint, FillRect,
-    PAINTSTRUCT, SetDIBitsToDevice,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, EndPaint,
+    FillRect, PAINTSTRUCT, SetDIBitsToDevice,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -65,7 +66,12 @@ pub fn shown_key() -> Option<(isize, usize)> {
 pub fn contains(pt: POINT) -> bool {
     SHOWN.with(|s| {
         s.borrow().as_ref().is_some_and(|x| {
-            x.items.iter().any(|i| pt.x >= i.rect.left && pt.x < i.rect.right && pt.y >= i.rect.top && pt.y < i.rect.bottom)
+            x.items.iter().any(|i| {
+                pt.x >= i.rect.left
+                    && pt.x < i.rect.right
+                    && pt.y >= i.rect.top
+                    && pt.y < i.rect.bottom
+            })
         })
     })
 }
@@ -87,7 +93,15 @@ pub fn bounds() -> Option<RECT> {
 
 /// Shows previews of `windows` centered above `anchor_x`, with their bottom at `bottom`.
 #[allow(clippy::too_many_arguments)]
-pub fn show(key: (isize, usize), windows: &[HWND], icon: &Image, anchor_x: i32, bottom: i32, monitor: RECT, scale: f32) {
+pub fn show(
+    key: (isize, usize),
+    windows: &[HWND],
+    icon: &Image,
+    anchor_x: i32,
+    bottom: i32,
+    monitor: RECT,
+    scale: f32,
+) {
     hide();
     let class = WideStr::new(CLASS);
     let max_h = (110.0 * scale) as i32;
@@ -115,20 +129,27 @@ pub fn show(key: (isize, usize), windows: &[HWND], icon: &Image, anchor_x: i32, 
         let Ok(win) = win else { continue };
         unsafe {
             let round = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(win, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);
+            let _ = DwmSetWindowAttribute(
+                win,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &round as *const _ as *const _,
+                4,
+            );
             let border = COLORREF(0x00F0_F0F0);
-            let _ = DwmSetWindowAttribute(win, DWMWA_BORDER_COLOR, &border as *const _ as *const _, 4);
+            let _ =
+                DwmSetWindowAttribute(win, DWMWA_BORDER_COLOR, &border as *const _ as *const _, 4);
         }
         let minimized = unsafe { IsIconic(source) }.as_bool();
         let (mut thumb, mut src_size) = (None, (16, 10));
-        if !minimized
-            && let Ok(t) = unsafe { DwmRegisterThumbnail(win, source) } {
-                if let Ok(sz) = unsafe { DwmQueryThumbnailSourceSize(t) }
-                    && sz.cx > 0 && sz.cy > 0 {
-                        src_size = (sz.cx, sz.cy);
-                    }
-                thumb = Some(t);
+        if !minimized && let Ok(t) = unsafe { DwmRegisterThumbnail(win, source) } {
+            if let Ok(sz) = unsafe { DwmQueryThumbnailSourceSize(t) }
+                && sz.cx > 0
+                && sz.cy > 0
+            {
+                src_size = (sz.cx, sz.cy);
             }
+            thumb = Some(t);
+        }
         // Fit the source inside max_w × max_h keeping its shape.
         let (sw, sh) = (src_size.0 as f32, src_size.1 as f32);
         let k = (max_w as f32 / sw).min(max_h as f32 / sh);
@@ -138,7 +159,12 @@ pub fn show(key: (isize, usize), windows: &[HWND], icon: &Image, anchor_x: i32, 
             source,
             thumb,
             icon: thumb.is_none().then(|| icon.clone()),
-            rect: RECT { left: 0, top: 0, right: w, bottom: h },
+            rect: RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            },
         });
     }
     if items.is_empty() {
@@ -146,18 +172,42 @@ pub fn show(key: (isize, usize), windows: &[HWND], icon: &Image, anchor_x: i32, 
     }
 
     // Side by side, centered on the icon, kept inside the monitor.
-    let total: i32 = items.iter().map(|i| i.rect.right).sum::<i32>() + gap * (items.len() as i32 - 1);
-    let mut x = (anchor_x - total / 2).clamp(monitor.left + gap, (monitor.right - gap - total).max(monitor.left + gap));
+    let total: i32 =
+        items.iter().map(|i| i.rect.right).sum::<i32>() + gap * (items.len() as i32 - 1);
+    let mut x = (anchor_x - total / 2).clamp(
+        monitor.left + gap,
+        (monitor.right - gap - total).max(monitor.left + gap),
+    );
     for it in &mut items {
         let (w, h) = (it.rect.right, it.rect.bottom);
-        it.rect = RECT { left: x, top: bottom - h, right: x + w, bottom };
+        it.rect = RECT {
+            left: x,
+            top: bottom - h,
+            right: x + w,
+            bottom,
+        };
         x += w + gap;
         unsafe {
-            let _ = SetWindowPos(it.win, Some(HWND_TOPMOST), it.rect.left, it.rect.top, w, h, SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                it.win,
+                Some(HWND_TOPMOST),
+                it.rect.left,
+                it.rect.top,
+                w,
+                h,
+                SWP_NOACTIVATE,
+            );
             if let Some(t) = it.thumb {
                 let props = DWM_THUMBNAIL_PROPERTIES {
-                    dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
-                    rcDestination: RECT { left: 0, top: 0, right: w, bottom: h },
+                    dwFlags: DWM_TNP_RECTDESTINATION
+                        | DWM_TNP_VISIBLE
+                        | DWM_TNP_SOURCECLIENTAREAONLY,
+                    rcDestination: RECT {
+                        left: 0,
+                        top: 0,
+                        right: w,
+                        bottom: h,
+                    },
                     fVisible: true.into(),
                     fSourceClientAreaOnly: false.into(),
                     ..Default::default()
@@ -185,14 +235,26 @@ pub fn hide() {
 }
 
 fn item_source(win: HWND) -> Option<HWND> {
-    SHOWN.with(|s| s.borrow().as_ref()?.items.iter().find(|i| i.win == win).map(|i| i.source))
+    SHOWN.with(|s| {
+        s.borrow()
+            .as_ref()?
+            .items
+            .iter()
+            .find(|i| i.win == win)
+            .map(|i| i.source)
+    })
 }
 
 /// Minimized windows have no live picture: show the app icon in the middle instead.
 fn paint_icon(win: HWND) {
     SHOWN.with(|s| {
         let s = s.borrow();
-        let Some(it) = s.as_ref().and_then(|x| x.items.iter().find(|i| i.win == win)) else { return };
+        let Some(it) = s
+            .as_ref()
+            .and_then(|x| x.items.iter().find(|i| i.win == win))
+        else {
+            return;
+        };
         let Some(img) = &it.icon else { return };
         // Premultiply over the dark background so the edges stay smooth.
         let bg = [0x1C, 0x1D, 0x20];
@@ -222,7 +284,16 @@ fn paint_icon(win: HWND) {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(win, &mut ps);
             let brush = CreateSolidBrush(COLORREF(0x0020_1D1C));
-            FillRect(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, brush);
+            FillRect(
+                dc,
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                },
+                brush,
+            );
             let _ = windows::Win32::Graphics::Gdi::DeleteObject(brush.into());
             SetDIBitsToDevice(
                 dc,

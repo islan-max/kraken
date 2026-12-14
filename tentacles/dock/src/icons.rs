@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use kraken_core::win::WideStr;
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW,
-    HGDIOBJ, ReleaseDC,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
+    GetObjectW, HGDIOBJ, ReleaseDC,
 };
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
@@ -32,7 +32,9 @@ impl IconCache {
     /// Icon of `exe` resized to `size` pixels.
     pub fn get(&mut self, exe: &str, size: usize) -> &Image {
         let key = (exe.to_ascii_lowercase(), size);
-        self.map.entry(key).or_insert_with(|| load(exe, size).unwrap_or_else(|| placeholder(size)))
+        self.map
+            .entry(key)
+            .or_insert_with(|| load(exe, size).unwrap_or_else(|| placeholder(size)))
     }
 }
 
@@ -41,12 +43,13 @@ fn load(exe: &str, size: usize) -> Option<Image> {
     // Big list first; many old apps only ship small icons, which the jumbo list pads with
     // transparent space, so fall back to the 48 px list when the content is small.
     if size > 48
-        && let Some(img) = from_list(SHIL_JUMBO, index) {
-            let img = crop_to_content(img);
-            if img.w >= size / 2 {
-                return Some(resize(&img, size));
-            }
+        && let Some(img) = from_list(SHIL_JUMBO, index)
+    {
+        let img = crop_to_content(img);
+        if img.w >= size / 2 {
+            return Some(resize(&img, size));
         }
+    }
     let img = from_list(SHIL_EXTRALARGE, index)?;
     Some(resize(&img, size))
 }
@@ -87,12 +90,17 @@ fn icon_pixels(icon: HICON) -> Option<Image> {
         let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
         let mut img = color?;
         if img.px.chunks(4).all(|p| p[3] == 0)
-            && let Some(m) = mask {
-                for (i, p) in img.px.chunks_mut(4).enumerate() {
-                    let mi = i * 4;
-                    p[3] = if mi < m.px.len() && m.px[mi] == 0 { 255 } else { 0 };
-                }
+            && let Some(m) = mask
+        {
+            for (i, p) in img.px.chunks_mut(4).enumerate() {
+                let mi = i * 4;
+                p[3] = if mi < m.px.len() && m.px[mi] == 0 {
+                    255
+                } else {
+                    0
+                };
             }
+        }
         Some(img)
     }
 }
@@ -103,23 +111,38 @@ unsafe fn bitmap_bgra(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<Ima
     }
     unsafe {
         let mut bm = BITMAP::default();
-        if GetObjectW(HGDIOBJ(hbm.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) == 0 {
+        if GetObjectW(
+            HGDIOBJ(hbm.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bm as *mut _ as *mut _),
+        ) == 0
+        {
             return None;
         }
         let (w, h) = (bm.bmWidth as usize, bm.bmHeight.unsigned_abs() as usize);
-        let mut bi = BITMAPINFO::default();
-        bi.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w as i32,
-            biHeight: -(h as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut px = vec![0u8; w * h * 4];
         let dc = GetDC(None);
-        let lines = GetDIBits(dc, hbm, 0, h as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
+        let lines = GetDIBits(
+            dc,
+            hbm,
+            0,
+            h as u32,
+            Some(px.as_mut_ptr() as *mut _),
+            &mut bi,
+            DIB_RGB_COLORS,
+        );
         ReleaseDC(None, dc);
         (lines > 0).then_some(Image { w, h, px })
     }
@@ -152,7 +175,11 @@ fn crop_to_content(img: Image) -> Image {
         let src = ((sy + y) * img.w + sx) * 4;
         px[y * side * 4..(y + 1) * side * 4].copy_from_slice(&img.px[src..src + side * 4]);
     }
-    Image { w: side, h: side, px }
+    Image {
+        w: side,
+        h: side,
+        px,
+    }
 }
 
 /// Area-average resize (premultiplied while averaging, so edges stay clean).
@@ -193,7 +220,11 @@ pub fn resize(img: &Image, size: usize) -> Image {
             }
         }
     }
-    Image { w: size, h: size, px: out }
+    Image {
+        w: size,
+        h: size,
+        px: out,
+    }
 }
 
 /// Grey rounded square for apps whose icon could not be read.
@@ -202,5 +233,9 @@ fn placeholder(size: usize) -> Image {
     for p in px.chunks_mut(4) {
         p.copy_from_slice(&[128, 128, 128, 255]);
     }
-    Image { w: size, h: size, px }
+    Image {
+        w: size,
+        h: size,
+        px,
+    }
 }

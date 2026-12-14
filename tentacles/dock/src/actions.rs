@@ -11,8 +11,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsIconic, PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow,
-    ShowWindow, WM_CLOSE,
+    GetForegroundWindow, IsIconic, PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    SetForegroundWindow, ShowWindow, WM_CLOSE,
 };
 use windows::core::PCWSTR;
 
@@ -98,8 +98,13 @@ pub fn kill_tree(group: &AppGroup) {
 fn process_list() -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
-        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return out;
+        };
+        let mut e = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
         if Process32FirstW(snap, &mut e).is_ok() {
             loop {
                 out.push((e.th32ProcessID, e.th32ParentProcessID));
@@ -118,7 +123,11 @@ pub fn run_as_admin(group: &AppGroup) {
 }
 
 pub fn open_file_location(group: &AppGroup) {
-    shell_execute(None, "explorer.exe", Some(&format!("/select,\"{}\"", group.exe)));
+    shell_execute(
+        None,
+        "explorer.exe",
+        Some(&format!("/select,\"{}\"", group.exe)),
+    );
 }
 
 pub fn open_task_manager() {
@@ -131,7 +140,11 @@ pub fn open_settings() {
     if !path.exists() {
         let _ = std::fs::write(&path, "{}\n");
     }
-    shell_execute(None, "notepad.exe", Some(&format!("\"{}\"", path.display())));
+    shell_execute(
+        None,
+        "notepad.exe",
+        Some(&format!("\"{}\"", path.display())),
+    );
 }
 
 fn shell_execute(verb: Option<&str>, file: &str, params: Option<&str>) {
