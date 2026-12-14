@@ -1,0 +1,52 @@
+//! kraken head: starts the tentacles, runs the message loop and gives Windows
+//! its native pieces back on exit or crash.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use kraken_core::win::WideStr;
+use kraken_core::{Tentacle, error, info};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
+
+fn main() {
+    // One kraken at a time.
+    let _single = unsafe { CreateMutexW(None, true, WideStr::new("kraken-head").pcwstr()) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return;
+    }
+
+    std::panic::set_hook(Box::new(|p| {
+        error!("kraken travou: {p}");
+        kraken_dock::restore_native_taskbar();
+    }));
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+
+    info!("kraken {} iniciando", env!("CARGO_PKG_VERSION"));
+    let mut tentacles: Vec<Box<dyn Tentacle>> = vec![Box::new(kraken_dock::Dock::new())];
+    for t in tentacles.iter_mut() {
+        if let Err(e) = t.enable() {
+            error!("não consegui ligar {}: {e}", t.name());
+            t.disable();
+        }
+    }
+
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    for t in tentacles.iter_mut().rev() {
+        t.disable();
+    }
+    info!("kraken encerrado");
+}
