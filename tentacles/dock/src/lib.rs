@@ -392,6 +392,7 @@ fn refresh_all(force: bool) {
         st.taskbar.hide();
     });
     progress::prune();
+    progress::keep_in_front();
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -683,7 +684,10 @@ fn tick() {
                         && IsWindowVisible(w).as_bool()
                         && intersects(&window_bounds(w), &panel)
                 });
-            let hidden = full || (overlap && !d.revealed && !keep);
+            // KRAKEN_SEMPRE_VISIVEL=1 (só na versão de teste) desliga o auto-ocultar, para prints e testes.
+            let always =
+                cfg!(debug_assertions) && std::env::var_os("KRAKEN_SEMPRE_VISIVEL").is_some();
+            let hidden = !always && (full || (overlap && !d.revealed && !keep));
             if hidden != d.hidden_target {
                 d.hidden_target = hidden;
             }

@@ -141,6 +141,27 @@ pub fn of(hwnd: HWND) -> Option<Progress> {
         .filter(|p| p.state != NONE)
 }
 
+/// Puts our Shell_TrayWnd back in front of any other (other shells may raise theirs).
+pub fn keep_in_front() {
+    let tray = RECEIVER.with(|r| r.borrow().as_ref().map(|r| r.tray));
+    if let Some(tray) = tray {
+        let first = unsafe { FindWindowW(WideStr::new("Shell_TrayWnd").pcwstr(), None) };
+        if first.is_ok_and(|f| f != tray) {
+            unsafe {
+                let _ = SetWindowPos(
+                    tray,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+}
+
 /// Forgets windows that no longer exist.
 pub fn prune() {
     RECEIVER.with(|r| {
@@ -167,6 +188,14 @@ unsafe extern "system" fn recv_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
             }
             let changed = before.state != p.state || (before.value - p.value).abs() >= 0.01;
+            if changed && cfg!(debug_assertions) {
+                kraken_core::info!(
+                    "progresso da janela {:#x}: estado {} valor {:.2}",
+                    wp.0,
+                    p.state,
+                    p.value
+                );
+            }
             changed.then_some(r.on_change)
         });
         if let Some(f) = notify {
@@ -177,11 +206,32 @@ unsafe extern "system" fn recv_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
-/// Our Shell_TrayWnd: anything that is not ours goes on to explorer's taskbar, if it exists.
+/// Our Shell_TrayWnd: anything that is not ours goes on to the other taskbar (explorer's), if one exists.
 unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    thread_local! {
+        static FORWARDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     if msg == WM_COPYDATA || msg >= WM_USER {
+        // Another shell may forward back to us: never bounce a message around.
+        if FORWARDING.with(|f| f.get()) {
+            return LRESULT(0);
+        }
         if let Some(real) = explorer_tray(hwnd) {
-            return unsafe { SendMessageW(real, msg, Some(wp), Some(lp)) };
+            FORWARDING.with(|f| f.set(true));
+            let mut result = 0usize;
+            unsafe {
+                let _ = SendMessageTimeoutW(
+                    real,
+                    msg,
+                    wp,
+                    lp,
+                    SMTO_ABORTIFHUNG | SMTO_NORMAL,
+                    200,
+                    Some(&mut result),
+                );
+            }
+            FORWARDING.with(|f| f.set(false));
+            return LRESULT(result as isize);
         }
         return LRESULT(0);
     }
