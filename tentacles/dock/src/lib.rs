@@ -315,6 +315,10 @@ fn rebuild_docks() {
             )
         };
         let Ok(hwnd) = hwnd else { continue };
+        // kraken runs as admin: let `kraken --sair` from a normal terminal close it.
+        unsafe {
+            let _ = ChangeWindowMessageFilterEx(hwnd, WM_CLOSE, MSGFLT_ALLOW, None);
+        }
         first.get_or_insert(hwnd);
         let scale = scale_of(monitor);
         let icon_size = with_state(|st| st.icon_size).unwrap_or(DEFAULT_ICON);
@@ -626,6 +630,11 @@ fn fullscreen_on(d: &DockWin) -> bool {
             class.as_str(),
             "Progman" | "WorkerW" | "Shell_TrayWnd" | "KrakenDock" | "KrakenPreview"
         ) {
+            return false;
+        }
+        // Without the Windows taskbar a maximized window also covers the whole monitor;
+        // that one is not full screen.
+        if IsZoomed(fg).as_bool() {
             return false;
         }
         let mut r = RECT::default();
