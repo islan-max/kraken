@@ -31,7 +31,8 @@ impl Metrics {
             hover_icon,
             gap: px(8.0),
             pad: px(8.0),
-            radius: 14.0 * scale * k,
+            // Same radius as the rounded corners DWM gives the glass behind the panel.
+            radius: 8.0 * scale,
             bottom: px(6.0),
             headroom: hover_icon - icon + px(14.0),
         }
@@ -108,7 +109,12 @@ pub struct Layout {
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub fill: [u8; 3],
+    /// Fill over the acrylic glass: almost clear, but not zero so the panel still takes clicks.
     pub fill_alpha: f32,
+    /// Fill when there is no glass.
+    pub solid_alpha: f32,
+    /// Tint of the acrylic glass, 0xAABBGGRR.
+    pub tint: u32,
     pub border: [u8; 3],
     pub border_alpha: f32,
     /// Indicator of an open app that is not in front.
@@ -122,7 +128,9 @@ impl Theme {
         if light {
             Theme {
                 fill: [243, 243, 243],
-                fill_alpha: 0.72,
+                fill_alpha: 0.04,
+                solid_alpha: 0.72,
+                tint: 0x88F3F3F3,
                 border: [0, 0, 0],
                 border_alpha: 0.10,
                 idle: [120, 120, 120],
@@ -131,7 +139,9 @@ impl Theme {
         } else {
             Theme {
                 fill: [32, 32, 32],
-                fill_alpha: 0.68,
+                fill_alpha: 0.04,
+                solid_alpha: 0.68,
+                tint: 0x80202020,
                 border: [255, 255, 255],
                 border_alpha: 0.12,
                 idle: [170, 170, 170],
