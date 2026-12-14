@@ -16,19 +16,24 @@ pub struct Metrics {
     pub headroom: usize,
 }
 
+/// How far the hover wave reaches, in icons to each side.
+const WAVE_REACH: f32 = 2.5;
+
 impl Metrics {
     /// `icon` is the icon size in logical pixels (48 by default); everything else follows it.
     pub fn new(scale: f32, icon: f32) -> Self {
         let k = icon / 48.0;
         let px = |v: f32| (v * scale * k).round() as usize;
+        let icon = px(48.0);
+        let hover_icon = px(72.0);
         Metrics {
-            icon: px(48.0),
-            hover_icon: px(56.0),
-            gap: px(10.0),
-            pad: px(9.0),
-            radius: 16.0 * scale * k,
+            icon,
+            hover_icon,
+            gap: px(8.0),
+            pad: px(8.0),
+            radius: 14.0 * scale * k,
             bottom: px(6.0),
-            headroom: px(18.0),
+            headroom: hover_icon - icon + px(14.0),
         }
     }
 
@@ -40,14 +45,99 @@ impl Metrics {
         self.icon + 2 * self.pad + self.bottom + self.headroom
     }
 
-    pub fn window_width(&self, count: usize) -> usize {
-        let n = count.max(1);
-        2 * self.pad + n * self.icon + (n - 1) * self.gap + (self.hover_icon - self.icon)
+    fn row(&self, n: usize) -> f32 {
+        let n = n.max(1) as f32;
+        n * self.icon as f32 + (n - 1.0) * self.gap as f32
     }
 
-    /// Left x of icon `i` inside the window.
-    pub fn icon_x(&self, i: usize) -> usize {
-        self.pad + (self.hover_icon - self.icon) / 2 + i * (self.icon + self.gap)
+    /// The window is wide enough for the row fully magnified on either side.
+    pub fn window_width(&self, n: usize) -> usize {
+        let side = (self.hover_icon - self.icon) as f32 * (WAVE_REACH + 1.0);
+        (self.row(n) + 2.0 * (self.pad as f32 + side)).ceil() as usize
+    }
+
+    /// Where each icon goes with the mouse at `mouse` (window x) and the wave at `zoom` (0–1).
+    /// The point under the mouse stays put while the icons around it grow.
+    pub fn layout(&self, n: usize, mouse: Option<f32>, zoom: f32) -> Layout {
+        let w = self.window_width(n);
+        let icon = self.icon as f32;
+        let step = icon + self.gap as f32;
+        let base = (w as f32 - self.row(n)) / 2.0;
+        let grow = (self.hover_icon - self.icon) as f32 * zoom.clamp(0.0, 1.0);
+        let mut extra = vec![0.0f32; n];
+        let mut left = 0.0;
+        if let Some(mx) = mouse {
+            for (i, e) in extra.iter_mut().enumerate() {
+                let x = base + i as f32 * step;
+                let d = ((x + icon / 2.0 - mx) / step).abs();
+                if d < WAVE_REACH {
+                    *e = grow * 0.5 * (1.0 + (std::f32::consts::PI * d / WAVE_REACH).cos());
+                }
+                left += *e * ((mx - x) / icon).clamp(0.0, 1.0);
+            }
+        }
+        let mut x = base - left;
+        let start = x;
+        let slots: Vec<(f32, f32)> = extra
+            .iter()
+            .map(|e| {
+                let slot = (x, icon + e);
+                x += icon + e + self.gap as f32;
+                slot
+            })
+            .collect();
+        let end = x - self.gap as f32;
+        Layout {
+            w,
+            panel: (start - self.pad as f32, end - start + 2.0 * self.pad as f32),
+            slots,
+        }
+    }
+}
+
+/// Result of [`Metrics::layout`], in window pixels.
+pub struct Layout {
+    pub w: usize,
+    /// Left x and width of the panel.
+    pub panel: (f32, f32),
+    /// Left x and size of each icon.
+    pub slots: Vec<(f32, f32)>,
+}
+
+/// Colours of the dock, from the Windows theme (BGR).
+#[derive(Clone, Copy)]
+pub struct Theme {
+    pub fill: [u8; 3],
+    pub fill_alpha: f32,
+    pub border: [u8; 3],
+    pub border_alpha: f32,
+    /// Indicator of an open app that is not in front.
+    pub idle: [u8; 3],
+    /// Windows accent colour: indicator of the app in front.
+    pub accent: [u8; 3],
+}
+
+impl Theme {
+    pub fn new(light: bool, accent: [u8; 3]) -> Self {
+        if light {
+            Theme {
+                fill: [243, 243, 243],
+                fill_alpha: 0.72,
+                border: [0, 0, 0],
+                border_alpha: 0.10,
+                idle: [120, 120, 120],
+                accent,
+            }
+        } else {
+            Theme {
+                fill: [32, 32, 32],
+                fill_alpha: 0.68,
+                border: [255, 255, 255],
+                border_alpha: 0.12,
+                idle: [170, 170, 170],
+                accent,
+            }
+        }
     }
 }
 
@@ -60,19 +150,23 @@ pub struct Canvas {
 /// What to draw for one icon besides the picture.
 pub struct IconView<'a> {
     pub img: &'a Image,
+    /// The same icon at the magnified size, scaled down for the wave.
+    pub big: &'a Image,
+    /// The app has the window in front.
+    pub focused: bool,
     /// How many pixels the icon is lifted (bounce when the app wants attention).
     pub lift: f32,
-    /// Coloured dot under the icon (attention, error...).
-    pub dot: Option<[u8; 3]>,
+    /// Colour of the indicator when the app wants something (attention, error...).
+    pub alert: Option<[u8; 3]>,
     /// Progress 0.0–1.0 and its colour, drawn as a bar over the bottom of the icon.
     pub progress: Option<(f32, [u8; 3])>,
     /// Volume level shown while scrolling over the icon.
     pub volume: Option<f32>,
 }
 
-/// Draws the panel and icons. `hover` is the icon under the mouse.
-pub fn draw(m: &Metrics, icons: &[IconView], hover: Option<usize>) -> Canvas {
-    let w = m.window_width(icons.len());
+/// Draws the panel and icons at the positions of `layout`.
+pub fn draw(m: &Metrics, icons: &[IconView], layout: &Layout, theme: &Theme) -> Canvas {
+    let w = layout.w;
     let h = m.window_height();
     let mut c = Canvas {
         w,
@@ -81,39 +175,44 @@ pub fn draw(m: &Metrics, icons: &[IconView], hover: Option<usize>) -> Canvas {
     };
 
     let top = h - m.bottom - m.panel_height();
+    let (px, pw) = layout.panel;
     rounded_rect(
         &mut c,
-        0,
+        px.round().max(0.0) as usize,
         top,
-        w,
+        pw.round() as usize,
         m.panel_height(),
         m.radius,
-        [28, 28, 30],
-        0.62,
-        [255, 255, 255],
-        0.22,
+        theme.fill,
+        theme.fill_alpha,
+        theme.border,
+        theme.border_alpha,
     );
 
-    for (i, v) in icons.iter().enumerate() {
-        let x = m.icon_x(i);
-        let base_y = (top + m.pad) as isize - v.lift.round() as isize;
-        if hover == Some(i) {
-            let big = resize(v.img, m.hover_icon);
-            let d = (m.hover_icon - m.icon) as isize;
-            blit(&mut c, &big, x as isize - d / 2, base_y - d);
+    let unit = (m.icon as f32 / 48.0).max(1.0);
+    let icon_bottom = (top + m.pad + m.icon) as f32;
+    for (v, &(x, size)) in icons.iter().zip(layout.slots.iter()) {
+        let s = size.round() as usize;
+        let y = (icon_bottom - size - v.lift).round() as isize;
+        if s == v.img.w {
+            blit(&mut c, v.img, x.round() as isize, y);
         } else {
-            blit(&mut c, v.img, x as isize, base_y);
+            blit(&mut c, &resize(v.big, s), x.round() as isize, y);
         }
-        let unit = (m.icon as f32 / 48.0).max(1.0);
-        if let Some(col) = v.dot {
-            let r = 2.5 * unit;
-            let cx = x as f32 + m.icon as f32 / 2.0;
-            let cy = (top + m.panel_height()) as f32 - m.pad as f32 / 2.0;
-            circle(&mut c, cx, cy, r, col);
-        }
-        let bar_w = m.icon as f32 * 0.8;
-        let bar_x = x as f32 + (m.icon as f32 - bar_w) / 2.0;
-        let bar_y = (top + m.pad + m.icon) as f32 - 6.0 * unit;
+        // Windows 11 style line under the icon: longer and in the accent colour when in front.
+        let cx = x + size / 2.0;
+        let (len, col) = match v.alert {
+            Some(col) => (16.0 * unit, col),
+            None if v.focused => (16.0 * unit, theme.accent),
+            None => (6.0 * unit, theme.idle),
+        };
+        let lh = 3.0 * unit;
+        let ly = (top + m.panel_height()) as f32 - 2.0 * unit - lh;
+        pill(&mut c, cx - len / 2.0, ly, len, lh, col);
+
+        let bar_w = size * 0.8;
+        let bar_x = x + (size - bar_w) / 2.0;
+        let bar_y = icon_bottom - v.lift - 6.0 * unit;
         if let Some((p, col)) = v.progress {
             bar(&mut c, bar_x, bar_y, bar_w, 4.0 * unit, p, col);
         }
@@ -130,6 +229,25 @@ pub fn draw(m: &Metrics, icons: &[IconView], hover: Option<usize>) -> Canvas {
         }
     }
     c
+}
+
+/// Solid capsule with anti-aliased ends.
+fn pill(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, col: [u8; 3]) {
+    let r = h / 2.0;
+    let (x0, x1) = ((x - 1.0).max(0.0) as usize, (x + w + 1.0) as usize);
+    let (y0, y1) = ((y - 1.0).max(0.0) as usize, (y + h + 1.0) as usize);
+    for py in y0..y1.min(c.h) {
+        for px in x0..x1.min(c.w) {
+            let fx = px as f32 + 0.5;
+            let fy = py as f32 + 0.5;
+            let cx = fx.clamp(x + r, x + w - r);
+            let d = ((fx - cx).powi(2) + (fy - (y + r)).powi(2)).sqrt();
+            let a = (r + 0.5 - d).clamp(0.0, 1.0);
+            if a > 0.0 {
+                put(c, px, py, col, a);
+            }
+        }
+    }
 }
 
 /// Rounded bar: dark track with a filled part.
@@ -151,20 +269,6 @@ fn bar(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, value: f32, col: [u8; 3])
     let filled = ((wi as f32) * value.clamp(0.0, 1.0)).round() as usize;
     if filled > 0 {
         rounded_rect(c, xi, yi, filled.max(hi), hi, h / 2.0, col, 1.0, col, 0.0);
-    }
-}
-
-fn circle(c: &mut Canvas, cx: f32, cy: f32, r: f32, col: [u8; 3]) {
-    let (x0, x1) = ((cx - r - 1.0).max(0.0) as usize, (cx + r + 1.0) as usize);
-    let (y0, y1) = ((cy - r - 1.0).max(0.0) as usize, (cy + r + 1.0) as usize);
-    for y in y0..y1.min(c.h) {
-        for x in x0..x1.min(c.w) {
-            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-            let a = (r + 0.5 - d).clamp(0.0, 1.0);
-            if a > 0.0 {
-                put(c, x, y, col, a);
-            }
-        }
     }
 }
 
