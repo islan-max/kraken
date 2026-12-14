@@ -123,6 +123,15 @@ pub fn restore_native_taskbar() {
     NativeTaskbar::new().restore();
 }
 
+/// Used by `kraken --sair`: tells the running kraken to close cleanly.
+pub fn ask_running_to_quit() {
+    unsafe {
+        if let Ok(h) = FindWindowW(WideStr::new(CLASS).pcwstr(), None) {
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut b| b.as_mut().map(f)))
 }
@@ -392,6 +401,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_RBUTTONUP => {
             let group = group_at(hwnd, x);
             show_menu(hwnd, group);
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),

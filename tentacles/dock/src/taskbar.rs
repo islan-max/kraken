@@ -26,7 +26,9 @@ impl NativeTaskbar {
     pub fn hide(&mut self) {
         let Some(main) = main_tray() else { return };
         if self.original_state.is_none() {
-            let state = get_state(main);
+            // A state saved by a previous run that was killed wins: that one is the user's real state.
+            let state = saved_state().unwrap_or_else(|| get_state(main));
+            save_state(state);
             self.original_state = Some(state);
             if state & ABS_AUTOHIDE == 0 {
                 set_state(main, state | ABS_AUTOHIDE);
@@ -43,10 +45,13 @@ impl NativeTaskbar {
 
     /// Gives the native taskbar back exactly as it was.
     pub fn restore(&mut self) {
+        let state = self.original_state.take().or_else(saved_state);
         if let Some(main) = main_tray()
-            && let Some(state) = self.original_state.take() {
-                set_state(main, state);
-            }
+            && let Some(state) = state
+        {
+            set_state(main, state);
+        }
+        let _ = std::fs::remove_file(state_file());
         for h in trays() {
             unsafe {
                 let _ = ShowWindow(h, SW_SHOWNA);
@@ -92,4 +97,16 @@ fn set_state(tray: HWND, state: u32) {
     unsafe {
         SHAppBarMessage(ABM_SETSTATE, &mut abd);
     }
+}
+
+fn state_file() -> std::path::PathBuf {
+    kraken_core::log::data_dir().join("barra-nativa.txt")
+}
+
+fn save_state(state: u32) {
+    let _ = std::fs::write(state_file(), state.to_string());
+}
+
+fn saved_state() -> Option<u32> {
+    std::fs::read_to_string(state_file()).ok()?.trim().parse().ok()
 }

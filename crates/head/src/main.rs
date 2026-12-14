@@ -12,6 +12,17 @@ use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetP
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
 
 fn main() {
+    // `kraken --restaurar`: gives the native Windows pieces back (after a crash or a kill).
+    if std::env::args().any(|a| a == "--restaurar") {
+        kraken_dock::restore_native_taskbar();
+        return;
+    }
+    // `kraken --sair`: asks the running kraken to close cleanly.
+    if std::env::args().any(|a| a == "--sair") {
+        kraken_dock::ask_running_to_quit();
+        return;
+    }
+
     // One kraken at a time.
     let _single = unsafe { CreateMutexW(None, true, WideStr::new("kraken-head").pcwstr()) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
