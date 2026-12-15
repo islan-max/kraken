@@ -47,6 +47,8 @@ use icons::IconCache;
 use render::{IconView, Metrics, Theme};
 use taskbar::NativeTaskbar;
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 const CLASS: &str = "KrakenDock";
 const TIMER_REFRESH: usize = 1;
 const TIMER_TICK: usize = 2;
@@ -60,20 +62,24 @@ const IDLE_TICKS: u32 = 5;
 // Timings measured on MyDockFinder (2026-12-14): it shows ~250 ms after the mouse reaches the
 // edge and slides in over ~150 ms, slowing down at the end; it hides ~200 ms after the mouse
 // leaves, almost at once. The hover zoom is nearly instant.
-const SLIDE_IN_SECS: f32 = 0.13;
-const SLIDE_OUT_SECS: f32 = 0.06;
+/// Stiffness of the spring that brings the dock up, and of the softer one that takes it away
+/// (it is there after about 4.7 / stiffness seconds).
+const SPRING_IN: f32 = 32.0;
+const SPRING_OUT: f32 = 7.5;
+/// From here down nothing of the dock is seen any more: the slide is over.
+const GONE: f32 = 0.93;
 // Ours are a bit shorter: the auto-hide check itself runs every 40 ms.
 const REVEAL_DELAY: Duration = Duration::from_millis(200);
-const HIDE_DELAY: Duration = Duration::from_millis(140);
+const HIDE_DELAY: Duration = Duration::from_millis(220);
 const ZOOM_SECS: f32 = 0.13;
 const PREVIEW_DELAY: Duration = Duration::from_millis(350);
 const VOLUME_HINT: Duration = Duration::from_millis(1200);
 /// An icon hops while its app opens, and once when the app wants attention.
-const HOP_SECS: f32 = 0.46;
+const HOP_SECS: f32 = 0.78;
 const HOP_HEIGHT: f32 = 13.0;
 /// Hops after the window of a new app shows up, and the most it waits for one.
-const HOPS_OPENED: u32 = 4;
-const HOPS_WAITING: u32 = 18;
+const HOPS_OPENED: u32 = 2;
+const HOPS_WAITING: u32 = 10;
 /// The hidden dock comes up this long to show the app that just opened.
 const PEEK: Duration = Duration::from_millis(2300);
 /// The icon under the mouse lights up for a moment and fades (measured on MyDockFinder).
@@ -157,6 +163,12 @@ struct DockWin {
     marks: HashMap<String, marks::Live>,
     /// A mark on it moves all the time.
     beating: bool,
+    /// Speed of the slide.
+    slide_v: f32,
+    /// The icons changed places during this press.
+    moved: bool,
+    /// Clicked: no previews until the mouse goes to another icon.
+    quiet: bool,
     /// Stays up until then to show an app that just opened.
     peek: Option<Instant>,
     /// The apps were read at least once (what was already open is not news).
@@ -286,7 +298,7 @@ impl Tentacle for Dock {
     }
 
     fn disable(&mut self) {
-        preview::hide();
+        preview::close();
         progress::stop();
         let docks: Vec<HWND> = with_state(|st| {
             st.taskbar.restore();
@@ -601,6 +613,9 @@ fn rebuild_docks() {
                 volume_hint: None,
                 marks: HashMap::new(),
                 beating: false,
+                slide_v: 0.0,
+                moved: false,
+                quiet: false,
                 peek: None,
                 ready: false,
             })
@@ -684,12 +699,6 @@ fn refresh_all(force: bool) {
     });
     progress::prune();
     progress::keep_in_front();
-}
-
-/// How far down the dock is for a slide value: coming up it slows down at the end, going down
-/// it speeds up.
-fn ease(t: f32) -> f32 {
-    t.clamp(0.0, 1.0).powi(3)
 }
 
 /// A pinned app that is closed hops from the click until its window shows up.
@@ -810,7 +819,7 @@ fn paint(i: usize) {
         let y = r.bottom - h;
         d.size = (w, h);
         d.pos = (x, y);
-        let offset = (ease(d.slide) * (h + 2) as f32).round() as i32;
+        let offset = (d.slide * (h + 2) as f32).round() as i32;
         if d.win_size != (w, h) {
             unsafe {
                 let _ = SetWindowPos(
@@ -965,7 +974,7 @@ fn set_visible(d: &mut DockWin) {
 
 /// Moves dock `i` according to its slide value without redrawing it.
 fn place(d: &mut DockWin) {
-    let offset = (ease(d.slide) * (d.size.1 + 2) as f32).round() as i32;
+    let offset = (d.slide * (d.size.1 + 2) as f32).round() as i32;
     unsafe {
         let _ = SetWindowPos(
             d.hwnd,
@@ -978,6 +987,17 @@ fn place(d: &mut DockWin) {
         );
     }
     place_shadow(d, offset);
+    // It also fades on the way, so it does not end in a hard cut at the edge of the screen.
+    let clear = 1.0 - d.slide * d.slide;
+    if let Some(sf) = &d.surface {
+        sf.fade(clear);
+    }
+    if let Some(sh) = &d.shadow {
+        sh.fade(clear);
+    }
+    if let Some(g) = &d.glass {
+        g.set_opacity(clear);
+    }
     set_visible(d);
 }
 
@@ -1177,7 +1197,8 @@ fn tick() {
                 && d.groups.get(h).is_some_and(|g| !g.windows.is_empty())
                 && !d.dragging
                 && !menu_open
-                && d.slide == 0.0
+                && d.slide < 0.05
+                && !d.quiet
                 && preview::shown_key() != Some((d.hwnd.0 as isize, h))
                 && (showing_here || now.duration_since(d.hover_since) >= PREVIEW_DELAY)
             {
@@ -1363,8 +1384,6 @@ fn animate() {
         .replace(Some(now))
         .map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32())
         .min(0.05);
-    let step_in = dt / SLIDE_IN_SECS;
-    let step_out = dt / SLIDE_OUT_SECS;
     let mut busy = false;
     let zstep = dt / ZOOM_SECS;
     let mut repaint = Vec::new();
@@ -1412,7 +1431,7 @@ fn animate() {
                 }
                 busy = true;
             }
-            let wave = (d.tracking || d.menu_on.is_some()) && !d.dragging && d.slide == 0.0;
+            let wave = (d.tracking || d.menu_on.is_some()) && !d.dragging && d.slide < 0.05;
             let zt = if wave { 1.0 } else { 0.0 };
             if d.zoom != zt {
                 d.zoom = if zt > d.zoom {
@@ -1433,14 +1452,24 @@ fn animate() {
     with_state(|st| {
         for d in st.docks.iter_mut() {
             let target = if d.hidden_target { 1.0 } else { 0.0 };
-            if (d.slide - target).abs() <= f32::EPSILON {
+            if d.slide == target {
                 continue;
             }
-            d.slide = if target > d.slide {
-                (d.slide + step_out).min(1.0)
+            // A spring without bounce: starts and lands softly, and turns around midway
+            // without a jump.
+            let k = if target > 0.0 { SPRING_OUT } else { SPRING_IN };
+            let (off, fade) = (d.slide - target, (-k * dt).exp());
+            let pull = (d.slide_v + k * off) * dt;
+            d.slide = (target + (off + pull) * fade).clamp(0.0, 1.0);
+            d.slide_v = (d.slide_v - k * pull) * fade;
+            let there = if target > 0.0 {
+                d.slide > GONE
             } else {
-                (d.slide - step_in).max(0.0)
+                d.slide < 0.004
             };
+            if there {
+                (d.slide, d.slide_v) = (target, 0.0);
+            }
             if d.slide > 0.0 && d.hidden_target {
                 d.hover = None;
             }
@@ -1560,6 +1589,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 with_state(|st| {
                     let d = &mut st.docks[i];
                     d.press = hit(d, x).map(|g| (g, x));
+                    d.moved = false;
+                    d.quiet = true;
                     d.dirty = true;
                 });
                 preview::hide();
@@ -1569,9 +1600,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            unsafe {
-                let _ = ReleaseCapture();
-            }
             let Some(i) = dock_index(hwnd) else {
                 return LRESULT(0);
             };
@@ -1579,16 +1607,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             start_anim();
             let click = with_state(|st| {
                 let d = &mut st.docks[i];
-                let was_drag = std::mem::take(&mut d.dragging);
+                d.dragging = false;
                 let press = d.press.take();
-                if was_drag {
+                if std::mem::take(&mut d.moved) {
                     pins::reorder(&d.order);
                     return None;
                 }
-                let g = press.map(|p| p.0).filter(|&g| hit(d, x) == Some(g))?;
-                d.groups.get(g).cloned()
+                // Released outside the dock: changed their mind.
+                let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+                let inside = hit(d, x).is_some() && y >= 0 && y < d.size.1;
+                d.groups.get(press?.0).filter(|_| inside).cloned()
             })
             .flatten();
+            // Only now: letting the mouse go calls WM_CAPTURECHANGED, which forgets the press.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
             match click {
                 Some(group) => {
                     preview::hide();
@@ -1703,7 +1737,8 @@ fn on_mouse_move(hwnd: HWND, x: i32) {
         }
         // Drag to reorder: the icon follows the mouse slot by slot.
         if let Some((from, start_x)) = d.press {
-            let threshold = (6.0 * d.scale) as i32;
+            // Clicks come with the mouse still moving: less than half an icon is not a drag.
+            let threshold = d.metrics.icon as i32 / 2;
             if !d.dragging && (x - start_x).abs() > threshold {
                 d.dragging = true;
             }
@@ -1714,6 +1749,7 @@ fn on_mouse_move(hwnd: HWND, x: i32) {
                     d.groups.insert(to, g);
                     d.order = d.groups.iter().map(|g| g.exe.clone()).collect();
                     d.press = Some((to, start_x));
+                    d.moved = true;
                     return true;
                 }
                 return false;
@@ -1725,6 +1761,7 @@ fn on_mouse_move(hwnd: HWND, x: i32) {
         if h != d.hover {
             d.hover = h;
             d.hover_since = Instant::now();
+            d.quiet = false;
             return true;
         }
         moved && d.zoom > 0.0
@@ -1956,10 +1993,9 @@ fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
             };
             entries.push(Entry::Tiles(vec![
                 pin,
-                action(CMD_LOCATION, glyph::FOLDER, tint::YELLOW, "Local"),
-                action(CMD_ADMIN, glyph::SHIELD, tint::PURPLE, "Admin"),
+                action(CMD_LOCATION, glyph::FOLDER, tint::BLUE, "Local"),
+                action(CMD_ADMIN, glyph::SHIELD, tint::BLUE, "Admin"),
             ]));
-            entries.push(Entry::Separator);
             for (i, t) in tasks.iter().enumerate() {
                 if t.separator {
                     entries.push(Entry::Separator);
@@ -1994,7 +2030,7 @@ fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
             entries.push(item(
                 CMD_TASKMGR,
                 glyph::MONITOR,
-                tint::GREEN,
+                tint::BLUE,
                 "Gerenciador de Tarefas",
             ));
             entries.push(item(

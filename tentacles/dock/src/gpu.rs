@@ -201,6 +201,11 @@ impl Painter {
 }
 
 impl Surface {
+    /// 0 = invisible, 1 = whole.
+    pub fn fade(&self, opacity: f32) {
+        self.win.place(opacity, 0.0);
+    }
+
     pub fn new(gpu: &Gpu, hwnd: HWND, w: u32, h: u32) -> Result<Self> {
         Ok(Surface {
             win: WindowTarget::new(gpu, hwnd, w, h)?,
@@ -288,9 +293,32 @@ impl Shadow {
                     None,
                 );
             }
-            Ok(())
+            // Nothing under the panel: the glass shows what is behind it, and a shadow there
+            // would make it darker.
+            let hole = rect(panel.0, y + spread, panel.1, ph);
+            erase(&ctx, hole, m.radius)
         })
     }
+
+    /// 0 = invisible, 1 = whole.
+    pub fn fade(&self, opacity: f32) {
+        self.win.place(opacity, 0.0);
+    }
+}
+
+/// Makes a rounded rectangle see-through again.
+pub(crate) fn erase(ctx: &ID2D1DeviceContext, r: D2D_RECT_F, radius: f32) -> Result<()> {
+    let shape = D2D1_ROUNDED_RECT {
+        rect: r,
+        radiusX: radius,
+        radiusY: radius,
+    };
+    unsafe {
+        ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        ctx.FillRoundedRectangle(&shape, &solid(ctx, [0, 0, 0], 0.0)?);
+        ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    }
+    Ok(())
 }
 
 /// A blurred black rounded rectangle, `spread` pixels inside a w x h picture (premultiplied).

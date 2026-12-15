@@ -18,6 +18,7 @@ use windows::Win32::System::Threading::{
     PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_TERMINATE, STARTUPINFOW, TerminateProcess,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, IsIconic, PostMessageW,
@@ -59,7 +60,16 @@ pub fn focus(hwnd: HWND) {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(hwnd);
+        // Windows only lets the program that got the last input change the window in front, and
+        // it does not always count our click. An empty mouse event (it moves nothing) does.
+        let nothing = INPUT {
+            r#type: INPUT_MOUSE,
+            ..Default::default()
+        };
+        SendInput(&[nothing], std::mem::size_of::<INPUT>() as i32);
+        if !SetForegroundWindow(hwnd).as_bool() {
+            info!("dock: o Windows não deixou trazer a janela para a frente");
+        }
     }
 }
 

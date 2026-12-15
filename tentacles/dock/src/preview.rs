@@ -20,6 +20,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HRESULT, Interface, PCSTR, Result};
+use windows_numerics::Matrix3x2;
 
 use crate::actions;
 use crate::gpu::{self, Gpu, WindowTarget, color, rect, solid, upload};
@@ -40,8 +41,48 @@ struct Shown {
     hwnd: HWND,
     win: WindowTarget,
     items: Vec<Item>,
+    /// Its place on screen, and the point it grows from (inside the window).
+    at: (i32, i32),
+    pivot: (f32, f32),
+    scale: f32,
     /// 0 = invisible, 1 = whole.
-    opacity: f32,
+    shown: f32,
+    /// How far to the side it starts (or ends): the next preview slides in from the last one.
+    aside: f32,
+}
+
+impl Shown {
+    /// Puts it where it should be at this point of the animation.
+    fn pose(&self) {
+        let e = 1.0 - (1.0 - self.shown).powi(3);
+        let left = 1.0 - e;
+        // Coming from another icon it only slides; otherwise it grows out of the dock.
+        let (dx, dy, size) = if self.aside != 0.0 {
+            (self.aside * left, 0.0, 1.0)
+        } else {
+            (0.0, RISE * self.scale * left, 1.0 - SHRINK * left)
+        };
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                self.at.0 + dx.round() as i32,
+                self.at.1 + dy.round() as i32,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW,
+            );
+            let _ = self.win.visual.SetTransform2(&Matrix3x2 {
+                m11: size,
+                m12: 0.0,
+                m21: 0.0,
+                m22: size,
+                m31: self.pivot.0 * (1.0 - size),
+                m32: self.pivot.1 * (1.0 - size),
+            });
+        }
+        self.win.place(e, 0.0);
+    }
 }
 
 // Sizes at 100%. MyDockFinder at 125%: 186 px high, 24 px over the dock. The user asked for 20%
@@ -59,10 +100,19 @@ const LINE_ALPHA: f32 = 0.1;
 const SHADOW: f32 = 18.0;
 /// The shadow is blurred anyway: it is made this many times smaller.
 const SHADOW_SHRINK: f32 = 4.0;
-const FADE_SECS: f32 = 0.1;
+/// Seconds to come in and to go away.
+const IN_SECS: f32 = 0.2;
+const OUT_SECS: f32 = 0.14;
+/// It comes up this many pixels, and this much smaller, out of the dock.
+const RISE: f32 = 12.0;
+const SHRINK: f32 = 0.07;
+/// The most it slides sideways when going from one icon to the next.
+const SLIDE: f32 = 56.0;
 
 thread_local! {
     static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
+    /// On their way out; they take no clicks.
+    static LEAVING: RefCell<Vec<Shown>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn register_class() {
@@ -126,27 +176,46 @@ pub fn show(
     monitor: RECT,
     scale: f32,
 ) {
-    // Moving from one icon to the next does not fade again.
-    let opacity = SHOWN.with(|s| s.borrow().as_ref().map_or(0.0, |x| x.opacity));
-    hide();
+    let old = SHOWN.with(|s| s.borrow_mut().take());
     match build(gpu, windows, anchor, monitor, scale) {
         Ok(Some((hwnd, win, items))) => {
-            win.place(opacity, 0.0);
+            let all = around(&items).unwrap_or_default();
+            let margin = (SHADOW * scale).ceil() as i32;
+            let centre = |r: &RECT| (r.left + r.right) as f32 / 2.0;
+            let aside = old
+                .as_ref()
+                .and_then(|o| around(&o.items))
+                .map_or(0.0, |r| centre(&r) - centre(&all))
+                .clamp(-SLIDE * scale, SLIDE * scale);
+            if let Some(mut o) = old {
+                o.aside = -aside;
+                LEAVING.with(|l| l.borrow_mut().push(o));
+            }
+            let new = Shown {
+                key,
+                hwnd,
+                win,
+                items,
+                at: (all.left - margin, all.top - margin),
+                pivot: (
+                    (anchor.0 - all.left + margin) as f32,
+                    (all.bottom - all.top + margin) as f32,
+                ),
+                scale,
+                shown: 0.0,
+                aside,
+            };
+            new.pose();
             unsafe {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
-            SHOWN.with(|s| {
-                *s.borrow_mut() = Some(Shown {
-                    key,
-                    hwnd,
-                    win,
-                    items,
-                    opacity,
-                })
-            });
+            SHOWN.with(|s| *s.borrow_mut() = Some(new));
         }
-        Ok(None) => {}
-        Err(e) => info!("dock: sem miniatura ({e})"),
+        Ok(None) => leave(old),
+        Err(e) => {
+            leave(old);
+            info!("dock: sem miniatura ({e})");
+        }
     }
 }
 
@@ -424,17 +493,37 @@ fn attach(
     unsafe { DwmUpdateThumbnailProperties(it.thumb, &props) }
 }
 
-/// Fades in; true while it has not finished.
+/// Moves what is coming in and going out; true while something moves.
 pub fn step(dt: f32) -> bool {
-    SHOWN.with(|s| {
+    let coming = SHOWN.with(|s| {
         let mut s = s.borrow_mut();
-        let Some(x) = s.as_mut().filter(|x| x.opacity < 1.0) else {
+        let Some(x) = s.as_mut().filter(|x| x.shown < 1.0) else {
             return false;
         };
-        x.opacity = (x.opacity + dt / FADE_SECS).min(1.0);
-        x.win.place(x.opacity, 0.0);
+        x.shown = (x.shown + dt / IN_SECS).min(1.0);
+        x.pose();
         true
-    })
+    });
+    let gone: Vec<Shown> = LEAVING.with(|l| {
+        let mut l = l.borrow_mut();
+        for x in l.iter_mut() {
+            x.shown = (x.shown - dt / OUT_SECS).max(0.0);
+            x.pose();
+        }
+        l.extract_if(.., |x| x.shown == 0.0).collect()
+    });
+    for x in gone {
+        discard(x.hwnd, &x.items);
+    }
+    coming || LEAVING.with(|l| !l.borrow().is_empty())
+}
+
+fn leave(x: Option<Shown>) {
+    if let Some(mut x) = x {
+        x.aside = 0.0;
+        LEAVING.with(|l| l.borrow_mut().push(x));
+        crate::start_anim();
+    }
 }
 
 fn discard(hwnd: HWND, items: &[Item]) {
@@ -446,10 +535,17 @@ fn discard(hwnd: HWND, items: &[Item]) {
     }
 }
 
+/// Lets the previews go away softly.
 pub fn hide() {
-    let old = SHOWN.with(|s| s.borrow_mut().take());
-    if let Some(old) = old {
-        discard(old.hwnd, &old.items);
+    leave(SHOWN.with(|s| s.borrow_mut().take()));
+}
+
+/// Takes everything off the screen at once.
+pub fn close() {
+    let shown = SHOWN.with(|s| s.borrow_mut().take());
+    let leaving = LEAVING.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    for x in shown.into_iter().chain(leaving) {
+        discard(x.hwnd, &x.items);
     }
 }
 
@@ -463,7 +559,7 @@ pub fn hide_if_closed() {
         })
     });
     if closed {
-        hide();
+        close();
     }
 }
 

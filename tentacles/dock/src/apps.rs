@@ -1,5 +1,8 @@
 //! Finds the open app windows and groups them by executable.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use kraken_core::win::from_wide;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -16,6 +19,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW,
 };
 use windows::core::BOOL;
+
+const FRAME_HOST: &str = "\\applicationframehost.exe";
+
+thread_local! {
+    /// Process and executable of each window: they never change, and asking costs the most.
+    static OWNERS: RefCell<HashMap<isize, (u32, String)>> = RefCell::new(HashMap::new());
+}
 
 /// One app in the dock: an executable and its windows, most recently used first.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +85,7 @@ fn app_windows() -> Vec<AppWindow> {
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&mut list as *mut _ as isize));
     }
+    OWNERS.with(|o| o.borrow_mut().retain(|h, _| list.contains(&HWND(*h as _))));
     list.into_iter()
         .filter(|&h| is_app_window(h))
         .filter_map(|hwnd| {
@@ -139,12 +150,23 @@ pub fn class_name(hwnd: HWND) -> String {
 /// Process id and executable path of a window. Store apps hosted by ApplicationFrameHost
 /// report the process of their inner CoreWindow instead.
 fn owning_process(hwnd: HWND) -> Option<(u32, String)> {
+    let key = hwnd.0 as isize;
+    if let Some(known) = OWNERS.with(|o| o.borrow().get(&key).cloned()) {
+        return Some(known);
+    }
+    let found = find_owner(hwnd)?;
+    // The inner window of a store app may come a moment later: ask again until it does.
+    if !found.1.to_ascii_lowercase().ends_with(FRAME_HOST) {
+        OWNERS.with(|o| o.borrow_mut().insert(key, found.clone()));
+    }
+    Some(found)
+}
+
+fn find_owner(hwnd: HWND) -> Option<(u32, String)> {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     let exe = process_path(pid)?;
-    if exe
-        .to_ascii_lowercase()
-        .ends_with("\\applicationframehost.exe")
+    if exe.to_ascii_lowercase().ends_with(FRAME_HOST)
         && let Some(inner) = core_window_pid(hwnd, pid)
         && let Some(p) = process_path(inner)
     {

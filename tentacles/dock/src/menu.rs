@@ -1,26 +1,28 @@
 //! The right-click menu: the same glass, thin line and shadow of the dock, quick actions as a
 //! row of icons on top and the rest as a list, one icon per line. The icons are glyphs of the
-//! font that Windows 11 uses for its own ("Segoe Fluent Icons"), all of the same size so their
-//! lines have the same thickness, each with the colour of what it does; the app's own tasks get
-//! the app's icon. It fades in and out, and the highlight fades from one line to the next.
-//!
-//! [`show`] works like TrackPopupMenu: it opens the menu, waits for a choice and returns it.
+//! font that Windows 11 uses for its own ("Segoe Fluent Icons"), all of the same size and
+//! made as thick as the text: one soft blue for the actions, grey for the rest and red for what
+//! can lose work; the app's own tasks get the app's icon. It rises in line by line, and the
+//! highlight glides from one line to the next.
 
 use std::cell::RefCell;
 use std::time::Instant;
 
 use kraken_core::win::WideStr;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT, ID2D1Bitmap1,
-    ID2D1DeviceContext,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory, ID2D1PathGeometry, ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG_WEIGHT, DWRITE_FONT_AXIS_VALUE,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_GLYPH_OFFSET, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
-    IDWriteTextLayout,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontFace,
+    IDWriteTextFormat, IDWriteTextFormat3, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -30,8 +32,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::Result;
-use windows_numerics::Vector2;
+use windows::core::{Interface, Result, w};
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::glass::{Composer, Glass};
 use crate::gpu::{self, Gpu, WindowTarget, color, premultiply, rect, solid, upload};
@@ -54,11 +56,8 @@ pub mod glyph {
 
 /// Colours (BGR) of the icons, for the dark theme; the light one gets them darker.
 pub mod tint {
-    pub const BLUE: [u8; 3] = [255, 176, 96];
-    pub const YELLOW: [u8; 3] = [92, 204, 255];
-    pub const PURPLE: [u8; 3] = [255, 158, 186];
-    pub const GREEN: [u8; 3] = [150, 218, 108];
-    pub const GREY: [u8; 3] = [214, 208, 204];
+    pub const BLUE: [u8; 3] = [255, 200, 142];
+    pub const GREY: [u8; 3] = [226, 222, 218];
     pub const RED: [u8; 3] = [112, 112, 255];
 }
 
@@ -134,7 +133,9 @@ impl Look {
 const ROW: f32 = 34.0;
 const TILE: f32 = 60.0;
 const TILE_GAP: f32 = 5.0;
-const SEP: f32 = 11.0;
+const SEP: f32 = 13.0;
+/// Space between the quick actions and the list.
+const AFTER_TILES: f32 = 4.0;
 const PAD: f32 = 7.0;
 /// Space from the edge of a line to its icon, and from the icon to the text.
 const INSET: f32 = 11.0;
@@ -143,6 +144,9 @@ const APP: f32 = 20.0;
 const ICON_GAP: f32 = 12.0;
 const RADIUS: f32 = 18.0;
 const FONT: f32 = 14.0;
+/// Text 10% thicker than normal, and what is added to the lines of the icons to match it.
+const WEIGHT: f32 = 440.0;
+const THICKEN: f32 = 0.45;
 const MIN_WIDTH: f32 = 232.0;
 /// Space between the menu and the dock.
 const ABOVE: f32 = 12.0;
@@ -150,11 +154,16 @@ const SHADOW: f32 = 30.0;
 /// The shadow is blurred anyway: it is made this many times smaller.
 const SHADOW_SHRINK: f32 = 4.0;
 /// Seconds to appear, to go away, and for the highlight to follow the mouse.
-const OPEN_SECS: f32 = 0.13;
-const CLOSE_SECS: f32 = 0.07;
+const OPEN_SECS: f32 = 0.26;
+const CLOSE_SECS: f32 = 0.11;
 const HOVER_SECS: f32 = 0.05;
+/// Each line starts this part of the opening after the one above, and takes this part of it.
+const LINE_AFTER: f32 = 0.06;
+const LINE_TAKES: f32 = 0.5;
+/// How much an icon grows under the mouse.
+const GROW: f32 = 0.14;
 /// It comes up this many pixels while appearing.
-const RISE: f32 = 8.0;
+const RISE: f32 = 14.0;
 
 /// One thing that can be chosen and where it is, inside the panel.
 struct Spot {
@@ -172,12 +181,15 @@ struct Spot {
 }
 
 enum Picture {
-    Glyph(IDWriteTextLayout, [u8; 3]),
+    Glyph(ID2D1PathGeometry, [u8; 3]),
     App,
 }
 
 struct Open {
     spots: Vec<Spot>,
+    /// The highlight: where it is (x, y, w, h) and how visible.
+    pill: [f32; 4],
+    pill_on: f32,
     /// Middle of each separator.
     lines: Vec<f32>,
     hover: Option<usize>,
@@ -207,11 +219,13 @@ struct Fonts {
     dw: IDWriteFactory,
     text: IDWriteTextFormat,
     tile: IDWriteTextFormat,
-    icon: IDWriteTextFormat,
+    /// Outlines of the icon font, and what makes shapes out of them.
+    face: IDWriteFontFace,
+    factory: ID2D1Factory,
 }
 
 impl Fonts {
-    fn new(u: f32) -> Result<Self> {
+    fn new(ctx: &ID2D1DeviceContext, u: f32) -> Result<Self> {
         unsafe {
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let make = |font: &str, size: f32, align: DWRITE_TEXT_ALIGNMENT| -> Result<_> {
@@ -227,13 +241,34 @@ impl Fonts {
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 f.SetTextAlignment(align)?;
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                // Any weight, not only the named ones.
+                if let Ok(f3) = f.cast::<IDWriteTextFormat3>() {
+                    let _ = f3.SetFontAxisValues(&[DWRITE_FONT_AXIS_VALUE {
+                        axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
+                        value: WEIGHT,
+                    }]);
+                }
                 Ok(f)
             };
-            let (words, icons) = ("Segoe UI Variable Text", "Segoe Fluent Icons");
+            let words = "Segoe UI Variable Text";
+            let mut fonts = None;
+            dw.GetSystemFontCollection(&mut fonts, false)?;
+            let fonts = fonts.ok_or(E_FAIL)?;
+            let (mut at, mut found) = (0, false.into());
+            fonts.FindFamilyName(w!("Segoe Fluent Icons"), &mut at, &mut found)?;
+            let face = fonts
+                .GetFontFamily(at)?
+                .GetFirstMatchingFont(
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                )?
+                .CreateFontFace()?;
             Ok(Fonts {
                 text: make(words, FONT, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 tile: make(words, FONT, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-                icon: make(icons, ICON, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                face,
+                factory: ctx.GetFactory()?,
                 dw,
             })
         }
@@ -250,13 +285,35 @@ impl Fonts {
         unsafe { self.dw.CreateTextLayout(&wide, format, w, h) }
     }
 
-    fn picture(&self, icon: Icon, w: f32, h: f32) -> Result<Picture> {
-        Ok(match icon {
-            Icon::Glyph(c, tint) => {
-                Picture::Glyph(self.layout(&c.to_string(), &self.icon, w, h)?, tint)
-            }
-            Icon::App => Picture::App,
-        })
+    /// The icon as a shape centred on (0, 0), so that its lines can be made thicker.
+    fn picture(&self, icon: Icon, u: f32) -> Result<Picture> {
+        let Icon::Glyph(c, tint) = icon else {
+            return Ok(Picture::App);
+        };
+        unsafe {
+            let (code, mut index) = (c as u32, 0u16);
+            self.face.GetGlyphIndices(&code, 1, &mut index)?;
+            let outline = self.factory.CreatePathGeometry()?;
+            let sink = outline.Open()?;
+            let size = ICON * u;
+            // The icons fill their em square, standing on the base line.
+            let centre = DWRITE_GLYPH_OFFSET {
+                advanceOffset: -size / 2.0,
+                ascenderOffset: -size / 2.0,
+            };
+            self.face.GetGlyphRunOutline(
+                size,
+                &index,
+                None,
+                Some(&centre),
+                1,
+                false,
+                false,
+                &sink,
+            )?;
+            sink.Close()?;
+            Ok(Picture::Glyph(outline, tint))
+        }
     }
 
     fn width(&self, text: &str, format: &IDWriteTextFormat) -> Result<f32> {
@@ -270,8 +327,12 @@ impl Fonts {
 }
 
 /// Places every entry. Returns the spots, the separators and the panel's size.
-fn arrange(entries: Vec<Entry>, u: f32) -> Result<(Vec<Spot>, Vec<f32>, f32, f32)> {
-    let fonts = Fonts::new(u)?;
+fn arrange(
+    ctx: &ID2D1DeviceContext,
+    entries: Vec<Entry>,
+    u: f32,
+) -> Result<(Vec<Spot>, Vec<f32>, f32, f32)> {
+    let fonts = Fonts::new(ctx, u)?;
     let mut w = MIN_WIDTH * u;
     for e in &entries {
         let need = match e {
@@ -311,7 +372,7 @@ fn arrange(entries: Vec<Entry>, u: f32) -> Result<(Vec<Spot>, Vec<f32>, f32, f32
                     y,
                     w: inner,
                     h,
-                    icon: fonts.picture(a.icon, ICON * u, h)?,
+                    icon: fonts.picture(a.icon, u)?,
                     text: fonts.layout(&a.text, &fonts.text, 4000.0, h)?,
                     lit: 0.0,
                 });
@@ -330,12 +391,12 @@ fn arrange(entries: Vec<Entry>, u: f32) -> Result<(Vec<Spot>, Vec<f32>, f32, f32
                         y,
                         w: tw,
                         h,
-                        icon: fonts.picture(a.icon, tw, h * 0.62)?,
+                        icon: fonts.picture(a.icon, u)?,
                         text: fonts.layout(&a.text, &fonts.tile, tw, h * 0.34)?,
                         lit: 0.0,
                     });
                 }
-                y += h;
+                y += h + AFTER_TILES * u;
             }
         }
     }
@@ -355,7 +416,8 @@ pub fn show(
     app: Option<Image>,
     entries: Vec<Entry>,
 ) -> Option<usize> {
-    let (spots, lines, w, h) = arrange(entries, u).ok()?;
+    let ctx = gpu::context(gpu).ok()?;
+    let (spots, lines, w, h) = arrange(&ctx, entries, u).ok()?;
     let margin = (SHADOW * u).ceil();
     let side = (8.0 * u) as i32;
     let x = (anchor.0 - (w / 2.0) as i32)
@@ -382,7 +444,6 @@ pub fn show(
     }
     .ok()?;
     let opened = (|| -> Result<Open> {
-        let ctx = gpu::context(gpu)?;
         let win = WindowTarget::new(gpu, hwnd, ww as u32, wh as u32)?;
         let small = |v: f32| (v / SHADOW_SHRINK).round().max(1.0) as usize;
         let (sw, sh) = (small(ww as f32), small(wh as f32));
@@ -400,6 +461,8 @@ pub fn show(
             },
             shown: 0.0,
             spots,
+            pill: [0.0; 4],
+            pill_on: 0.0,
             lines,
             hover: None,
             chosen: None,
@@ -483,7 +546,7 @@ fn step_frame(dt: f32) -> Frame {
             (m.shown + dt / OPEN_SECS).min(1.0)
         };
         if m.shown != before || dt == 0.0 {
-            let eased = 1.0 - (1.0 - m.shown).powi(3);
+            let eased = ease(m.shown);
             let down = ((1.0 - eased) * RISE * m.u).round();
             m.win.place(eased, down);
             if let Some(g) = &m.glass {
@@ -492,7 +555,31 @@ fn step_frame(dt: f32) -> Frame {
             }
         }
         let follow = 1.0 - (-dt / HOVER_SECS).exp();
-        let mut lit = false;
+        // The lines come in one after the other.
+        let mut lit = m.shown != before && !m.done;
+        let on = if m.hover.is_some() { 1.0 } else { 0.0 };
+        if let Some(s) = m.hover.and_then(|i| m.spots.get(i)) {
+            let goal = [s.x, s.y, s.w, s.h];
+            if m.pill_on == 0.0 {
+                m.pill = goal;
+            }
+            for (v, g) in m.pill.iter_mut().zip(goal) {
+                if *v != g {
+                    *v += (g - *v) * follow;
+                    if (*v - g).abs() < 0.3 {
+                        *v = g;
+                    }
+                    lit = true;
+                }
+            }
+        }
+        if m.pill_on != on {
+            m.pill_on += (on - m.pill_on) * follow;
+            if (m.pill_on - on).abs() < 0.02 {
+                m.pill_on = on;
+            }
+            lit = true;
+        }
         for (i, s) in m.spots.iter_mut().enumerate() {
             let goal = if m.hover == Some(i) { 1.0 } else { 0.0 };
             if s.lit != goal {
@@ -516,6 +603,11 @@ fn step_frame(dt: f32) -> Frame {
         redraw();
     }
     frame
+}
+
+/// Fast at first, soft at the end.
+fn ease(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
 fn register_class() {
@@ -554,6 +646,11 @@ fn redraw() {
             app,
             shadow,
             spots,
+            pill,
+            pill_on,
+            hover,
+            shown,
+            done,
             lines,
             look,
             margin,
@@ -574,6 +671,7 @@ fn redraw() {
                 None,
             );
             let panel = rounded(o, o, w, h, RADIUS * u);
+            gpu::erase(&ctx, panel.rect, RADIUS * u)?;
             let veil = if glass.is_some() {
                 look.veil_alpha
             } else {
@@ -584,58 +682,93 @@ fn redraw() {
             let rim = solid(&ctx, [255, 255, 255], look.rim_alpha)?;
             ctx.DrawRoundedRectangle(&line, &rim, 1.7 * u.floor(), None);
 
-            let thin = solid(&ctx, look.text, look.line_alpha)?;
+            // The line between groups fades out at both ends.
+            let (from, to) = (o + PAD * u, o + w - PAD * u);
+            let strong = color(look.text, look.line_alpha * 1.3);
+            let stops = [
+                (0.0, color(look.text, 0.0)),
+                (0.3, strong),
+                (0.7, strong),
+                (1.0, color(look.text, 0.0)),
+            ]
+            .map(|(position, color)| D2D1_GRADIENT_STOP { position, color });
+            let stops = ctx
+                .cast::<ID2D1RenderTarget>()?
+                .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            let across = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 { x: from, y: 0.0 },
+                endPoint: Vector2 { x: to, y: 0.0 },
+            };
+            let thin = ctx.CreateLinearGradientBrush(&across, None, &stops)?;
             for y in lines.iter() {
-                let side = (PAD + INSET) * u;
-                let to = rect(o + side, (o + y).floor(), w - 2.0 * side, u.floor());
-                ctx.FillRectangle(&to, &thin);
+                let line = rect(from, (o + y).floor(), to - from, u.floor());
+                ctx.FillRectangle(&line, &thin);
             }
             let draw = |x: f32, y: f32, l: &IDWriteTextLayout, c: [u8; 3], a: f32| -> Result<()> {
                 let brush = solid(&ctx, c, a)?;
                 ctx.DrawTextLayout(Vector2 { x, y }, l, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 Ok(())
             };
-            for s in spots.iter() {
-                let (x, y) = (o + s.x, o + s.y);
-                // Corners inside the panel follow its own (same centre).
-                let shape = rounded(x, y, s.w, s.h, (RADIUS - PAD) * u);
-                if s.tile {
-                    ctx.FillRoundedRectangle(&shape, &solid(&ctx, look.text, look.tile_alpha)?);
-                }
-                if s.lit > 0.0 {
-                    // The highlight takes the colour of the icon.
-                    let c = match &s.icon {
-                        Picture::Glyph(_, c) => look.ink(*c),
-                        Picture::App => look.text,
-                    };
-                    let k = if matches!(s.icon, Picture::App) {
-                        0.6
-                    } else {
-                        1.0
-                    };
-                    let brush = solid(&ctx, c, look.hover_alpha * s.lit * k)?;
-                    ctx.FillRoundedRectangle(&shape, &brush);
-                }
-                let (ix, iy) = if s.tile {
-                    (x, y + s.h * 0.04)
+            let corner = (RADIUS - PAD) * u;
+            for s in spots.iter().filter(|s| s.tile) {
+                let shape = rounded(o + s.x, o + s.y, s.w, s.h, corner);
+                let a = look.tile_alpha * ease(*shown / LINE_TAKES);
+                ctx.FillRoundedRectangle(&shape, &solid(&ctx, look.text, a)?);
+            }
+            if *pill_on > 0.0 {
+                let danger = hover.and_then(|i| spots.get(i)).is_some_and(|s| s.danger);
+                let c = if danger {
+                    look.ink(tint::RED)
                 } else {
-                    (x + INSET * u, y)
+                    look.text
                 };
+                let shape = rounded(o + pill[0], o + pill[1], pill[2], pill[3], corner);
+                let a = look.hover_alpha * *pill_on;
+                ctx.FillRoundedRectangle(&shape, &solid(&ctx, c, a)?);
+            }
+            let (mut row, mut last) = (0.0, f32::MIN);
+            for s in spots.iter() {
+                if s.y != last && last != f32::MIN {
+                    row += 1.0;
+                }
+                last = s.y;
+                // Going away, everything fades together with the window.
+                let here = if *done {
+                    1.0
+                } else {
+                    ease((*shown - row * LINE_AFTER) / LINE_TAKES)
+                };
+                let (x, y) = (o + s.x, o + s.y + (1.0 - here) * 8.0 * u);
+                // Centre of the icon.
+                let (cx, cy) = if s.tile {
+                    (x + s.w / 2.0, y + s.h * 0.35)
+                } else {
+                    (x + (INSET + ICON / 2.0) * u, y + s.h / 2.0)
+                };
+                let grow = 1.0 + GROW * s.lit;
                 match &s.icon {
-                    Picture::Glyph(l, c) => draw(ix, iy, l, look.ink(*c), 1.0)?,
+                    Picture::Glyph(shape, c) => {
+                        let brush = solid(&ctx, look.ink(*c), here)?;
+                        ctx.SetTransform(&Matrix3x2 {
+                            m11: grow,
+                            m12: 0.0,
+                            m21: 0.0,
+                            m22: grow,
+                            m31: cx,
+                            m32: cy,
+                        });
+                        ctx.FillGeometry(shape, &brush, None);
+                        ctx.DrawGeometry(shape, &brush, THICKEN * u, None);
+                        ctx.SetTransform(&Matrix3x2::identity());
+                    }
                     Picture::App => {
                         if let Some(bmp) = app.as_ref() {
-                            let size = (APP * u).round();
-                            let to = rect(
-                                (ix + (ICON * u - size) / 2.0).round(),
-                                (iy + (s.h - size) / 2.0).round(),
-                                size,
-                                size,
-                            );
+                            let size = APP * u * grow;
+                            let to = rect(cx - size / 2.0, cy - size / 2.0, size, size);
                             ctx.DrawBitmap(
                                 bmp,
                                 Some(&to),
-                                1.0,
+                                here,
                                 D2D1_INTERPOLATION_MODE_LINEAR,
                                 None,
                                 None,
@@ -649,9 +782,9 @@ fn redraw() {
                     look.text
                 };
                 if s.tile {
-                    draw(x, y + s.h * 0.58, &s.text, words, 1.0)?;
+                    draw(x, y + s.h * 0.58, &s.text, words, here)?;
                 } else {
-                    draw(x + (INSET + ICON + ICON_GAP) * u, y, &s.text, words, 1.0)?;
+                    draw(x + (INSET + ICON + ICON_GAP) * u, y, &s.text, words, here)?;
                 }
             }
             Ok(())
