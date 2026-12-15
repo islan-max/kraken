@@ -44,6 +44,7 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_DirectWrite",
+    "Win32_UI_Accessibility",
 ] }
 
 [profile.release]

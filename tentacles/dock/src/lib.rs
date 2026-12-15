@@ -8,6 +8,7 @@ mod gpu;
 mod icons;
 mod jumplist;
 mod menu;
+mod minimize;
 mod preview;
 mod progress;
 mod render;
@@ -149,6 +150,8 @@ struct State {
     attention: HashMap<isize, Instant>,
     menu_open: bool,
     kb_hook: Option<HHOOK>,
+    /// Tells the dock when a window starts to minimize.
+    min_hook: Option<windows::Win32::UI::Accessibility::HWINEVENTHOOK>,
     /// Icon size in logical pixels, chosen by dragging the dock's edge.
     icon_size: f32,
     theme: render::Theme,
@@ -198,6 +201,18 @@ impl Tentacle for Dock {
                 attention: HashMap::new(),
                 menu_open: false,
                 kb_hook,
+                min_hook: unsafe {
+                    let h = windows::Win32::UI::Accessibility::SetWinEventHook(
+                        EVENT_SYSTEM_MINIMIZESTART,
+                        EVENT_SYSTEM_MINIMIZESTART,
+                        None,
+                        Some(on_minimize),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    );
+                    (!h.is_invalid()).then_some(h)
+                },
                 icon_size: load_icon_size(),
                 theme: read_theme(),
                 gpu: None,
@@ -205,6 +220,7 @@ impl Tentacle for Dock {
         });
         rebuild_docks();
         with_state(|st| st.taskbar.hide());
+        minimize::take_over();
         progress::start(repaint_all);
         info!("dock ligada");
         Ok(())
@@ -220,6 +236,11 @@ impl Tentacle for Dock {
                     let _ = UnhookWindowsHookEx(h);
                 }
             }
+            if let Some(h) = st.min_hook.take() {
+                unsafe {
+                    let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(h);
+                }
+            }
             st.docks.drain(..).map(|d| d.hwnd).collect()
         })
         .unwrap_or_default();
@@ -229,6 +250,7 @@ impl Tentacle for Dock {
                 let _ = DestroyWindow(h);
             }
         }
+        minimize::give_back();
         STATE.with(|s| *s.borrow_mut() = None);
         info!("dock desligada, barra do Windows de volta");
     }
@@ -983,6 +1005,62 @@ fn tick() {
     }
 }
 
+/// A window started to minimize: it shrinks into its icon on the dock.
+unsafe extern "system" fn on_minimize(
+    _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if object != OBJID_WINDOW.0 {
+        return;
+    }
+    let Some(from) = minimize::window_rect(hwnd) else {
+        return;
+    };
+    let to = with_state(|st| {
+        // The dock of the window's app, else the dock on the window's monitor.
+        let found = st.docks.iter().find_map(|d| {
+            let g = d.groups.iter().position(|g| g.windows.contains(&hwnd))?;
+            Some((d, d.slots.get(g).copied()))
+        });
+        let cx = (from.left + from.right) / 2;
+        let (d, slot) = found.or_else(|| {
+            st.docks
+                .iter()
+                .find(|d| cx >= d.mon_rect.left && cx < d.mon_rect.right)
+                .map(|d| (d, None))
+        })?;
+        let m = &d.metrics;
+        let size = m.icon as i32;
+        let x = slot.map_or(
+            (d.mon_rect.left + d.mon_rect.right) / 2 - size / 2,
+            |(x, s)| d.pos.0 + (x + (s - size as f32) / 2.0).round() as i32,
+        );
+        let mut top =
+            d.pos.1 + (m.window_height() - m.bottom - m.panel_height() + m.pad_top) as i32;
+        // A hidden dock: into the bottom edge of the screen.
+        if d.slide > 0.0 {
+            top = d.mon_rect.bottom - size / 4;
+        }
+        Some(RECT {
+            left: x,
+            top,
+            right: x + size,
+            bottom: top + size,
+        })
+    })
+    .flatten();
+    if let Some(to) = to
+        && minimize::launch(hwnd, from, to)
+    {
+        start_anim();
+    }
+}
+
 /// Asks for frames at the pace of the screen until nothing moves any more.
 fn start_anim() {
     let Some(h) = first_dock() else { return };
@@ -1151,6 +1229,7 @@ fn animate() {
     if busy && with_state(|st| st.docks.iter().any(|d| d.slide > 0.0)).unwrap_or(false) {
         preview::hide();
     }
+    busy |= minimize::step();
     let dirty = with_state(|st| st.docks.iter().any(|d| d.dirty)).unwrap_or(false);
     if !busy && !dirty {
         ANIMATING.store(false, Ordering::Release);
