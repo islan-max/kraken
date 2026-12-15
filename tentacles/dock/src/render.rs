@@ -126,6 +126,8 @@ pub struct Layout {
 /// Colours of the dock, from the Windows theme (BGR).
 #[derive(Clone, Copy)]
 pub struct Theme {
+    /// Windows uses the light theme.
+    pub light: bool,
     /// Veil over the blurred screen. Light: the skin's white at 58/255. Dark: measured on
     /// MyDockFinder in dark mode, a dark veil of about 16%.
     pub veil: [u8; 3],
@@ -146,6 +148,7 @@ impl Theme {
     pub fn new(light: bool, accent: [u8; 3]) -> Self {
         if light {
             Theme {
+                light: true,
                 veil: [255, 255, 255],
                 veil_alpha: 58.0 / 255.0,
                 rim: [255, 255, 255],
@@ -157,6 +160,7 @@ impl Theme {
             }
         } else {
             Theme {
+                light: false,
                 veil: [20, 20, 20],
                 veil_alpha: 0.16,
                 rim: [255, 255, 255],

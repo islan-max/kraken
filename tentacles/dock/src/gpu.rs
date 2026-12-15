@@ -34,7 +34,8 @@ use crate::backdrop::Backdrop;
 use crate::icons::{self, Image};
 use crate::render::{IconView, Layout, Metrics, Theme};
 
-/// The graphics card, shared by every dock.
+/// The graphics card, shared by every dock (cloning only copies references).
+#[derive(Clone)]
 pub struct Gpu {
     d3d: ID3D11Device,
     factory: IDXGIFactory2,
@@ -75,12 +76,99 @@ impl Gpu {
 
 /// What one dock window shows: its swap chain, drawn by a [`Painter`].
 pub struct Surface {
-    swap: IDXGISwapChain1,
+    win: WindowTarget,
     painter: Painter,
+}
+
+/// A window drawn by DirectComposition: a swap chain shown as the window's content.
+pub struct WindowTarget {
+    swap: IDXGISwapChain1,
     _target: IDCompositionTarget,
     _visual: IDCompositionVisual,
     dcomp: IDCompositionDevice,
     size: (u32, u32),
+}
+
+impl WindowTarget {
+    pub fn new(gpu: &Gpu, hwnd: HWND, w: u32, h: u32) -> Result<Self> {
+        unsafe {
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: w.max(1),
+                Height: h.max(1),
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                ..Default::default()
+            };
+            let swap = gpu
+                .factory
+                .CreateSwapChainForComposition(&gpu.d3d, &desc, None)?;
+            let target = gpu.dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = gpu.dcomp.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            target.SetRoot(&visual)?;
+            gpu.dcomp.Commit()?;
+            Ok(WindowTarget {
+                swap,
+                _target: target,
+                _visual: visual,
+                dcomp: gpu.dcomp.clone(),
+                size: (w.max(1), h.max(1)),
+            })
+        }
+    }
+
+    /// Points `ctx` at the next frame (resizing it to w x h), runs `draw` and shows the result.
+    pub fn frame(
+        &mut self,
+        ctx: &ID2D1DeviceContext,
+        w: u32,
+        h: u32,
+        draw: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        unsafe {
+            let (w, h) = (w.max(1), h.max(1));
+            if (w, h) != self.size {
+                ctx.SetTarget(None);
+                self.swap
+                    .ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+                self.size = (w, h);
+            }
+            let buffer: IDXGISurface = self.swap.GetBuffer(0)?;
+            let props = bitmap_props(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW);
+            let target = ctx.CreateBitmapFromDxgiSurface(&buffer, Some(&props))?;
+            ctx.SetTarget(&target);
+            ctx.BeginDraw();
+            let drawn = draw();
+            let ended = ctx.EndDraw(None, None);
+            ctx.SetTarget(None);
+            drawn?;
+            ended?;
+            self.swap.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
+
+    /// Tells the compositor to show the window again (after its shape changed).
+    pub fn commit(&self) {
+        unsafe {
+            let _ = self.dcomp.Commit();
+        }
+    }
+}
+
+/// A new Direct2D context on the card.
+pub fn context(gpu: &Gpu) -> Result<ID2D1DeviceContext> {
+    unsafe {
+        gpu.d2d
+            .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+    }
 }
 
 /// A Direct2D context and the bitmaps already on the card.
@@ -107,65 +195,22 @@ impl Painter {
 
 impl Surface {
     pub fn new(gpu: &Gpu, hwnd: HWND, w: u32, h: u32) -> Result<Self> {
-        unsafe {
-            let desc = DXGI_SWAP_CHAIN_DESC1 {
-                Width: w.max(1),
-                Height: h.max(1),
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
-                Scaling: DXGI_SCALING_STRETCH,
-                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-                ..Default::default()
-            };
-            let swap = gpu
-                .factory
-                .CreateSwapChainForComposition(&gpu.d3d, &desc, None)?;
-            let target = gpu.dcomp.CreateTargetForHwnd(hwnd, true)?;
-            let visual = gpu.dcomp.CreateVisual()?;
-            visual.SetContent(&swap)?;
-            target.SetRoot(&visual)?;
-            gpu.dcomp.Commit()?;
-            Ok(Surface {
-                swap,
-                painter: Painter::new(gpu)?,
-                _target: target,
-                _visual: visual,
-                dcomp: gpu.dcomp.clone(),
-                size: (w.max(1), h.max(1)),
-            })
-        }
+        Ok(Surface {
+            win: WindowTarget::new(gpu, hwnd, w, h)?,
+            painter: Painter::new(gpu)?,
+        })
     }
 
     /// Draws one frame and shows it.
     pub fn draw(&mut self, w: u32, h: u32, scene: &Scene) -> Result<()> {
-        unsafe {
-            let (w, h) = (w.max(1), h.max(1));
-            let ctx = self.painter.ctx.clone();
-            if (w, h) != self.size {
-                ctx.SetTarget(None);
-                self.swap
-                    .ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
-                self.size = (w, h);
-            }
-            let buffer: IDXGISurface = self.swap.GetBuffer(0)?;
-            let props = bitmap_props(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW);
-            let target = ctx.CreateBitmapFromDxgiSurface(&buffer, Some(&props))?;
-            self.painter.frame(&target, scene)?;
-            self.swap.Present(1, DXGI_PRESENT(0)).ok()
-        }
+        let ctx = self.painter.ctx.clone();
+        let painter = &mut self.painter;
+        self.win.frame(&ctx, w, h, || painter.paint(scene))
     }
 
     /// Tells the compositor to show the window again (after its shape changed).
     pub fn commit(&self) {
-        unsafe {
-            let _ = self.dcomp.Commit();
-        }
+        self.win.commit();
     }
 
     /// Forgets the icon bitmaps (icons changed or were resized).
@@ -377,7 +422,7 @@ pub struct Scene<'a> {
     pub backdrop: Option<(&'a Backdrop, i32, i32)>,
 }
 
-fn bitmap_props(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
+pub(crate) fn bitmap_props(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
     D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -391,7 +436,12 @@ fn bitmap_props(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
 }
 
 /// Premultiplied BGRA pixels to a GPU bitmap.
-fn upload(ctx: &ID2D1DeviceContext, w: usize, h: usize, px: &[u8]) -> Result<ID2D1Bitmap1> {
+pub(crate) fn upload(
+    ctx: &ID2D1DeviceContext,
+    w: usize,
+    h: usize,
+    px: &[u8],
+) -> Result<ID2D1Bitmap1> {
     unsafe {
         ctx.CreateBitmap(
             D2D_SIZE_U {
@@ -405,7 +455,7 @@ fn upload(ctx: &ID2D1DeviceContext, w: usize, h: usize, px: &[u8]) -> Result<ID2
     }
 }
 
-fn premultiply(img: &mut Image) {
+pub(crate) fn premultiply(img: &mut Image) {
     for p in img.px.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         for c in &mut p[..3] {
@@ -414,7 +464,7 @@ fn premultiply(img: &mut Image) {
     }
 }
 
-fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+pub(crate) fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F {
         left: x,
         top: y,
@@ -424,7 +474,7 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
 }
 
 /// Our colours are BGR (like the pixels); Direct2D wants RGB.
-fn color(c: [u8; 3], a: f32) -> D2D1_COLOR_F {
+pub(crate) fn color(c: [u8; 3], a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: c[2] as f32 / 255.0,
         g: c[1] as f32 / 255.0,
@@ -440,7 +490,7 @@ fn stop(position: f32, c: [u8; 3], a: f32) -> D2D1_GRADIENT_STOP {
     }
 }
 
-fn solid(ctx: &ID2D1DeviceContext, c: [u8; 3], a: f32) -> Result<ID2D1SolidColorBrush> {
+pub(crate) fn solid(ctx: &ID2D1DeviceContext, c: [u8; 3], a: f32) -> Result<ID2D1SolidColorBrush> {
     unsafe { ctx.CreateSolidColorBrush(&color(c, a), None) }
 }
 

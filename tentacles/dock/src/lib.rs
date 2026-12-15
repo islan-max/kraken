@@ -7,6 +7,7 @@ mod backdrop;
 mod gpu;
 mod icons;
 mod jumplist;
+mod menu;
 mod preview;
 mod progress;
 mod render;
@@ -1028,6 +1029,21 @@ fn request_paint(i: usize) {
     start_anim();
 }
 
+/// Title of a window.
+fn window_title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// Name of an app from its executable ("C:\...\Code.exe" -> "Code").
+fn app_name(exe: &str) -> String {
+    std::path::Path::new(exe)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// Light or dark like the Windows taskbar, with the Windows accent colour.
 fn read_theme() -> Theme {
     use windows::Win32::System::Registry::{
@@ -1658,65 +1674,95 @@ fn group_at(hwnd: HWND, x: i32) -> Option<AppGroup> {
 }
 
 fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
+    use menu::Entry;
     unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        let add = |id: usize, text: &str, flags: MENU_ITEM_FLAGS| {
-            let t = WideStr::new(text);
-            let _ = AppendMenuW(menu, MF_STRING | flags, id, t.pcwstr());
+        let mut entries = Vec::new();
+        let item = |id: usize, text: &str, enabled: bool| Entry::Item {
+            id,
+            text: text.to_string(),
+            icon: None,
+            enabled,
         };
-        let sep = || {
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        };
+        if let Some(g) = &group {
+            // Like MyDockFinder: the title of the app's window on top.
+            let title = g
+                .windows
+                .first()
+                .map(|&w| window_title(w))
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| app_name(&g.exe));
+            entries.push(Entry::Title(title));
+            entries.push(Entry::Separator);
+        }
         let tasks = group.as_ref().map(jumplist::tasks).unwrap_or_default();
         if !tasks.is_empty() {
-            add(0, "Tarefas", MF_GRAYED);
+            let icon = group
+                .as_ref()
+                .and_then(|g| with_state(|st| st.icons.get(&g.exe, 40).clone()));
+            entries.push(Entry::Label("Tarefas".into()));
             for (i, t) in tasks.iter().enumerate() {
                 if t.separator {
-                    sep();
+                    entries.push(Entry::Separator);
                 } else {
-                    add(CMD_TASK + i, &t.title, MF_ENABLED);
+                    entries.push(Entry::Item {
+                        id: CMD_TASK + i,
+                        text: t.title.clone(),
+                        icon: icon.clone(),
+                        enabled: true,
+                    });
                 }
             }
-            sep();
+            entries.push(Entry::Separator);
         }
         match &group {
             Some(g) => {
-                add(CMD_PIN, "Fixar na dock (em breve)", MF_GRAYED);
+                entries.push(item(CMD_ADMIN, "Executar como administrador", true));
+                entries.push(item(CMD_LOCATION, "Abrir local do arquivo", true));
+                entries.push(Entry::Separator);
+                entries.push(item(CMD_PIN, "Manter na dock (em breve)", false));
                 let close = if g.windows.len() > 1 {
                     "Fechar todas as janelas"
                 } else {
-                    "Fechar janela"
+                    "Fechar a janela"
                 };
-                add(CMD_CLOSE, close, MF_ENABLED);
-                add(CMD_KILL, "Finalizar tarefa", MF_ENABLED);
-                sep();
-                add(CMD_ADMIN, "Executar como administrador", MF_ENABLED);
-                add(CMD_LOCATION, "Abrir local do arquivo", MF_ENABLED);
+                entries.push(item(CMD_CLOSE, close, true));
+                entries.push(item(CMD_KILL, "Finalizar tarefa", true));
             }
             None => {
-                add(CMD_TASKMGR, "Gerenciador de Tarefas", MF_ENABLED);
-                add(CMD_SETTINGS, "Configurações do kraken", MF_ENABLED);
+                entries.push(item(CMD_TASKMGR, "Gerenciador de Tarefas", true));
+                entries.push(item(CMD_SETTINGS, "Configurações do kraken", true));
                 if cfg!(debug_assertions) {
-                    sep();
-                    add(CMD_QUIT, "Sair do kraken (teste)", MF_ENABLED);
+                    entries.push(Entry::Separator);
+                    entries.push(item(CMD_QUIT, "Sair do kraken (teste)", true));
                 }
             }
         }
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
-        let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
-            pt.x,
-            pt.y,
-            Some(0),
-            hwnd,
-            None,
-        );
-        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-        let cmd = cmd.0 as usize;
+        // The arrow points at the icon under the mouse, from the top of the dock.
+        let place = with_state(|st| {
+            let d = st.docks.iter().find(|d| d.hwnd == hwnd)?;
+            let m = &d.metrics;
+            let top = d.pos.1 + (m.window_height() - m.bottom - m.panel_height()) as i32;
+            let x = d
+                .hover
+                .and_then(|h| d.slots.get(h))
+                .map_or(pt.x, |&(x, size)| d.pos.0 + (x + size / 2.0).round() as i32);
+            Some((
+                (x, top),
+                d.mon_rect,
+                d.scale,
+                st.theme.light,
+                st.gpu.clone(),
+            ))
+        })
+        .flatten();
+        let Some((anchor, mon, scale, light, Some(gpu))) = place else {
+            return;
+        };
+        preview::hide();
+        let cmd = menu::show(&gpu, light, scale, anchor, mon, entries);
+        let cmd = cmd.unwrap_or(0);
         match (cmd, &group) {
             (CMD_CLOSE, Some(g)) => actions::close_all(g),
             (CMD_KILL, Some(g)) => actions::kill_tree(g),
