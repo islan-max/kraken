@@ -1,6 +1,9 @@
 //! Software drawing of the dock into a premultiplied BGRA buffer (for UpdateLayeredWindow).
-//! Temporary: the polished look moves to Direct2D/DirectComposition in the visual phase.
+//! The look follows MyDockFinder's "Tahoe Light" dock skin (themes/Tahoe Light/dockskin):
+//! the blurred screen inside a rounded panel, a light veil over it, a brighter 2 px rim, and a
+//! small dot under each open app.
 
+use crate::backdrop::Backdrop;
 use crate::icons::{Image, resize};
 
 /// Sizes in physical pixels for one monitor.
@@ -15,6 +18,11 @@ pub struct Metrics {
     pub pad_top: usize,
     pub pad_bottom: usize,
     pub radius: f32,
+    /// Size of the dot under the icon and how far below the icon its centre is.
+    pub dot: f32,
+    pub dot_offset: f32,
+    /// Width of the brighter rim of the panel.
+    pub rim: f32,
     pub bottom: usize,
     /// Free space above the icons for the hover zoom and the attention bounce.
     pub headroom: usize,
@@ -25,7 +33,9 @@ const WAVE_REACH: f32 = 1.5;
 
 impl Metrics {
     /// `icon` is the icon size in logical pixels (60 by default); everything else follows it.
-    /// Proportions measured on MyDockFinder at 1080p (icon 60, magnified 70, 70 px per slot).
+    /// Proportions measured on MyDockFinder at 1080p with the Tahoe Light skin: icon 60
+    /// (magnified 70), 70 px per slot, panel 3 px above the icons and 14 px below, 18 px at the
+    /// sides, corners of 28 px (the skin's 31 px at its 84 px height), 6 px off the screen edge.
     pub fn new(scale: f32, icon: f32) -> Self {
         let k = icon / 60.0;
         let px = |v: f32| (v * scale * k).round() as usize;
@@ -35,11 +45,13 @@ impl Metrics {
             icon,
             hover_icon,
             gap: px(10.0),
-            pad: px(10.0),
-            pad_top: px(4.0),
-            pad_bottom: px(13.0),
-            // Same radius as the rounded corners DWM gives the glass behind the panel.
-            radius: 8.0 * scale,
+            pad: px(18.0),
+            pad_top: px(3.0),
+            pad_bottom: px(14.0),
+            radius: 28.0 * scale * k,
+            dot: 4.0 * scale * k,
+            dot_offset: 8.5 * scale * k,
+            rim: 2.0 * scale * k,
             bottom: px(6.0),
             headroom: hover_icon - icon + px(16.0),
         }
@@ -115,18 +127,19 @@ pub struct Layout {
 /// Colours of the dock, from the Windows theme (BGR).
 #[derive(Clone, Copy)]
 pub struct Theme {
-    pub fill: [u8; 3],
-    /// Fill over the acrylic glass: almost clear, but not zero so the panel still takes clicks.
-    pub fill_alpha: f32,
-    /// Fill when there is no glass.
-    pub solid_alpha: f32,
-    /// Tint of the acrylic glass, 0xAABBGGRR. 25% like MyDockFinder's default (blur_dock=25).
-    pub tint: u32,
-    pub border: [u8; 3],
-    pub border_alpha: f32,
-    /// Indicator of an open app that is not in front.
+    /// Veil over the blurred screen. Light: the skin's white at 58/255. Dark: measured on
+    /// MyDockFinder in dark mode, a dark veil of about 16%.
+    pub veil: [u8; 3],
+    pub veil_alpha: f32,
+    /// Rim of the panel, brighter at the bottom like in the skin (111/255 top, 157/255 bottom).
+    pub rim: [u8; 3],
+    pub rim_top: f32,
+    pub rim_bottom: f32,
+    /// Panel colour when the screen behind could not be captured.
+    pub solid: [u8; 3],
+    /// Dot under an open app (the skin's run.png is near-black; light on the dark theme).
     pub idle: [u8; 3],
-    /// Windows accent colour: indicator of the app in front.
+    /// Windows accent colour.
     pub accent: [u8; 3],
 }
 
@@ -134,23 +147,23 @@ impl Theme {
     pub fn new(light: bool, accent: [u8; 3]) -> Self {
         if light {
             Theme {
-                fill: [243, 243, 243],
-                fill_alpha: 0.04,
-                solid_alpha: 0.72,
-                tint: 0x30E0E0E0,
-                border: [0, 0, 0],
-                border_alpha: 0.10,
-                idle: [60, 60, 60],
+                veil: [255, 255, 255],
+                veil_alpha: 58.0 / 255.0,
+                rim: [255, 255, 255],
+                rim_top: 111.0 / 255.0,
+                rim_bottom: 157.0 / 255.0,
+                solid: [236, 236, 236],
+                idle: [15, 15, 15],
                 accent,
             }
         } else {
             Theme {
-                fill: [32, 32, 32],
-                fill_alpha: 0.04,
-                solid_alpha: 0.68,
-                tint: 0x30404040,
-                border: [255, 255, 255],
-                border_alpha: 0.18,
+                veil: [20, 20, 20],
+                veil_alpha: 0.16,
+                rim: [255, 255, 255],
+                rim_top: 0.15,
+                rim_bottom: 0.18,
+                solid: [40, 40, 40],
                 idle: [235, 235, 235],
                 accent,
             }
@@ -181,8 +194,15 @@ pub struct IconView<'a> {
     pub volume: Option<f32>,
 }
 
-/// Draws the panel and icons at the positions of `layout`.
-pub fn draw(m: &Metrics, icons: &[IconView], layout: &Layout, theme: &Theme) -> Canvas {
+/// Draws the panel and icons at the positions of `layout`. `backdrop` is the blurred screen and
+/// where the window's top-left corner is on the screen.
+pub fn draw(
+    m: &Metrics,
+    icons: &[IconView],
+    layout: &Layout,
+    theme: &Theme,
+    backdrop: Option<(&Backdrop, i32, i32)>,
+) -> Canvas {
     let w = layout.w;
     let h = m.window_height();
     let mut c = Canvas {
@@ -193,17 +213,12 @@ pub fn draw(m: &Metrics, icons: &[IconView], layout: &Layout, theme: &Theme) -> 
 
     let top = h - m.bottom - m.panel_height();
     let (px, pw) = layout.panel;
-    rounded_rect(
+    panel(
         &mut c,
-        px.round().max(0.0) as usize,
-        top,
-        pw.round() as usize,
-        m.panel_height(),
-        m.radius,
-        theme.fill,
-        theme.fill_alpha,
-        theme.border,
-        theme.border_alpha,
+        (px.max(0.0), top as f32, pw, m.panel_height() as f32),
+        m,
+        theme,
+        backdrop,
     );
 
     let unit = (m.icon as f32 / 48.0).max(1.0);
@@ -222,9 +237,9 @@ pub fn draw(m: &Metrics, icons: &[IconView], layout: &Layout, theme: &Theme) -> 
         blit(&mut c, &img, x.round() as isize, y);
         // Dot under the icon like MyDockFinder; coloured when the app wants something.
         let col = v.alert.unwrap_or(theme.idle);
-        let r = 2.0 * unit;
-        let cy = (top + m.panel_height()) as f32 - m.pad_bottom as f32 / 2.0;
-        pill(&mut c, x + size / 2.0 - r, cy - r, 2.0 * r, 2.0 * r, col);
+        let r = m.dot / 2.0;
+        let cy = icon_bottom + m.dot_offset;
+        pill(&mut c, x + size / 2.0 - r, cy - r, m.dot, m.dot, col);
 
         let bar_w = size * 0.8;
         let bar_x = x + (size - bar_w) / 2.0;
@@ -247,6 +262,59 @@ pub fn draw(m: &Metrics, icons: &[IconView], layout: &Layout, theme: &Theme) -> 
     c
 }
 
+/// The panel: blurred screen, veil, and a rim that is brighter at the bottom. Fully opaque
+/// inside, so the whole panel takes clicks.
+fn panel(
+    c: &mut Canvas,
+    (x, y, w, h): (f32, f32, f32, f32),
+    m: &Metrics,
+    t: &Theme,
+    backdrop: Option<(&Backdrop, i32, i32)>,
+) {
+    let r = m.radius.min(h / 2.0);
+    let x0 = x.floor().max(0.0) as usize;
+    let x1 = ((x + w).ceil() as usize).min(c.w);
+    let y0 = y.floor().max(0.0) as usize;
+    let y1 = ((y + h).ceil() as usize).min(c.h);
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let fx = px as f32 + 0.5 - x;
+            let fy = py as f32 + 0.5 - y;
+            // Distance to the edge of the rounded rectangle (negative inside).
+            let dx = (r - fx).max(fx - (w - r)).max(0.0);
+            let dy = (r - fy).max(fy - (h - r)).max(0.0);
+            let edge = if dx > 0.0 && dy > 0.0 {
+                (dx * dx + dy * dy).sqrt() - r
+            } else {
+                -(fx.min(fy).min(w - fx).min(h - fy))
+            };
+            let cover = (0.5 - edge).clamp(0.0, 1.0);
+            if cover <= 0.0 {
+                continue;
+            }
+            let base = backdrop.map_or(t.solid, |(b, wx, wy)| {
+                b.pixel(wx + px as i32, wy + py as i32)
+            });
+            let mut col = mix(base, t.veil, t.veil_alpha);
+            let on_rim = (m.rim + 0.5 + edge).clamp(0.0, 1.0);
+            if on_rim > 0.0 {
+                let a = if fy > h / 2.0 {
+                    t.rim_bottom
+                } else {
+                    t.rim_top
+                };
+                col = mix(col, t.rim, a * on_rim);
+            }
+            put(c, px, py, col, cover);
+        }
+    }
+}
+
+fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])]
+}
+
 /// Moves the colours a bit towards white (hover highlight).
 fn brighten(img: &mut Image, amount: f32) {
     for p in img.px.as_chunks_mut::<4>().0 {
@@ -265,7 +333,7 @@ fn pill(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, col: [u8; 3]) {
         for px in x0..x1.min(c.w) {
             let fx = px as f32 + 0.5;
             let fy = py as f32 + 0.5;
-            let cx = fx.clamp(x + r, x + w - r);
+            let cx = fx.clamp(x + r, (x + w - r).max(x + r));
             let d = ((fx - cx).powi(2) + (fy - (y + r)).powi(2)).sqrt();
             let a = (r + 0.5 - d).clamp(0.0, 1.0);
             if a > 0.0 {

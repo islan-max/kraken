@@ -3,7 +3,7 @@
 mod actions;
 mod apps;
 mod audio;
-mod glass;
+mod backdrop;
 mod icons;
 mod jumplist;
 mod preview;
@@ -119,8 +119,8 @@ struct DockWin {
     /// Icon positions (left x, size) and panel (left x, width) of the last drawing.
     slots: Vec<(f32, f32)>,
     panel: (f32, f32),
-    /// Acrylic behind the panel (None if Windows refused it: the panel is drawn solid then).
-    glass: Option<glass::Glass>,
+    /// Blurred screen behind the dock, drawn inside the panel.
+    backdrop: Option<backdrop::Backdrop>,
     volume_hint: Option<(String, f32, Instant)>,
 }
 
@@ -299,7 +299,23 @@ pub fn render_sample(path: &str, mouse: Option<f32>, light: bool) {
     let (a, b) = (row.panel.0, row.panel.0 + row.panel.1);
     let layout = m.layout(views.len(), mouse.map(|f| a + (b - a) * f), 1.0);
     let theme = Theme::new(light, read_theme().accent);
-    let c = render::draw(&m, &views, &layout, &theme);
+    let r = monitor_rect(monitor);
+    let (ww, wh) = (layout.w as i32, m.window_height() as i32);
+    let left = r.left + ((r.right - r.left) - ww) / 2;
+    let area = RECT {
+        left,
+        top: r.bottom - wh,
+        right: left + ww,
+        bottom: r.bottom,
+    };
+    let back = backdrop::capture(area, r, scale, None);
+    let c = render::draw(
+        &m,
+        &views,
+        &layout,
+        &theme,
+        back.as_ref().map(|b| (b, area.left, area.top)),
+    );
     let _ = w;
     // BMP with a checker background so transparency shows.
     let mut px = Vec::with_capacity(c.w * c.h * 4);
@@ -439,11 +455,7 @@ fn rebuild_docks() {
                 zoom: 0.0,
                 slots: Vec::new(),
                 panel: (0.0, 0.0),
-                glass: if std::env::var_os("KRAKEN_SEM_VIDRO").is_some() {
-                    None
-                } else {
-                    glass::Glass::new()
-                },
+                backdrop: None,
                 volume_hint: None,
             })
         });
@@ -532,7 +544,6 @@ fn paint(i: usize) {
                 }
                 d.shown = false;
             }
-            sync_glass(d);
             return;
         }
         let now = Instant::now();
@@ -601,39 +612,44 @@ fn paint(i: usize) {
             })
             .collect();
         let layout = d.metrics.layout(views.len(), d.mouse_x, d.zoom);
-        let mut look = *theme;
-        if let Some(g) = d.glass.as_mut() {
-            g.set_tint(theme.tint);
-        } else {
-            look.fill_alpha = look.solid_alpha;
-        }
-        let canvas = render::draw(&d.metrics, &views, &layout, &look);
-        d.slots = layout.slots;
-        d.panel = layout.panel;
-
         let r = d.mon_rect;
-        let (w, h) = (canvas.w as i32, canvas.h as i32);
+        let (w, h) = (layout.w as i32, d.metrics.window_height() as i32);
         let x = r.left + ((r.right - r.left) - w) / 2;
         let y = r.bottom - h;
         d.size = (w, h);
         d.pos = (x, y);
+        // The glass is captured while the dock is not on screen, never with the dock in it.
+        if d.backdrop.is_none() && !d.shown {
+            refresh_backdrop(d);
+        }
+        let back = d.backdrop.as_ref().map(|b| (b, x, y));
+        let canvas = render::draw(&d.metrics, &views, &layout, theme, back);
+        d.slots = layout.slots;
+        d.panel = layout.panel;
+
         let offset = (ease(d.slide) * (h + 2) as f32).round() as i32;
         update_layered(d.hwnd, x, y + offset, &canvas);
         set_visible(d);
-        sync_glass(d);
     });
 }
 
-/// Keeps the glass under the panel, following the slide.
-fn sync_glass(d: &mut DockWin) {
-    let offset = (ease(d.slide) * (d.size.1 + 2) as f32).round() as i32;
-    let mut r = panel_rect(d);
-    r.top += offset;
-    r.bottom += offset;
-    let visible = d.shown && !d.groups.is_empty();
-    let dock = d.hwnd;
-    if let Some(g) = d.glass.as_mut() {
-        g.place(r, dock, visible);
+/// Captures and blurs the strip of screen where the dock rests, the whole monitor wide so the
+/// dock can grow or shrink without a new capture. Call it only while the dock is not on screen.
+/// True if it changed.
+fn refresh_backdrop(d: &mut DockWin) -> bool {
+    let m = d.mon_rect;
+    let r = RECT {
+        left: m.left,
+        top: m.bottom - d.metrics.window_height() as i32,
+        right: m.right,
+        bottom: m.bottom,
+    };
+    match backdrop::capture(r, m, d.scale, d.backdrop.as_ref()) {
+        Some(b) => {
+            d.backdrop = Some(b);
+            true
+        }
+        None => false,
     }
 }
 
@@ -662,7 +678,6 @@ fn place(d: &mut DockWin) {
         );
     }
     set_visible(d);
-    sync_glass(d);
 }
 
 fn update_layered(hwnd: HWND, x: i32, y: i32, c: &render::Canvas) {
@@ -852,6 +867,8 @@ fn tick() {
             let always =
                 cfg!(debug_assertions) && std::env::var_os("KRAKEN_SEMPRE_VISIVEL").is_some();
             let hidden = !always && (full || (overlap && !d.revealed && !keep));
+            // About to come up: take the glass now, while the dock is still off the screen.
+            let fresh = !hidden && d.hidden_target && !d.shown && refresh_backdrop(d);
             if hidden != d.hidden_target {
                 d.hidden_target = hidden;
             }
@@ -859,7 +876,7 @@ fn tick() {
                 animate = true;
             }
 
-            let mut need_paint = bouncing;
+            let mut need_paint = bouncing || fresh;
             if let Some((_, _, t)) = &d.volume_hint
                 && now.duration_since(*t) >= VOLUME_HINT
             {
