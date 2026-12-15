@@ -1,6 +1,15 @@
 # Mudanças da dock
 
-A dock tem versão própria, separada da do Kraken. Enquanto for 0.x, o número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
+A dock tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
+
+## 1.0.0 (2026-12-15)
+
+Primeira versão completa da dock.
+
+### Mudado
+- No menu, a seleção acende e apaga no lugar, sem deslizar entre as opções.
+- A dock fica um pouco mais perto da borda da tela.
+- A marca embaixo do ícone fica um pouco mais longe da borda da dock.
 
 ## 0.6.0 (2026-12-15)
 

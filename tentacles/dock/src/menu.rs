@@ -3,7 +3,7 @@
 //! font that Windows 11 uses for its own ("Segoe Fluent Icons"), all of the same size and
 //! made as thick as the text: one soft blue for the actions, grey for the rest and red for what
 //! can lose work; the app's own tasks get the app's icon. It rises in line by line, and the
-//! highlight glides from one line to the next.
+//! highlight fades softly from one line to the next.
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -156,12 +156,12 @@ const SHADOW_SHRINK: f32 = 4.0;
 /// Seconds to appear, to go away, and for the highlight to follow the mouse.
 const OPEN_SECS: f32 = 0.26;
 const CLOSE_SECS: f32 = 0.11;
-const HOVER_SECS: f32 = 0.05;
+const HOVER_SECS: f32 = 0.06;
 /// Each line starts this part of the opening after the one above, and takes this part of it.
 const LINE_AFTER: f32 = 0.06;
 const LINE_TAKES: f32 = 0.5;
 /// How much an icon grows under the mouse.
-const GROW: f32 = 0.14;
+const GROW: f32 = 0.05;
 /// It comes up this many pixels while appearing.
 const RISE: f32 = 14.0;
 
@@ -187,9 +187,6 @@ enum Picture {
 
 struct Open {
     spots: Vec<Spot>,
-    /// The highlight: where it is (x, y, w, h) and how visible.
-    pill: [f32; 4],
-    pill_on: f32,
     /// Middle of each separator.
     lines: Vec<f32>,
     hover: Option<usize>,
@@ -461,8 +458,6 @@ pub fn show(
             },
             shown: 0.0,
             spots,
-            pill: [0.0; 4],
-            pill_on: 0.0,
             lines,
             hover: None,
             chosen: None,
@@ -557,29 +552,6 @@ fn step_frame(dt: f32) -> Frame {
         let follow = 1.0 - (-dt / HOVER_SECS).exp();
         // The lines come in one after the other.
         let mut lit = m.shown != before && !m.done;
-        let on = if m.hover.is_some() { 1.0 } else { 0.0 };
-        if let Some(s) = m.hover.and_then(|i| m.spots.get(i)) {
-            let goal = [s.x, s.y, s.w, s.h];
-            if m.pill_on == 0.0 {
-                m.pill = goal;
-            }
-            for (v, g) in m.pill.iter_mut().zip(goal) {
-                if *v != g {
-                    *v += (g - *v) * follow;
-                    if (*v - g).abs() < 0.3 {
-                        *v = g;
-                    }
-                    lit = true;
-                }
-            }
-        }
-        if m.pill_on != on {
-            m.pill_on += (on - m.pill_on) * follow;
-            if (m.pill_on - on).abs() < 0.02 {
-                m.pill_on = on;
-            }
-            lit = true;
-        }
         for (i, s) in m.spots.iter_mut().enumerate() {
             let goal = if m.hover == Some(i) { 1.0 } else { 0.0 };
             if s.lit != goal {
@@ -646,9 +618,6 @@ fn redraw() {
             app,
             shadow,
             spots,
-            pill,
-            pill_on,
-            hover,
             shown,
             done,
             lines,
@@ -715,16 +684,15 @@ fn redraw() {
                 let a = look.tile_alpha * ease(*shown / LINE_TAKES);
                 ctx.FillRoundedRectangle(&shape, &solid(&ctx, look.text, a)?);
             }
-            if *pill_on > 0.0 {
-                let danger = hover.and_then(|i| spots.get(i)).is_some_and(|s| s.danger);
-                let c = if danger {
+            // The highlight stays in its place: one line lights up while the other goes out.
+            for s in spots.iter().filter(|s| s.lit > 0.0) {
+                let c = if s.danger {
                     look.ink(tint::RED)
                 } else {
                     look.text
                 };
-                let shape = rounded(o + pill[0], o + pill[1], pill[2], pill[3], corner);
-                let a = look.hover_alpha * *pill_on;
-                ctx.FillRoundedRectangle(&shape, &solid(&ctx, c, a)?);
+                let shape = rounded(o + s.x, o + s.y, s.w, s.h, corner);
+                ctx.FillRoundedRectangle(&shape, &solid(&ctx, c, look.hover_alpha * s.lit)?);
             }
             let (mut row, mut last) = (0.0, f32::MIN);
             for s in spots.iter() {

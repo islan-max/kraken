@@ -55,9 +55,11 @@ impl Metrics {
             pad_top: px(12.0),
             pad_bottom: px(17.0),
             radius: 24.0 * u,
-            dot_offset: 11.5 * u,
+            // MyDockFinder has 11.5 and 6; the user wants the dot off the edge of the panel and the
+            // dock nearer to the edge of the screen.
+            dot_offset: 10.0 * u,
             rim: 1.7 * u.max(1.0).floor(),
-            bottom: px(6.0),
+            bottom: px(4.0),
             headroom: px(SHADOW),
         }
     }

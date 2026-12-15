@@ -4,7 +4,10 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Tentáculo | Versão | Histórico |
 | --- | --- | --- |
-| Dock | 0.6.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Dock | 1.0.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+
+## 0.3.0-alpha (2026-12-15)
+- Dock 1.0.0.
 
 ## 0.2.0-alpha (2026-12-15)
 - Dock da 0.1.0 para a 0.6.0.
