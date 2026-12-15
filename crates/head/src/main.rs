@@ -21,6 +21,11 @@ fn main() {
         kraken_dock::restore_native_taskbar();
         return;
     }
+    if std::env::args().any(|a| a == "--versao") {
+        println!("kraken {}", env!("CARGO_PKG_VERSION"));
+        println!("dock {}", kraken_dock::VERSION);
+        return;
+    }
     if std::env::args().any(|a| a == "--listar") {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -62,7 +67,11 @@ fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    info!("kraken {} iniciando", env!("CARGO_PKG_VERSION"));
+    info!(
+        "kraken {} iniciando (dock {})",
+        env!("CARGO_PKG_VERSION"),
+        kraken_dock::VERSION
+    );
     let mut tentacles: Vec<Box<dyn Tentacle>> = vec![Box::new(kraken_dock::Dock::new())];
     for t in tentacles.iter_mut() {
         if let Err(e) = t.enable() {

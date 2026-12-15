@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "kraken"
-version = "0.1.0-alpha"
+version = "0.2.0-alpha"
 dependencies = [
  "kraken-core",
  "kraken-dock",
@@ -13,14 +13,14 @@ dependencies = [
 
 [[package]]
 name = "kraken-core"
-version = "0.1.0-alpha"
+version = "0.2.0-alpha"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "kraken-dock"
-version = "0.1.0-alpha"
+version = "0.6.0"
 dependencies = [
  "kraken-core",
  "windows",
