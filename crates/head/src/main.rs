@@ -1,0 +1,95 @@
+//! kraken head: starts the tentacles, runs the message loop and gives Windows
+//! its native pieces back on exit or crash.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use kraken_core::win::WideStr;
+use kraken_core::{Tentacle, error, info};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+};
+
+fn main() {
+    // `kraken --restaurar`: gives the native Windows pieces back (after a crash or a kill).
+    if std::env::args().any(|a| a == "--restaurar") {
+        kraken_dock::restore_native_taskbar();
+        return;
+    }
+    if std::env::args().any(|a| a == "--versao") {
+        println!("kraken {}", env!("CARGO_PKG_VERSION"));
+        println!("dock {}", kraken_dock::VERSION);
+        return;
+    }
+    if std::env::args().any(|a| a == "--listar") {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        kraken_dock::print_apps();
+        return;
+    }
+    let args: Vec<String> = std::env::args().collect();
+    if cfg!(debug_assertions) && args.get(1).is_some_and(|a| a == "--desenhar") {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let mouse = args.get(3).and_then(|v| v.parse().ok());
+        let light = args.iter().any(|a| a == "claro");
+        kraken_dock::render_sample(args.get(2).map_or("doca.bmp", |s| s.as_str()), mouse, light);
+        return;
+    }
+    // `kraken --sair`: asks the running kraken to close cleanly.
+    if std::env::args().any(|a| a == "--sair") {
+        kraken_dock::ask_running_to_quit();
+        return;
+    }
+
+    // One kraken at a time.
+    let _single = unsafe { CreateMutexW(None, true, WideStr::new("kraken-head").pcwstr()) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return;
+    }
+
+    std::panic::set_hook(Box::new(|p| {
+        error!("kraken travou: {p}");
+        kraken_dock::restore_native_taskbar();
+    }));
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+
+    info!(
+        "kraken {} iniciando (dock {})",
+        env!("CARGO_PKG_VERSION"),
+        kraken_dock::VERSION
+    );
+    let mut tentacles: Vec<Box<dyn Tentacle>> = vec![Box::new(kraken_dock::Dock::new())];
+    for t in tentacles.iter_mut() {
+        if let Err(e) = t.enable() {
+            error!("não consegui ligar {}: {e}", t.name());
+            t.disable();
+        }
+    }
+
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    for t in tentacles.iter_mut().rev() {
+        t.disable();
+    }
+    info!("kraken encerrado");
+}
