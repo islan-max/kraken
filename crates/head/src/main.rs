@@ -21,12 +21,28 @@ fn main() {
         kraken_dock::restore_native_taskbar();
         return;
     }
+    if std::env::args().any(|a| a == "--versao") {
+        println!("kraken {}", env!("CARGO_PKG_VERSION"));
+        println!("dock {}", kraken_dock::VERSION);
+        return;
+    }
     if std::env::args().any(|a| a == "--listar") {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         kraken_dock::print_apps();
+        return;
+    }
+    let args: Vec<String> = std::env::args().collect();
+    if cfg!(debug_assertions) && args.get(1).is_some_and(|a| a == "--desenhar") {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let mouse = args.get(3).and_then(|v| v.parse().ok());
+        let light = args.iter().any(|a| a == "claro");
+        kraken_dock::render_sample(args.get(2).map_or("doca.bmp", |s| s.as_str()), mouse, light);
         return;
     }
     // `kraken --sair`: asks the running kraken to close cleanly.
@@ -51,7 +67,11 @@ fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    info!("kraken {} iniciando", env!("CARGO_PKG_VERSION"));
+    info!(
+        "kraken {} iniciando (dock {})",
+        env!("CARGO_PKG_VERSION"),
+        kraken_dock::VERSION
+    );
     let mut tentacles: Vec<Box<dyn Tentacle>> = vec![Box::new(kraken_dock::Dock::new())];
     for t in tentacles.iter_mut() {
         if let Err(e) = t.enable() {

@@ -1,244 +1,246 @@
-//! Software drawing of the dock into a premultiplied BGRA buffer (for UpdateLayeredWindow).
-//! Temporary: the polished look moves to Direct2D/DirectComposition in the visual phase.
+//! Sizes, layout and colours of the dock (the drawing itself is in gpu.rs).
+//! Sizes at rest and colours were measured on MyDockFinder as it runs on this PC (no dock skin,
+//! defaultsize=60), from captures at 100%. The hover wave is ours: halfway between our first
+//! one (24 px, judged too much) and MyDockFinder's (8 px, judged too dry).
 
-use crate::icons::{Image, resize};
+use crate::icons::Image;
+use crate::marks::Mark;
 
 /// Sizes in physical pixels for one monitor.
 #[derive(Clone, Copy)]
 pub struct Metrics {
+    /// One MyDockFinder pixel.
+    u: f32,
+    /// Size of the picture of an icon, at rest and fully magnified.
     pub icon: usize,
     pub hover_icon: usize,
     pub gap: usize,
-    pub pad: usize,
+    /// Space above the resting icons, and below them (where the dots go).
+    pub pad_top: usize,
+    pub pad_bottom: usize,
     pub radius: f32,
+    /// How far below the icon the centre of its mark is.
+    pub dot_offset: f32,
+    /// Width of the thin light line around the panel.
+    pub rim: f32,
     pub bottom: usize,
-    /// Free space above the icons for the hover zoom and the attention bounce.
+    /// Free space above the panel for the shadow and the attention bounce.
     pub headroom: usize,
 }
 
+/// Place each app takes, at rest and fully magnified.
+const SLOT: f32 = 60.0;
+const SLOT_MAX: f32 = 80.0;
+/// Part of its place that the picture fills.
+const ART: f32 = 0.8;
+/// Space between places.
+const GAP: f32 = 1.0;
+const PAD: f32 = 6.0;
+/// How far the hover wave reaches, in places to each side.
+const WAVE_REACH: f32 = 3.5;
+/// How far the shadow spreads around the panel.
+pub const SHADOW: f32 = 34.0;
+
 impl Metrics {
-    /// `icon` is the icon size in logical pixels (48 by default); everything else follows it.
+    /// `icon` is the size of one place (60 by default); everything else follows it.
+    /// MyDockFinder uses the same pixels at 100% and 125%; only denser screens scale up.
     pub fn new(scale: f32, icon: f32) -> Self {
-        let k = icon / 48.0;
-        let px = |v: f32| (v * scale * k).round() as usize;
+        let u = icon / SLOT * (scale / 1.25).max(1.0);
+        let px = |v: f32| (v * u).round() as usize;
         Metrics {
-            icon: px(48.0),
-            hover_icon: px(56.0),
-            gap: px(10.0),
-            pad: px(9.0),
-            radius: 16.0 * scale * k,
-            bottom: px(6.0),
-            headroom: px(18.0),
+            u,
+            icon: px(SLOT * ART),
+            hover_icon: px(SLOT_MAX * ART),
+            gap: px(SLOT * (1.0 - ART) + GAP),
+            pad_top: px(12.0),
+            pad_bottom: px(17.0),
+            radius: 24.0 * u,
+            // MyDockFinder has 11.5 and 6; the user wants the dot off the edge of the panel and the
+            // dock nearer to the edge of the screen.
+            dot_offset: 10.0 * u,
+            rim: 1.7 * u.max(1.0).floor(),
+            bottom: px(4.0),
+            headroom: px(SHADOW),
         }
     }
 
     pub fn panel_height(&self) -> usize {
-        self.icon + 2 * self.pad
+        self.icon + self.pad_top + self.pad_bottom
     }
 
     pub fn window_height(&self) -> usize {
-        self.icon + 2 * self.pad + self.bottom + self.headroom
+        self.panel_height() + self.bottom + self.headroom
     }
 
-    pub fn window_width(&self, count: usize) -> usize {
-        let n = count.max(1);
-        2 * self.pad + n * self.icon + (n - 1) * self.gap + (self.hover_icon - self.icon)
+    /// How far the shadow spreads, in pixels.
+    pub fn shadow(&self) -> usize {
+        (SHADOW * self.u).round() as usize
     }
 
-    /// Left x of icon `i` inside the window.
-    pub fn icon_x(&self, i: usize) -> usize {
-        self.pad + (self.hover_icon - self.icon) / 2 + i * (self.icon + self.gap)
+    /// Width of the panel at rest.
+    fn panel_width(&self, n: usize) -> f32 {
+        let n = n as f32;
+        self.u * (2.0 * PAD + n * SLOT + (n - 1.0).max(0.0) * GAP)
+    }
+
+    /// The window is wide enough for the row fully magnified on either side, and the shadow.
+    pub fn window_width(&self, n: usize) -> usize {
+        let side = (SLOT_MAX - SLOT) * (WAVE_REACH + 0.5) + SHADOW;
+        (self.panel_width(n) + 2.0 * side * self.u).ceil() as usize
+    }
+
+    /// Where each icon goes with the mouse at `mouse` (window x) and the wave at `zoom` (0–1).
+    /// The point under the mouse stays put while the icons around it grow.
+    pub fn layout(&self, n: usize, mouse: Option<f32>, zoom: f32) -> Layout {
+        let u = self.u;
+        let w = self.window_width(n);
+        let (slot, gap) = (SLOT * u, GAP * u);
+        let grow = slot * (SLOT_MAX / SLOT - 1.0) * zoom.clamp(0.0, 1.0);
+        let start = (w as f32 - self.panel_width(n)) / 2.0 + PAD * u;
+        let mut left = 0.0;
+        let sizes: Vec<f32> = (0..n)
+            .map(|i| {
+                let Some(mx) = mouse else { return slot };
+                let x = start + i as f32 * (slot + gap);
+                let d = (x + slot / 2.0 - mx).abs() / (slot + gap);
+                let extra = if d < WAVE_REACH {
+                    grow * 0.5 * (1.0 + (std::f32::consts::PI * d / WAVE_REACH).cos())
+                } else {
+                    0.0
+                };
+                left += extra * ((mx - x) / slot).clamp(0.0, 1.0);
+                slot + extra
+            })
+            .collect();
+
+        let mut x = start - left;
+        let panel_left = x - PAD * u;
+        let mut slots = Vec::with_capacity(n);
+        for size in sizes {
+            let art = size * ART;
+            slots.push((x + (size - art) / 2.0, art));
+            x += size + gap;
+        }
+        Layout {
+            w,
+            panel: (panel_left, x - gap + PAD * u - panel_left),
+            slots,
+        }
     }
 }
 
-pub struct Canvas {
+/// Result of [`Metrics::layout`], in window pixels.
+pub struct Layout {
     pub w: usize,
-    pub h: usize,
-    pub px: Vec<u8>,
+    /// Left x and width of the panel.
+    pub panel: (f32, f32),
+    /// Left x and size of each icon picture.
+    pub slots: Vec<(f32, f32)>,
+}
+
+/// Colours of the dock, from the Windows theme (BGR).
+#[derive(Clone, Copy)]
+pub struct Theme {
+    /// Windows uses the light theme.
+    pub light: bool,
+    /// Veil over the glass, measured: 30% black, or 28% white on the light theme.
+    pub veil: [u8; 3],
+    pub veil_alpha: f32,
+    /// Thin line around the panel.
+    pub rim: [u8; 3],
+    pub rim_alpha: f32,
+    /// Panel colour when the screen behind could not be captured.
+    pub solid: [u8; 3],
+    /// Dot under an open app.
+    pub idle: [u8; 3],
+    pub idle_alpha: f32,
+    /// Windows accent colour.
+    pub accent: [u8; 3],
+}
+
+impl Theme {
+    pub fn new(light: bool, accent: [u8; 3]) -> Self {
+        if light {
+            Theme {
+                light: true,
+                veil: [255, 255, 255],
+                veil_alpha: 0.28,
+                rim: [255, 255, 255],
+                rim_alpha: 0.05,
+                solid: [236, 236, 236],
+                idle: [0, 0, 0],
+                idle_alpha: 0.6,
+                accent,
+            }
+        } else {
+            Theme {
+                light: false,
+                veil: [0, 0, 0],
+                veil_alpha: 0.3,
+                rim: [255, 255, 255],
+                rim_alpha: 0.115,
+                solid: [40, 40, 40],
+                idle: [255, 255, 255],
+                idle_alpha: 0.745,
+                accent,
+            }
+        }
+    }
 }
 
 /// What to draw for one icon besides the picture.
 pub struct IconView<'a> {
-    pub img: &'a Image,
+    /// What is under the icon (dot, dash, bar...).
+    pub mark: Mark,
+    /// Executable of the app: the key of its icon on the GPU.
+    pub exe: &'a str,
+    /// The icon at the magnified size; smaller sizes are scaled down from it.
+    pub big: &'a Image,
+    /// Flash when the mouse enters the icon (0–1).
+    pub glow: f32,
+    /// Being clicked, or with its menu open: drawn at half brightness.
+    pub pressed: bool,
     /// How many pixels the icon is lifted (bounce when the app wants attention).
     pub lift: f32,
-    /// Coloured dot under the icon (attention, error...).
-    pub dot: Option<[u8; 3]>,
-    /// Progress 0.0–1.0 and its colour, drawn as a bar over the bottom of the icon.
-    pub progress: Option<(f32, [u8; 3])>,
     /// Volume level shown while scrolling over the icon.
     pub volume: Option<f32>,
 }
 
-/// Draws the panel and icons. `hover` is the icon under the mouse.
-pub fn draw(m: &Metrics, icons: &[IconView], hover: Option<usize>) -> Canvas {
-    let w = m.window_width(icons.len());
-    let h = m.window_height();
-    let mut c = Canvas {
-        w,
-        h,
-        px: vec![0u8; w * h * 4],
-    };
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let top = h - m.bottom - m.panel_height();
-    rounded_rect(
-        &mut c,
-        0,
-        top,
-        w,
-        m.panel_height(),
-        m.radius,
-        [28, 28, 30],
-        0.62,
-        [255, 255, 255],
-        0.22,
-    );
+    /// At rest, like MyDockFinder: panel of 77 px, icons of 48, one every 61.
+    #[test]
+    fn rest_matches_mydockfinder() {
+        let m = Metrics::new(1.25, 60.0);
+        let l = m.layout(2, None, 0.0);
+        assert_eq!((m.icon, m.panel_height()), (48, 77));
+        assert!((l.slots[1].0 - l.slots[0].0 - 61.0).abs() < 0.1);
+        // The icons keep the same distance from the sides and from the top of the panel.
+        assert!((l.slots[0].0 - l.panel.0 - m.pad_top as f32).abs() < 0.1);
+        assert!((l.panel.0 * 2.0 + l.panel.1 - l.w as f32).abs() < 0.1);
+    }
 
-    for (i, v) in icons.iter().enumerate() {
-        let x = m.icon_x(i);
-        let base_y = (top + m.pad) as isize - v.lift.round() as isize;
-        if hover == Some(i) {
-            let big = resize(v.img, m.hover_icon);
-            let d = (m.hover_icon - m.icon) as isize;
-            blit(&mut c, &big, x as isize - d / 2, base_y - d);
-        } else {
-            blit(&mut c, v.img, x as isize, base_y);
-        }
-        let unit = (m.icon as f32 / 48.0).max(1.0);
-        if let Some(col) = v.dot {
-            let r = 2.5 * unit;
-            let cx = x as f32 + m.icon as f32 / 2.0;
-            let cy = (top + m.panel_height()) as f32 - m.pad as f32 / 2.0;
-            circle(&mut c, cx, cy, r, col);
-        }
-        let bar_w = m.icon as f32 * 0.8;
-        let bar_x = x as f32 + (m.icon as f32 - bar_w) / 2.0;
-        let bar_y = (top + m.pad + m.icon) as f32 - 6.0 * unit;
-        if let Some((p, col)) = v.progress {
-            bar(&mut c, bar_x, bar_y, bar_w, 4.0 * unit, p, col);
-        }
-        if let Some(vol) = v.volume {
-            bar(
-                &mut c,
-                bar_x,
-                bar_y - 6.0 * unit,
-                bar_w,
-                4.0 * unit,
-                vol,
-                [255, 255, 255],
+    /// The icon under the mouse reaches full size, the rest grow less with the distance, and
+    /// nothing leaves the window.
+    #[test]
+    fn wave_grows_around_the_mouse() {
+        let m = Metrics::new(1.0, 60.0);
+        let rest = m.layout(9, None, 0.0);
+        for i in 0..9 {
+            let mouse = rest.slots[i].0 + rest.slots[i].1 / 2.0;
+            let l = m.layout(9, Some(mouse), 1.0);
+            let (x, size) = l.slots[i];
+            assert!((size - m.hover_icon as f32).abs() < 0.1);
+            assert!(
+                (x + size / 2.0 - mouse).abs() < 0.1,
+                "o ícone saiu de baixo do mouse"
             );
-        }
-    }
-    c
-}
-
-/// Rounded bar: dark track with a filled part.
-fn bar(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, value: f32, col: [u8; 3]) {
-    let (xi, yi) = (x.max(0.0) as usize, y.max(0.0) as usize);
-    let (wi, hi) = (w.round() as usize, h.round().max(2.0) as usize);
-    rounded_rect(
-        c,
-        xi,
-        yi,
-        wi,
-        hi,
-        h / 2.0,
-        [20, 20, 20],
-        0.75,
-        [20, 20, 20],
-        0.0,
-    );
-    let filled = ((wi as f32) * value.clamp(0.0, 1.0)).round() as usize;
-    if filled > 0 {
-        rounded_rect(c, xi, yi, filled.max(hi), hi, h / 2.0, col, 1.0, col, 0.0);
-    }
-}
-
-fn circle(c: &mut Canvas, cx: f32, cy: f32, r: f32, col: [u8; 3]) {
-    let (x0, x1) = ((cx - r - 1.0).max(0.0) as usize, (cx + r + 1.0) as usize);
-    let (y0, y1) = ((cy - r - 1.0).max(0.0) as usize, (cy + r + 1.0) as usize);
-    for y in y0..y1.min(c.h) {
-        for x in x0..x1.min(c.w) {
-            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-            let a = (r + 0.5 - d).clamp(0.0, 1.0);
-            if a > 0.0 {
-                put(c, x, y, col, a);
+            for (a, b) in l.slots.iter().zip(&l.slots[1..]).skip(i) {
+                assert!(a.1 >= b.1);
             }
-        }
-    }
-}
-
-/// Filled rounded rectangle with a 1 px border, anti-aliased.
-#[allow(clippy::too_many_arguments)]
-fn rounded_rect(
-    c: &mut Canvas,
-    x: usize,
-    y: usize,
-    w: usize,
-    h: usize,
-    r: f32,
-    fill: [u8; 3],
-    fa: f32,
-    border: [u8; 3],
-    ba: f32,
-) {
-    for py in y..(y + h).min(c.h) {
-        for px in x..(x + w).min(c.w) {
-            let fx = px as f32 + 0.5 - x as f32;
-            let fy = py as f32 + 0.5 - y as f32;
-            let dx = (r - fx).max(fx - (w as f32 - r)).max(0.0);
-            let dy = (r - fy).max(fy - (h as f32 - r)).max(0.0);
-            let dist = (dx * dx + dy * dy).sqrt() - r; // < 0 inside
-            let edge_dist = if dx > 0.0 && dy > 0.0 {
-                dist
-            } else {
-                -(fx.min(fy).min(w as f32 - fx).min(h as f32 - fy))
-            };
-            let cover = (0.5 - edge_dist).clamp(0.0, 1.0);
-            if cover <= 0.0 {
-                continue;
-            }
-            put(c, px, py, fill, fa * cover);
-            let on_border = (edge_dist + 1.0).clamp(0.0, 1.0);
-            if on_border > 0.0 {
-                put(c, px, py, border, ba * cover * on_border);
-            }
-        }
-    }
-}
-
-/// Source-over of a straight-alpha colour onto the premultiplied canvas.
-fn put(c: &mut Canvas, x: usize, y: usize, col: [u8; 3], a: f32) {
-    let p = &mut c.px[(y * c.w + x) * 4..][..4];
-    let inv = 1.0 - a;
-    for i in 0..3 {
-        p[i] = (col[i] as f32 * a + p[i] as f32 * inv).round() as u8;
-    }
-    p[3] = (255.0 * a + p[3] as f32 * inv).round() as u8;
-}
-
-fn blit(c: &mut Canvas, img: &Image, x: isize, y: isize) {
-    for iy in 0..img.h {
-        let cy = y + iy as isize;
-        if cy < 0 || cy as usize >= c.h {
-            continue;
-        }
-        for ix in 0..img.w {
-            let cx = x + ix as isize;
-            if cx < 0 || cx as usize >= c.w {
-                continue;
-            }
-            let s = &img.px[(iy * img.w + ix) * 4..][..4];
-            if s[3] == 0 {
-                continue;
-            }
-            put(
-                c,
-                cx as usize,
-                cy as usize,
-                [s[0], s[1], s[2]],
-                s[3] as f32 / 255.0,
-            );
+            assert!(l.panel.0 >= 0.0 && l.panel.0 + l.panel.1 <= l.w as f32);
         }
     }
 }

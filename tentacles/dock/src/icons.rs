@@ -239,3 +239,128 @@ fn placeholder(size: usize) -> Image {
         px,
     }
 }
+
+/// MyDockFinder's "icon mask": an icon that does not fill a square on its own (a circle, a
+/// loose shape) is put on a rounded square plate made from its own colours, blurred and
+/// darkened (lightened on the light theme), so every icon in the dock has the same size and shape. Icons that are already
+/// tiles are left as they are.
+pub fn with_plate(img: &Image, light: bool) -> Image {
+    if is_tile(img) {
+        return img.clone();
+    }
+    let s = img.w;
+    // Plate: the icon over its own average colour, blurred hard, then darkened.
+    let mut acc = [0u64; 4];
+    for p in img.px.as_chunks::<4>().0 {
+        let a = p[3] as u64;
+        for c in 0..3 {
+            acc[c] += p[c] as u64 * a;
+        }
+        acc[3] += a;
+    }
+    let avg: [u8; 3] = std::array::from_fn(|c| (acc[c] / acc[3].max(1)) as u8);
+    let mut plate: Vec<u8> = img
+        .px
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| {
+            let a = p[3] as u32;
+            let mut o = [0u8; 4];
+            for c in 0..3 {
+                o[c] = ((p[c] as u32 * a + avg[c] as u32 * (255 - a)) / 255) as u8;
+            }
+            o[3] = 255;
+            o
+        })
+        .collect();
+    let r = (s / 3).max(1);
+    let mut tmp = plate.clone();
+    for _ in 0..2 {
+        blur_line(&plate, &mut tmp, s, r, 4, s * 4);
+        blur_line(&tmp, &mut plate, s, r, s * 4, 4);
+    }
+    // Rounded square mask, corners of 22.5% like the macOS icon shape.
+    let radius = s as f32 * 0.225;
+    for y in 0..s {
+        for x in 0..s {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let dx = (radius - fx).max(fx - (s as f32 - radius)).max(0.0);
+            let dy = (radius - fy).max(fy - (s as f32 - radius)).max(0.0);
+            let d = (dx * dx + dy * dy).sqrt() - radius;
+            let cover = (0.5 - d).clamp(0.0, 1.0);
+            let o = (y * s + x) * 4;
+            for c in 0..3 {
+                let v = plate[o + c] as f32;
+                // Measured on MyDockFinder: half black, or about two thirds white.
+                plate[o + c] = if light { v * 0.35 + 166.0 } else { v * 0.5 } as u8;
+            }
+            plate[o + 3] = (cover * 255.0) as u8;
+        }
+    }
+    // The icon itself, smaller, in the middle.
+    let inner = resize(img, (s as f32 * 0.82).round() as usize);
+    let off = (s - inner.w) / 2;
+    for y in 0..inner.h {
+        for x in 0..inner.w {
+            let src = &inner.px[(y * inner.w + x) * 4..][..4];
+            let a = src[3] as u32;
+            if a == 0 {
+                continue;
+            }
+            let o = ((y + off) * s + x + off) * 4;
+            for c in 0..3 {
+                plate[o + c] = ((src[c] as u32 * a + plate[o + c] as u32 * (255 - a)) / 255) as u8;
+            }
+            plate[o + 3] = (a + plate[o + 3] as u32 * (255 - a) / 255) as u8;
+        }
+    }
+    Image {
+        w: s,
+        h: s,
+        px: plate,
+    }
+}
+
+/// The icon already fills a square: its edges and corners are solid.
+fn is_tile(img: &Image) -> bool {
+    let s = img.w as f32;
+    let alpha = |fx: f32, fy: f32| {
+        let (x, y) = ((fx * s) as usize, (fy * s) as usize);
+        img.px[(y.min(img.h - 1) * img.w + x.min(img.w - 1)) * 4 + 3]
+    };
+    let points = [
+        (0.04, 0.5),
+        (0.96, 0.5),
+        (0.5, 0.04),
+        (0.5, 0.96),
+        (0.1, 0.1),
+        (0.9, 0.1),
+        (0.1, 0.9),
+        (0.9, 0.9),
+    ];
+    points.iter().all(|&(x, y)| alpha(x, y) > 200)
+}
+
+/// Box blur along lines (see backdrop.rs), colour only.
+fn blur_line(src: &[u8], dst: &mut [u8], len: usize, r: usize, step: usize, stride: usize) {
+    let n = (2 * r + 1) as u32;
+    let last = len - 1;
+    for l in 0..len {
+        let base = l * stride;
+        let at = |i: usize, c: usize| src[base + i.min(last) * step + c] as u32;
+        let mut acc = [0u32; 3];
+        for (c, a) in acc.iter_mut().enumerate() {
+            *a = at(0, c) * (r as u32 + 1) + (1..=r).map(|i| at(i, c)).sum::<u32>();
+        }
+        for i in 0..len {
+            let o = base + i * step;
+            for c in 0..3 {
+                dst[o + c] = (acc[c] / n) as u8;
+                acc[c] += at(i + r + 1, c);
+                acc[c] -= at(i.saturating_sub(r), c);
+            }
+            dst[o + 3] = 255;
+        }
+    }
+}

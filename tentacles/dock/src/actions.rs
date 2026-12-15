@@ -1,26 +1,45 @@
 //! What clicks and menu items do to an app.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use kraken_core::win::WideStr;
 use kraken_core::{error, info};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Security::{
+    DuplicateTokenEx, SecurityImpersonation, TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_QUERY,
+    TokenPrimary,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsIconic, PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
-    SetForegroundWindow, ShowWindow, WM_CLOSE,
+use windows::Win32::System::Threading::{
+    CREATE_PROCESS_LOGON_FLAGS, CreateProcessWithTokenW, OpenProcess, OpenProcessToken,
+    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, STARTUPINFOW, TerminateProcess,
 };
-use windows::core::PCWSTR;
+use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
+use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, IsIconic, PostMessageW,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WM_CLOSE,
+};
+use windows::core::{PCWSTR, PWSTR};
 
-use crate::apps::AppGroup;
+use crate::apps::{self, AppGroup};
+use crate::jumplist;
 
 /// Left click: bring the app forward; minimize it when it is already in front;
 /// with several windows, cycle through them.
 pub fn activate(group: &AppGroup) {
+    if group.windows.is_empty() {
+        // A pinned app with nothing on this monitor: it may be open on another one.
+        match apps::windows_of(&group.exe).first() {
+            Some(&w) => focus(w),
+            None => open(group),
+        }
+        return;
+    }
     let fg = unsafe { GetForegroundWindow() };
     let target = match group.windows.iter().position(|&w| w == fg) {
         Some(i) if group.windows.len() == 1 => {
@@ -41,13 +60,90 @@ pub fn focus(hwnd: HWND) {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(hwnd);
+        // Windows only lets the program that got the last input change the window in front, and
+        // it does not always count our click. An empty mouse event (it moves nothing) does.
+        let nothing = INPUT {
+            r#type: INPUT_MOUSE,
+            ..Default::default()
+        };
+        SendInput(&[nothing], std::mem::size_of::<INPUT>() as i32);
+        if !SetForegroundWindow(hwnd).as_bool() {
+            info!("dock: o Windows não deixou trazer a janela para a frente");
+        }
     }
 }
 
-/// Middle click: open another instance.
-pub fn new_instance(group: &AppGroup) {
-    shell_execute(None, &group.exe, None);
+/// Opens the app (again): middle click, or a pinned app that is closed.
+pub fn open(group: &AppGroup) {
+    if jumplist::open_store_app(group) {
+        return;
+    }
+    let dir = Path::new(&group.exe).parent().map(|p| p.to_string_lossy());
+    if !run_as_user(&group.exe, "", dir.as_deref().unwrap_or_default()) {
+        shell_execute(None, &group.exe, None);
+    }
+}
+
+/// kraken runs as administrator, and what it starts would too. This starts `exe` with the
+/// rights of the Windows shell instead, like a click on the native taskbar. False when it
+/// could not (not elevated, no shell running, or the program itself asks for administrator).
+pub fn run_as_user(exe: &str, args: &str, dir: &str) -> bool {
+    unsafe {
+        if !IsUserAnAdmin().as_bool() {
+            return false;
+        }
+        let started = (|| -> windows::core::Result<()> {
+            let mut pid = 0;
+            GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid));
+            let shell = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
+            let (mut theirs, mut token) = (HANDLE::default(), HANDLE::default());
+            let opened = OpenProcessToken(shell, TOKEN_DUPLICATE | TOKEN_QUERY, &mut theirs);
+            let _ = CloseHandle(shell);
+            opened?;
+            let copied = DuplicateTokenEx(
+                theirs,
+                TOKEN_ALL_ACCESS,
+                None,
+                SecurityImpersonation,
+                TokenPrimary,
+                &mut token,
+            );
+            let _ = CloseHandle(theirs);
+            copied?;
+            let mut line: Vec<u16> = format!("\"{exe}\" {args}\0").encode_utf16().collect();
+            let file = WideStr::new(exe);
+            let folder = WideStr::new(dir);
+            let si = STARTUPINFOW {
+                cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+                ..Default::default()
+            };
+            let mut pi = PROCESS_INFORMATION::default();
+            let r = CreateProcessWithTokenW(
+                token,
+                CREATE_PROCESS_LOGON_FLAGS(0),
+                file.pcwstr(),
+                Some(PWSTR(line.as_mut_ptr())),
+                PROCESS_CREATION_FLAGS(0),
+                None,
+                if dir.is_empty() {
+                    PCWSTR::null()
+                } else {
+                    folder.pcwstr()
+                },
+                &si,
+                &mut pi,
+            );
+            let _ = CloseHandle(token);
+            r?;
+            let _ = CloseHandle(pi.hThread);
+            let _ = CloseHandle(pi.hProcess);
+            Ok(())
+        })();
+        if let Err(e) = &started {
+            info!("não deu para abrir {exe} sem administrador: {e}");
+        }
+        started.is_ok()
+    }
 }
 
 /// Asks every window of the app to close (same as clicking its X).
@@ -163,5 +259,27 @@ fn shell_execute(verb: Option<&str>, file: &str, params: Option<&str>) {
     };
     if r.0 as isize <= 32 {
         error!("falha ao abrir {file} (código {})", r.0 as isize);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run it as administrator: `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "precisa de administrador"]
+    fn what_we_open_is_not_administrator() {
+        let out = std::env::temp_dir().join("kraken-direitos.txt");
+        let _ = std::fs::remove_file(&out);
+        let args = format!("/c whoami /groups > \"{}\"", out.display());
+        assert!(run_as_user(r"C:\Windows\System32\cmd.exe", &args, ""));
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let groups = std::fs::read(&out).unwrap_or_default();
+        let groups = String::from_utf8_lossy(&groups);
+        assert!(
+            groups.contains("S-1-16-8192"),
+            "não abriu com direitos comuns"
+        );
     }
 }
