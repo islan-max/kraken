@@ -1,6 +1,7 @@
 //! Sizes, layout and colours of the dock (the drawing itself is in gpu.rs).
-//! Everything here was measured on MyDockFinder as it runs on this PC (no dock skin, dark
-//! mode, defaultsize=60, maxsize=70), from captures at 100%: see the test at the end.
+//! Sizes at rest and colours were measured on MyDockFinder as it runs on this PC (no dock skin,
+//! defaultsize=60), from captures at 100%. The hover wave is ours: halfway between our first
+//! one (24 px, judged too much) and MyDockFinder's (8 px, judged too dry).
 
 use crate::icons::Image;
 
@@ -27,21 +28,16 @@ pub struct Metrics {
     pub headroom: usize,
 }
 
-/// Place each app takes, at rest and fully magnified (defaultsize and maxsize).
+/// Place each app takes, at rest and fully magnified.
 const SLOT: f32 = 60.0;
-const SLOT_MAX: f32 = 70.0;
+const SLOT_MAX: f32 = 80.0;
 /// Part of its place that the picture fills.
 const ART: f32 = 0.8;
-/// The trash picture has its own margins, so it fills the whole place.
-pub const TRASH_ART: f32 = 1.0;
-/// Space between places, and between a place and a separator.
+/// Space between places.
 const GAP: f32 = 1.0;
-const SEP_GAP: f32 = 0.5;
-/// Place a separator takes (the line itself is 1 px).
-const SEP: f32 = 31.0;
 const PAD: f32 = 6.0;
 /// How far the hover wave reaches, in places to each side.
-const WAVE_REACH: f32 = 4.5;
+const WAVE_REACH: f32 = 3.5;
 /// How far the shadow spreads around the panel.
 pub const SHADOW: f32 = 34.0;
 
@@ -83,8 +79,7 @@ impl Metrics {
     /// Width of the panel at rest.
     fn panel_width(&self, n: usize) -> f32 {
         let n = n as f32;
-        self.u
-            * (2.0 * PAD + SLOT + 2.0 * SEP + n * SLOT + (n - 1.0).max(0.0) * GAP + 3.0 * SEP_GAP)
+        self.u * (2.0 * PAD + n * SLOT + (n - 1.0).max(0.0) * GAP)
     }
 
     /// The window is wide enough for the row fully magnified on either side, and the shadow.
@@ -93,54 +88,42 @@ impl Metrics {
         (self.panel_width(n) + 2.0 * side * self.u).ceil() as usize
     }
 
-    /// Where everything goes with the mouse at `mouse` (window x) and the wave at `zoom` (0–1):
-    /// trash, separator, the apps, separator. All of them grow with the wave, and the point
-    /// under the mouse stays put.
+    /// Where each icon goes with the mouse at `mouse` (window x) and the wave at `zoom` (0–1).
+    /// The point under the mouse stays put while the icons around it grow.
     pub fn layout(&self, n: usize, mouse: Option<f32>, zoom: f32) -> Layout {
         let u = self.u;
         let w = self.window_width(n);
-        // Width of each piece and the space after it.
-        let mut items = vec![(SLOT, SEP_GAP), (SEP, SEP_GAP)];
-        items.extend((0..n).map(|i| (SLOT, if i + 1 < n { GAP } else { SEP_GAP })));
-        items.push((SEP, 0.0));
-
-        let grow = (SLOT_MAX / SLOT - 1.0) * zoom.clamp(0.0, 1.0);
+        let (slot, gap) = (SLOT * u, GAP * u);
+        let grow = slot * (SLOT_MAX / SLOT - 1.0) * zoom.clamp(0.0, 1.0);
         let start = (w as f32 - self.panel_width(n)) / 2.0 + PAD * u;
-        let mut widths = Vec::with_capacity(items.len());
-        let (mut x, mut left) = (start, 0.0);
-        for &(size, gap) in &items {
-            let size = size * u;
-            let mut extra = 0.0;
-            if let Some(mx) = mouse {
-                let d = (x + size / 2.0 - mx).abs() / ((SLOT + GAP) * u);
-                if d < WAVE_REACH {
-                    let wave = 0.5 * (1.0 + (std::f32::consts::PI * d / WAVE_REACH).cos());
-                    extra = size * grow * wave;
-                }
-                left += extra * ((mx - x) / size).clamp(0.0, 1.0);
-            }
-            widths.push(size + extra);
-            x += size + gap * u;
-        }
+        let mut left = 0.0;
+        let sizes: Vec<f32> = (0..n)
+            .map(|i| {
+                let Some(mx) = mouse else { return slot };
+                let x = start + i as f32 * (slot + gap);
+                let d = (x + slot / 2.0 - mx).abs() / (slot + gap);
+                let extra = if d < WAVE_REACH {
+                    grow * 0.5 * (1.0 + (std::f32::consts::PI * d / WAVE_REACH).cos())
+                } else {
+                    0.0
+                };
+                left += extra * ((mx - x) / slot).clamp(0.0, 1.0);
+                slot + extra
+            })
+            .collect();
 
         let mut x = start - left;
         let panel_left = x - PAD * u;
-        let mut places = Vec::with_capacity(items.len());
-        for (&(_, gap), &size) in items.iter().zip(&widths) {
-            places.push((x, size));
-            x += size + gap * u;
+        let mut slots = Vec::with_capacity(n);
+        for size in sizes {
+            let art = size * ART;
+            slots.push((x + (size - art) / 2.0, art));
+            x += size + gap;
         }
-        let picture = |(x, size): (f32, f32), part: f32| {
-            let art = size * part;
-            (x + (size - art) / 2.0, art)
-        };
-        let middle = |(x, size): (f32, f32)| x + size / 2.0;
         Layout {
             w,
-            panel: (panel_left, x + PAD * u - panel_left),
-            trash: picture(places[0], TRASH_ART),
-            separators: [middle(places[1]), middle(places[n + 2])],
-            slots: places[2..n + 2].iter().map(|&p| picture(p, ART)).collect(),
+            panel: (panel_left, x - gap + PAD * u - panel_left),
+            slots,
         }
     }
 }
@@ -150,10 +133,6 @@ pub struct Layout {
     pub w: usize,
     /// Left x and width of the panel.
     pub panel: (f32, f32),
-    /// Left x and size of the trash picture.
-    pub trash: (f32, f32),
-    /// Centre x of the two separators.
-    pub separators: [f32; 2],
     /// Left x and size of each icon picture.
     pub slots: Vec<(f32, f32)>,
 }
@@ -163,18 +142,15 @@ pub struct Layout {
 pub struct Theme {
     /// Windows uses the light theme.
     pub light: bool,
-    /// Veil over the blurred screen. Dark: 30% black, measured. Light: not measured yet,
-    /// the white veil of the "Tahoe Light" skin.
+    /// Veil over the blurred screen, measured: 30% black, or 36% light grey on the light theme.
     pub veil: [u8; 3],
     pub veil_alpha: f32,
     /// Thin line around the panel.
     pub rim: [u8; 3],
     pub rim_alpha: f32,
-    /// Separators between the trash, the apps and the end of the dock.
-    pub separator_alpha: f32,
     /// Panel colour when the screen behind could not be captured.
     pub solid: [u8; 3],
-    /// Dot under an open app; also the colour of the separators.
+    /// Dot under an open app.
     pub idle: [u8; 3],
     pub idle_alpha: f32,
     /// Windows accent colour.
@@ -186,14 +162,13 @@ impl Theme {
         if light {
             Theme {
                 light: true,
-                veil: [255, 255, 255],
-                veil_alpha: 58.0 / 255.0,
+                veil: [209, 209, 209],
+                veil_alpha: 0.365,
                 rim: [255, 255, 255],
-                rim_alpha: 111.0 / 255.0,
-                separator_alpha: 0.25,
+                rim_alpha: 0.05,
                 solid: [236, 236, 236],
-                idle: [15, 15, 15],
-                idle_alpha: 0.75,
+                idle: [0, 0, 0],
+                idle_alpha: 0.6,
                 accent,
             }
         } else {
@@ -203,7 +178,6 @@ impl Theme {
                 veil_alpha: 0.3,
                 rim: [255, 255, 255],
                 rim_alpha: 0.115,
-                separator_alpha: 0.35,
                 solid: [40, 40, 40],
                 idle: [255, 255, 255],
                 idle_alpha: 0.745,
@@ -215,8 +189,8 @@ impl Theme {
 
 /// What to draw for one icon besides the picture.
 pub struct IconView<'a> {
-    /// Loose shapes go on a rounded plate (apps), or are drawn as they are (the trash).
-    pub plate: bool,
+    /// Has windows on this monitor: gets the dot (a pinned app that is closed does not).
+    pub open: bool,
     /// Executable of the app: the key of its icon on the GPU.
     pub exe: &'a str,
     /// The icon at the magnified size; smaller sizes are scaled down from it.
@@ -239,37 +213,37 @@ pub struct IconView<'a> {
 mod tests {
     use super::*;
 
-    /// Measured on MyDockFinder at 1920x1080 with the trash and 4 apps, in pixels from the
-    /// middle of the screen: centre of each app with the mouse at 0 and at +100.
-    #[test]
-    fn wave_matches_mydockfinder() {
-        let m = Metrics::new(1.0, 60.0);
-        let cases = [
-            (0.0, [-71.0, -0.5, 70.0, 138.5], [-210.0, 210.0]),
-            (100.0, [-81.0, -15.0, 54.5, 125.5], [-210.0, 202.5]),
-        ];
-        for (mouse, apps, panel) in cases {
-            let mid = m.window_width(4) as f32 / 2.0;
-            let l = m.layout(4, Some(mid + mouse), 1.0);
-            for (&(x, size), want) in l.slots.iter().zip(apps) {
-                let got = x + size / 2.0 - mid;
-                assert!((got - want).abs() < 1.5, "app em {got}, MDF em {want}");
-            }
-            let got = [l.panel.0 - mid, l.panel.0 + l.panel.1 - mid];
-            for (got, want) in got.iter().zip(panel) {
-                assert!((got - want).abs() < 2.5, "painel em {got}, MDF em {want}");
-            }
-        }
-    }
-
-    /// At rest with 2 apps on the 2560x1440 monitor.
+    /// At rest, like MyDockFinder: panel of 77 px, icons of 48, one every 61.
     #[test]
     fn rest_matches_mydockfinder() {
         let m = Metrics::new(1.25, 60.0);
         let l = m.layout(2, None, 0.0);
-        assert_eq!((m.icon, m.hover_icon, m.panel_height()), (48, 56, 77));
-        assert!((l.panel.1 - 256.5).abs() < 1.5, "painel {}", l.panel.1);
+        assert_eq!((m.icon, m.panel_height()), (48, 77));
         assert!((l.slots[1].0 - l.slots[0].0 - 61.0).abs() < 0.1);
-        assert!((l.separators[1] - l.separators[0] - 152.0).abs() < 1.5);
+        // The icons keep the same distance from the sides and from the top of the panel.
+        assert!((l.slots[0].0 - l.panel.0 - m.pad_top as f32).abs() < 0.1);
+        assert!((l.panel.0 * 2.0 + l.panel.1 - l.w as f32).abs() < 0.1);
+    }
+
+    /// The icon under the mouse reaches full size, the rest grow less with the distance, and
+    /// nothing leaves the window.
+    #[test]
+    fn wave_grows_around_the_mouse() {
+        let m = Metrics::new(1.0, 60.0);
+        let rest = m.layout(9, None, 0.0);
+        for i in 0..9 {
+            let mouse = rest.slots[i].0 + rest.slots[i].1 / 2.0;
+            let l = m.layout(9, Some(mouse), 1.0);
+            let (x, size) = l.slots[i];
+            assert!((size - m.hover_icon as f32).abs() < 0.1);
+            assert!(
+                (x + size / 2.0 - mouse).abs() < 0.1,
+                "o ícone saiu de baixo do mouse"
+            );
+            for (a, b) in l.slots.iter().zip(&l.slots[1..]).skip(i) {
+                assert!(a.1 >= b.1);
+            }
+            assert!(l.panel.0 >= 0.0 && l.panel.0 + l.panel.1 <= l.w as f32);
+        }
     }
 }

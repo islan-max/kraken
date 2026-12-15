@@ -61,6 +61,15 @@ pub fn groups_on(monitor: HMONITOR) -> Vec<AppGroup> {
     groups
 }
 
+/// Windows of an app on any monitor, most recent first.
+pub fn windows_of(exe: &str) -> Vec<HWND> {
+    app_windows()
+        .into_iter()
+        .filter(|w| w.exe.eq_ignore_ascii_case(exe))
+        .map(|w| w.hwnd)
+        .collect()
+}
+
 fn app_windows() -> Vec<AppWindow> {
     let mut list: Vec<HWND> = Vec::new();
     unsafe {

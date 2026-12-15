@@ -173,8 +173,8 @@ pub fn context(gpu: &Gpu) -> Result<ID2D1DeviceContext> {
 /// A Direct2D context and the bitmaps already on the card.
 pub struct Painter {
     ctx: ID2D1DeviceContext,
-    /// Icon bitmaps by (exe, size, hovered).
-    icons: HashMap<(String, usize), ID2D1Bitmap1>,
+    /// Icon bitmaps by (exe, size, light theme).
+    icons: HashMap<(String, usize, bool), ID2D1Bitmap1>,
     /// The glass, and which capture it came from.
     glass: Option<(u64, ID2D1Bitmap1)>,
 }
@@ -210,11 +210,6 @@ impl Surface {
     /// Tells the compositor to show the window again (after its shape changed).
     pub fn commit(&self) {
         self.win.commit();
-    }
-
-    /// Forgets the icon bitmaps (icons changed or were resized).
-    pub fn forget_icons(&mut self) {
-        self.painter.icons.clear();
     }
 }
 
@@ -291,7 +286,7 @@ impl Shadow {
 }
 
 /// A blurred black rounded rectangle, `spread` pixels inside a w x h picture (premultiplied).
-fn shadow_pixels(w: usize, h: usize, spread: usize, radius: f32) -> Vec<u8> {
+pub(crate) fn shadow_pixels(w: usize, h: usize, spread: usize, radius: f32) -> Vec<u8> {
     let sigma = SHADOW_SIGMA * spread as f32 / crate::render::SHADOW;
     let reach = (sigma * 3.0).ceil() as isize;
     let kernel: Vec<f32> = (-reach..=reach)
@@ -422,34 +417,26 @@ impl Painter {
             };
             ctx.DrawRoundedRectangle(&line, &solid(&ctx, t.rim, t.rim_alpha)?, m.rim, None);
 
-            let icon_top = top + m.pad_top as f32;
-            let sep = solid(&ctx, t.idle, t.separator_alpha)?;
-            for x in s.layout.separators {
-                let w = m.rim.floor().max(1.0);
-                ctx.FillRectangle(&rect(x.floor(), icon_top, w, m.icon as f32), &sep);
-            }
-            let (x, size) = s.layout.trash;
-            let bottom = icon_top + m.icon as f32 + (m.icon as f32 * 5.0 / 48.0).round();
-            self.picture(&s.trash, x, bottom - size, size)?;
-
             let unit = (m.icon as f32 / 48.0).max(1.0);
             let icon_bottom = top + m.pad_top as f32 + m.icon as f32;
             for (v, &(x, size)) in s.icons.iter().zip(s.layout.slots.iter()) {
                 let y = icon_bottom - size - v.lift;
-                self.picture(v, x, y, size)?;
-                // Dot under the icon; coloured when the app wants something.
-                let (col, alpha) = v.alert.map_or((t.idle, t.idle_alpha), |c| (c, 1.0));
-                ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: Vector2 {
-                            x: x + size / 2.0,
-                            y: icon_bottom + m.dot_offset,
+                self.picture(v, t.light, x, y, size)?;
+                // Dot under an open app; coloured when the app wants something.
+                if v.open {
+                    let (col, alpha) = v.alert.map_or((t.idle, t.idle_alpha), |c| (c, 1.0));
+                    ctx.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 {
+                                x: x + size / 2.0,
+                                y: icon_bottom + m.dot_offset,
+                            },
+                            radiusX: m.dot / 2.0,
+                            radiusY: m.dot / 2.0,
                         },
-                        radiusX: m.dot / 2.0,
-                        radiusY: m.dot / 2.0,
-                    },
-                    &solid(&ctx, col, alpha)?,
-                );
+                        &solid(&ctx, col, alpha)?,
+                    );
+                }
                 let bar_w = size * 0.8;
                 let bar_x = x + (size - bar_w) / 2.0;
                 let bar_y = icon_bottom - v.lift - 6.0 * unit;
@@ -473,8 +460,8 @@ impl Painter {
     }
 
     /// One icon, with its flash or its pressed look.
-    fn picture(&mut self, v: &IconView, x: f32, y: f32, size: f32) -> Result<()> {
-        let bmp = self.icon_bitmap(v)?;
+    fn picture(&mut self, v: &IconView, light: bool, x: f32, y: f32, size: f32) -> Result<()> {
+        let bmp = self.icon_bitmap(v, light)?;
         let ctx = &self.ctx;
         let to = rect(x, y, size, size);
         let draw = |opacity: f32| unsafe {
@@ -517,16 +504,12 @@ impl Painter {
         Ok(bmp)
     }
 
-    fn icon_bitmap(&mut self, v: &IconView) -> Result<ID2D1Bitmap1> {
-        let key = (v.exe.to_string(), v.big.w);
+    fn icon_bitmap(&mut self, v: &IconView, light: bool) -> Result<ID2D1Bitmap1> {
+        let key = (v.exe.to_string(), v.big.w, light);
         if let Some(b) = self.icons.get(&key) {
             return Ok(b.clone());
         }
-        let mut img = if v.plate {
-            icons::with_plate(v.big)
-        } else {
-            v.big.clone()
-        };
+        let mut img = icons::with_plate(v.big, light);
         premultiply(&mut img);
         let bmp = upload(&self.ctx, img.w, img.h, &img.px)?;
         self.icons.insert(key, bmp.clone());
@@ -538,7 +521,6 @@ impl Painter {
 pub struct Scene<'a> {
     pub m: &'a Metrics,
     pub icons: &'a [IconView<'a>],
-    pub trash: IconView<'a>,
     pub layout: &'a Layout,
     pub theme: &'a Theme,
     /// Blurred screen and the window's top-left corner on the screen.

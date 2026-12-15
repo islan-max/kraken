@@ -74,7 +74,7 @@ pub fn tasks(group: &AppGroup) -> Vec<Task> {
         .windows
         .iter()
         .filter_map(|&w| window_aumid(w))
-        .chain(group.pids.iter().filter_map(|&p| package_aumid(p)))
+        .chain(store_id(group))
         .collect();
     for id in &ids {
         let file = dir.join(format!("{:x}.customDestinations-ms", crc64_upper(id)));
@@ -113,30 +113,46 @@ pub fn tasks(group: &AppGroup) -> Vec<Task> {
 }
 
 /// Runs a task the way the taskbar does.
+/// Id of the app when it came from the Store (open, or pinned and closed).
+pub fn store_id(group: &AppGroup) -> Option<String> {
+    let open = group.pids.iter().find_map(|&p| package_aumid(p));
+    open.or_else(|| crate::pins::id_of(&group.exe))
+}
+
+/// Opens a Store app by its id; false when it is not one.
+pub fn open_store_app(group: &AppGroup) -> bool {
+    store_id(group).is_some_and(|id| activate(&id, ""))
+}
+
+fn activate(id: &str, args: &str) -> bool {
+    let (id, act) = (WideStr::new(id), WideStr::new(args));
+    let args = if args.is_empty() {
+        PCWSTR::null()
+    } else {
+        act.pcwstr()
+    };
+    unsafe {
+        CoCreateInstance::<_, IApplicationActivationManager>(
+            &ApplicationActivationManager,
+            None,
+            CLSCTX_LOCAL_SERVER,
+        )
+        .and_then(|am| am.ActivateApplication(id.pcwstr(), args, ACTIVATEOPTIONS(0)))
+        .is_ok()
+    }
+}
+
 pub fn run(t: &Task) {
     unsafe {
         let is_file = !t.path.is_empty() && std::path::Path::new(&t.path).exists();
-        if !t.aumid.is_empty()
-            && !is_file
-            && let Ok(am) = CoCreateInstance::<_, IApplicationActivationManager>(
-                &ApplicationActivationManager,
-                None,
-                CLSCTX_LOCAL_SERVER,
-            )
+        if !t.aumid.is_empty() && !is_file && activate(&t.aumid, &t.activation) {
+            return;
+        }
+        if is_file
+            && t.path.to_ascii_lowercase().ends_with(".exe")
+            && crate::actions::run_as_user(&t.path, &t.args, &t.dir)
         {
-            let id = WideStr::new(&t.aumid);
-            let act = WideStr::new(&t.activation);
-            let args = if t.activation.is_empty() {
-                PCWSTR::null()
-            } else {
-                act.pcwstr()
-            };
-            if am
-                .ActivateApplication(id.pcwstr(), args, ACTIVATEOPTIONS(0))
-                .is_ok()
-            {
-                return;
-            }
+            return;
         }
         let args = WideStr::new(&t.args);
         let dir = WideStr::new(&t.dir);

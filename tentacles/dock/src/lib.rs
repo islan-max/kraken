@@ -9,6 +9,7 @@ mod icons;
 mod jumplist;
 mod menu;
 mod minimize;
+mod pins;
 mod preview;
 mod progress;
 mod render;
@@ -48,8 +49,12 @@ use taskbar::NativeTaskbar;
 const CLASS: &str = "KrakenDock";
 const TIMER_REFRESH: usize = 1;
 const TIMER_TICK: usize = 2;
-const REFRESH_MS: u32 = 250;
+// Windows tells when a window opens or closes; this only catches what it does not tell, like a
+// window that moved to another monitor.
+const REFRESH_MS: u32 = 1000;
 const TICK_MS: u32 = 40;
+/// With the mouse away from the docks, only one tick in this many does anything.
+const IDLE_TICKS: u32 = 5;
 // Timings measured on MyDockFinder (2026-12-14): it shows ~250 ms after the mouse reaches the
 // edge and slides in over ~150 ms, slowing down at the end; it hides ~200 ms after the mouse
 // leaves, almost at once. The hover zoom is nearly instant.
@@ -58,20 +63,13 @@ const SLIDE_OUT_SECS: f32 = 0.06;
 // Ours are a bit shorter: the auto-hide check itself runs every 40 ms.
 const REVEAL_DELAY: Duration = Duration::from_millis(200);
 const HIDE_DELAY: Duration = Duration::from_millis(140);
-const ZOOM_SECS: f32 = 0.08;
+const ZOOM_SECS: f32 = 0.13;
 const PREVIEW_DELAY: Duration = Duration::from_millis(350);
 const VOLUME_HINT: Duration = Duration::from_millis(1200);
 const BOUNCE: Duration = Duration::from_millis(1600);
 /// The icon under the mouse lights up for a moment and fades (measured on MyDockFinder).
 const GLOW_HOLD: Duration = Duration::from_millis(380);
 const GLOW_SECS: f32 = 0.045;
-/// Name of the trash among the icons, and its pictures on the GPU (empty, full).
-const TRASH: &str = ":lixeira";
-const TRASH_KEYS: (&str, &str) = (":lixeira-vazia", ":lixeira-cheia");
-static TRASH_FULL: AtomicBool = AtomicBool::new(false);
-static TRASH_WATCH: std::sync::Once = std::sync::Once::new();
-/// Posted when the trash goes from empty to full or back.
-const WM_APP_TRASH: u32 = WM_APP + 3;
 /// Posted by the keyboard hook: wParam = position (1–9), lParam = 1 when Shift is held.
 const WM_APP_HOTKEY: u32 = WM_APP + 1;
 /// Posted by the pacer thread once per screen refresh while something moves.
@@ -98,8 +96,7 @@ const CMD_PIN: usize = 14;
 const CMD_TASKMGR: usize = 20;
 const CMD_SETTINGS: usize = 21;
 const CMD_QUIT: usize = 22;
-const CMD_TRASH_OPEN: usize = 30;
-const CMD_TRASH_EMPTY: usize = 31;
+const CMD_OPEN: usize = 23;
 /// App tasks use ids from here on.
 const CMD_TASK: usize = 100;
 
@@ -131,9 +128,6 @@ struct DockWin {
     leave_since: Option<Instant>,
     press: Option<(usize, i32)>,
     dragging: bool,
-    /// Resizing by the edge: mouse x on screen, icon size and width at the start, and which edge
-    /// (-1 left, 1 right).
-    resize: Option<(i32, f32, i32, i32)>,
     /// Mouse x in the window for the hover wave, and how open the wave is (0–1).
     mouse_x: Option<f32>,
     zoom: f32,
@@ -147,10 +141,6 @@ struct DockWin {
     /// Window behind the dock with its shadow.
     shadow_hwnd: HWND,
     shadow: Option<gpu::Shadow>,
-    /// Trash picture (left x, size), and whether a click started on it.
-    trash: (f32, f32),
-    trash_press: bool,
-    trash_hover: bool,
     /// Flash of each icon the mouse entered, fading by itself.
     glow: HashMap<String, f32>,
     /// Icon whose menu is open.
@@ -175,8 +165,6 @@ struct State {
     kb_hook: Option<HHOOK>,
     /// Tells the dock when a window starts to minimize.
     min_hook: Option<windows::Win32::UI::Accessibility::HWINEVENTHOOK>,
-    /// Icon size in logical pixels, chosen by dragging the dock's edge.
-    icon_size: f32,
     theme: render::Theme,
     /// The graphics card (None until the first drawing, or after it was lost).
     gpu: Option<gpu::Gpu>,
@@ -236,12 +224,11 @@ impl Tentacle for Dock {
                     );
                     (!h.is_invalid()).then_some(h)
                 },
-                icon_size: load_icon_size(),
                 theme: read_theme(),
                 gpu: None,
             })
         });
-        watch_trash();
+        pins::load();
         rebuild_docks();
         with_state(|st| st.taskbar.hide());
         minimize::take_over();
@@ -337,7 +324,7 @@ pub fn print_apps() {
 pub fn render_sample(path: &str, mouse: Option<f32>, light: bool) {
     let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTONEAREST) };
     let scale = scale_of(monitor);
-    let m = Metrics::new(scale, load_icon_size());
+    let m = Metrics::new(scale, ICON_SIZE);
     let groups = apps::groups_on(monitor);
     let mut cache = IconCache::default();
     let imgs: Vec<_> = groups
@@ -350,7 +337,7 @@ pub fn render_sample(path: &str, mouse: Option<f32>, light: bool) {
         .map(|(i, big)| IconView {
             exe: &groups[i].exe,
             big,
-            plate: true,
+            open: true,
             glow: 0.0,
             pressed: false,
             lift: 0.0,
@@ -377,21 +364,8 @@ pub fn render_sample(path: &str, mouse: Option<f32>, light: bool) {
         eprintln!("sem placa de vídeo");
         return;
     };
-    let full = trash_is_full();
-    let trash_img = icons::trash(full, (m.hover_icon as f32 * 1.25) as usize);
     let scene = gpu::Scene {
         m: &m,
-        trash: IconView {
-            plate: false,
-            exe: TRASH,
-            big: &trash_img,
-            glow: 0.0,
-            pressed: false,
-            lift: 0.0,
-            alert: None,
-            progress: None,
-            volume: None,
-        },
         icons: &views,
         layout: &layout,
         theme: &theme,
@@ -542,14 +516,13 @@ fn rebuild_docks() {
         .unwrap_or_default();
         first.get_or_insert(hwnd);
         let scale = scale_of(monitor);
-        let icon_size = with_state(|st| st.icon_size).unwrap_or(DEFAULT_ICON);
         with_state(|st| {
             st.docks.push(DockWin {
                 hwnd,
                 monitor,
                 mon_rect: monitor_rect(monitor),
                 scale,
-                metrics: Metrics::new(scale, icon_size),
+                metrics: Metrics::new(scale, ICON_SIZE),
                 groups: Vec::new(),
                 order: Vec::new(),
                 hover: None,
@@ -565,7 +538,6 @@ fn rebuild_docks() {
                 leave_since: None,
                 press: None,
                 dragging: false,
-                resize: None,
                 mouse_x: None,
                 zoom: 0.0,
                 slots: Vec::new(),
@@ -574,9 +546,6 @@ fn rebuild_docks() {
                 surface: None,
                 shadow_hwnd,
                 shadow: None,
-                trash: (0.0, 0.0),
-                trash_press: false,
-                trash_hover: false,
                 glow: HashMap::new(),
                 menu_on: None,
                 win_size: (0, 0),
@@ -618,12 +587,14 @@ fn refresh_all(force: bool) {
                 return false;
             }
             let mut groups = apps::groups_on(d.monitor);
+            pins::add_closed(&mut groups);
             // Keep the user's order: known apps stay in place, new ones go to the end.
             d.order
                 .retain(|e| groups.iter().any(|g| g.exe.eq_ignore_ascii_case(e)));
-            for g in &groups {
-                if !d.order.iter().any(|e| e.eq_ignore_ascii_case(&g.exe)) {
-                    d.order.push(g.exe.clone());
+            let open = groups.iter().map(|g| g.exe.clone());
+            for exe in pins::list().into_iter().chain(open) {
+                if !d.order.iter().any(|e| e.eq_ignore_ascii_case(&exe)) {
+                    d.order.push(exe);
                 }
             }
             groups.sort_by_key(|g| d.order.iter().position(|e| e.eq_ignore_ascii_case(&g.exe)));
@@ -636,6 +607,7 @@ fn refresh_all(force: bool) {
             paint(i);
         }
     }
+    preview::hide_if_closed();
     // Forget attention requests of windows that are gone.
     with_state(|st| {
         st.attention
@@ -650,6 +622,11 @@ fn refresh_all(force: bool) {
 /// it speeds up.
 fn ease(t: f32) -> f32 {
     t.clamp(0.0, 1.0).powi(3)
+}
+
+/// The wave opens and closes softly instead of at a constant speed.
+fn smooth(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
 /// Draws dock `i` and places it at the bottom center of its monitor (moved down while hiding).
@@ -681,20 +658,6 @@ fn paint(i: usize) {
             refresh_backdrop(d);
         }
         let now = Instant::now();
-        let full = TRASH_FULL.load(Ordering::Relaxed);
-        let trash_key = if full { TRASH_KEYS.1 } else { TRASH_KEYS.0 };
-        let trash_img = trash_picture(full, (d.metrics.hover_icon as f32 * 1.25) as usize);
-        let trash = IconView {
-            plate: false,
-            exe: trash_key,
-            big: &trash_img,
-            glow: d.glow.get(TRASH).copied().unwrap_or(0.0),
-            pressed: (d.trash_press && d.trash_hover) || d.menu_on.as_deref() == Some(TRASH),
-            lift: 0.0,
-            alert: None,
-            progress: None,
-            volume: None,
-        };
         let imgs: Vec<icons::Image> = d
             .groups
             .iter()
@@ -746,7 +709,7 @@ fn paint(i: usize) {
                 IconView {
                     exe: &g.exe,
                     big,
-                    plate: true,
+                    open: !g.windows.is_empty(),
                     glow: d.glow.get(&g.exe).copied().unwrap_or(0.0),
                     pressed: (!d.dragging && d.press.is_some_and(|p| p.0 == gi))
                         || d.menu_on.as_ref() == Some(&g.exe),
@@ -757,7 +720,7 @@ fn paint(i: usize) {
                 }
             })
             .collect();
-        let layout = d.metrics.layout(views.len(), d.mouse_x, d.zoom);
+        let layout = d.metrics.layout(views.len(), d.mouse_x, smooth(d.zoom));
         let r = d.mon_rect;
         let (w, h) = (layout.w as i32, d.metrics.window_height() as i32);
         let x = r.left + ((r.right - r.left) - w) / 2;
@@ -803,7 +766,6 @@ fn paint(i: usize) {
         let scene = gpu::Scene {
             m: &d.metrics,
             icons: &views,
-            trash,
             layout: &layout,
             theme,
             backdrop: d.backdrop.as_ref().map(|b| (b, x, y)),
@@ -837,7 +799,6 @@ fn paint(i: usize) {
         place_shadow(d, offset);
         d.slots = layout.slots;
         d.panel = layout.panel;
-        d.trash = layout.trash;
         set_visible(d);
     });
 }
@@ -951,61 +912,6 @@ fn place_shadow(d: &DockWin, offset: i32) {
     }
 }
 
-/// Picture of the trash, kept while its state and size stay the same.
-fn trash_picture(full: bool, size: usize) -> std::rc::Rc<icons::Image> {
-    type Kept = Option<((bool, usize), std::rc::Rc<icons::Image>)>;
-    thread_local! {
-        static LAST: std::cell::RefCell<Kept> = const { std::cell::RefCell::new(None) };
-    }
-    LAST.with(|l| {
-        let mut l = l.borrow_mut();
-        if let Some((k, img)) = l.as_ref()
-            && *k == (full, size)
-        {
-            return img.clone();
-        }
-        let img = std::rc::Rc::new(icons::trash(full, size));
-        *l = Some(((full, size), img.clone()));
-        img
-    })
-}
-
-fn trash_is_full() -> bool {
-    let mut info = windows::Win32::UI::Shell::SHQUERYRBINFO {
-        cbSize: std::mem::size_of::<windows::Win32::UI::Shell::SHQUERYRBINFO>() as u32,
-        ..Default::default()
-    };
-    unsafe { windows::Win32::UI::Shell::SHQueryRecycleBinW(None, &mut info) }.is_ok()
-        && info.i64NumItems > 0
-}
-
-/// Watches the trash from its own thread: asking Windows can take long with a big trash.
-fn watch_trash() {
-    TRASH_WATCH.call_once(|| {
-        TRASH_FULL.store(trash_is_full(), Ordering::Relaxed);
-        let _ = std::thread::Builder::new()
-            .name("kraken-lixeira".into())
-            .spawn(|| {
-                loop {
-                    std::thread::sleep(Duration::from_secs(3));
-                    let full = trash_is_full();
-                    if TRASH_FULL.swap(full, Ordering::Relaxed) != full {
-                        unsafe {
-                            if let Ok(h) = FindWindowW(WideStr::new(CLASS).pcwstr(), None) {
-                                let _ = PostMessageW(Some(h), WM_APP_TRASH, WPARAM(0), LPARAM(0));
-                            }
-                        }
-                    }
-                }
-            });
-    });
-}
-
-fn over_trash(d: &DockWin, x: i32) -> bool {
-    let x = x as f32;
-    x >= d.trash.0 && x < d.trash.0 + d.trash.1
-}
-
 fn contains(r: &RECT, p: POINT) -> bool {
     p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
 }
@@ -1069,6 +975,12 @@ fn fullscreen_on(d: &DockWin) -> bool {
     }
 }
 
+/// KRAKEN_SEMPRE_VISIVEL=1 (só na versão de teste): a dock não se esconde e o mouse "não sai"
+/// dela, para testar com mensagens, sem mexer no mouse de verdade.
+fn testing() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("KRAKEN_SEMPRE_VISIVEL").is_some()
+}
+
 /// Runs every TICK_MS: smart auto-hide, preview delay and closing, attention bounce.
 fn tick() {
     let mut pt = POINT::default();
@@ -1076,7 +988,22 @@ fn tick() {
         let _ = GetCursorPos(&mut pt);
     }
     let now = Instant::now();
-    let menu_open = with_state(|st| st.menu_open).unwrap_or(false);
+    let (menu_open, near) = with_state(|st| {
+        let near = st.docks.iter().any(|d| {
+            let m = &d.mon_rect;
+            pt.x >= m.left && pt.x < m.right && pt.y < m.bottom && pt.y > m.bottom - 400
+        });
+        (st.menu_open, near || !st.attention.is_empty())
+    })
+    .unwrap_or_default();
+    thread_local! {
+        static SKIPPED: Cell<u32> = const { Cell::new(0) };
+    }
+    if !near && preview::shown_key().is_none() && SKIPPED.get() + 1 < IDLE_TICKS {
+        SKIPPED.set(SKIPPED.get() + 1);
+        return;
+    }
+    SKIPPED.set(0);
     let n = with_state(|st| st.docks.len()).unwrap_or(0);
     let mut animate = false;
     for i in 0..n {
@@ -1108,7 +1035,7 @@ fn tick() {
                         };
                         contains(&band, pt)
                     }));
-            let keep = over_dock || over_preview || d.dragging || d.resize.is_some() || menu_open;
+            let keep = over_dock || over_preview || d.dragging || menu_open;
             let full = fullscreen_on(d);
             let now = Instant::now();
             if at_edge && !full {
@@ -1137,10 +1064,7 @@ fn tick() {
                         && IsWindowVisible(w).as_bool()
                         && intersects(&window_bounds(w), &panel)
                 });
-            // KRAKEN_SEMPRE_VISIVEL=1 (só na versão de teste) desliga o auto-ocultar, para prints e testes.
-            let always =
-                cfg!(debug_assertions) && std::env::var_os("KRAKEN_SEMPRE_VISIVEL").is_some();
-            let hidden = !always && (full || (overlap && !d.revealed && !keep));
+            let hidden = !testing() && (full || (overlap && !d.revealed && !keep));
             // About to come up: take the glass now, while the dock is still off the screen.
             let fresh = !hidden && d.hidden_target && !d.shown && refresh_backdrop(d);
             if hidden != d.hidden_target {
@@ -1161,9 +1085,10 @@ fn tick() {
             // Previews: open after a short hover, close when the mouse is away from dock and previews.
             let mut wanted = None;
             let showing_here = preview::shown_key().is_some_and(|k| k.0 == d.hwnd.0 as isize);
-            if showing_here && !(over_dock || over_preview) {
+            if showing_here && !(over_dock || over_preview || testing()) {
                 wanted = Some(None);
             } else if let Some(h) = d.hover
+                && d.groups.get(h).is_some_and(|g| !g.windows.is_empty())
                 && !d.dragging
                 && !menu_open
                 && d.slide == 0.0
@@ -1291,21 +1216,6 @@ fn request_paint(i: usize) {
     start_anim();
 }
 
-/// Title of a window.
-fn window_title(hwnd: HWND) -> String {
-    let mut buf = [0u16; 256];
-    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
-    String::from_utf16_lossy(&buf[..n.max(0) as usize])
-}
-
-/// Name of an app from its executable ("C:\...\Code.exe" -> "Code").
-fn app_name(exe: &str) -> String {
-    std::path::Path::new(exe)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 /// Light or dark like the Windows taskbar, with the Windows accent colour.
 fn read_theme() -> Theme {
     use windows::Win32::System::Registry::{
@@ -1377,8 +1287,7 @@ fn animate() {
             let hovered = d
                 .hover
                 .and_then(|h| d.groups.get(h))
-                .map(|g| g.exe.as_str())
-                .or(d.trash_hover.then_some(TRASH));
+                .map(|g| g.exe.as_str());
             if let Some(h) = hovered
                 && !d.glow.contains_key(h)
                 && now.duration_since(d.hover_since) < GLOW_HOLD
@@ -1400,10 +1309,7 @@ fn animate() {
                 }
                 busy = true;
             }
-            let wave = (d.tracking || d.menu_on.is_some())
-                && !d.dragging
-                && d.resize.is_none()
-                && d.slide == 0.0;
+            let wave = (d.tracking || d.menu_on.is_some()) && !d.dragging && d.slide == 0.0;
             let zt = if wave { 1.0 } else { 0.0 };
             if d.zoom != zt {
                 d.zoom = if zt > d.zoom {
@@ -1452,27 +1358,17 @@ fn animate() {
 
 fn show_preview(i: usize, g: usize) {
     let args = with_state(|st| {
-        let State { docks, icons, .. } = st;
-        let d = &docks[i];
-        let group = d.groups.get(g)?;
-        let m = &d.metrics;
-        let (sx, size) = d.slots.get(g).copied().unwrap_or_default();
-        let anchor = d.pos.0 + (sx + size / 2.0) as i32;
-        let bottom = panel_rect(d).top - (8.0 * d.scale) as i32;
-        let icon = icons.get(&group.exe, m.icon).clone();
-        Some((
-            d.hwnd.0 as isize,
-            group.windows.clone(),
-            icon,
-            anchor,
-            bottom,
-            d.mon_rect,
-            d.scale,
-        ))
+        let gpu = st.gpu.clone()?;
+        let d = &st.docks[i];
+        let windows = d.groups.get(g)?.windows.clone();
+        let (x, size) = d.slots.get(g).copied().unwrap_or_default();
+        let anchor = (d.pos.0 + (x + size / 2.0) as i32, panel_rect(d).top);
+        let key = (d.hwnd.0 as isize, g);
+        Some((gpu, key, windows, anchor, d.mon_rect, d.scale))
     })
     .flatten();
-    if let Some((key, wins, icon, anchor, bottom, mon, scale)) = args {
-        preview::show((key, g), &wins, &icon, anchor, bottom, mon, scale);
+    if let Some((gpu, key, windows, anchor, mon, scale)) = args {
+        preview::show(&gpu, key, &windows, anchor, mon, scale);
     }
 }
 
@@ -1480,75 +1376,8 @@ fn dock_index(hwnd: HWND) -> Option<usize> {
     with_state(|st| st.docks.iter().position(|d| d.hwnd == hwnd)).flatten()
 }
 
-/// The edge strip of the panel under x (window coordinates): -1 left, 1 right.
-fn edge_at(d: &DockWin, x: i32) -> Option<i32> {
-    if d.groups.is_empty() {
-        return None;
-    }
-    // Left of the trash, and right of the last separator.
-    let first = d.trash.0 as i32;
-    let last = (d.panel.0 + d.panel.1 - d.trash.1 / 4.0) as i32;
-    let (left, right) = (d.panel.0 as i32, (d.panel.0 + d.panel.1) as i32);
-    if x < left || x >= right {
-        None
-    } else if x < first {
-        Some(-1)
-    } else if x >= last {
-        Some(1)
-    } else {
-        None
-    }
-}
-
-fn cursor_x() -> i32 {
-    let mut pt = POINT::default();
-    unsafe {
-        let _ = GetCursorPos(&mut pt);
-    }
-    pt.x
-}
-
-const DEFAULT_ICON: f32 = 60.0;
-const MIN_ICON: f32 = 32.0;
-const MAX_ICON: f32 = 112.0;
-
-fn icon_size_file() -> std::path::PathBuf {
-    kraken_core::log::data_dir().join("tamanho-icone.txt")
-}
-
-fn load_icon_size() -> f32 {
-    std::fs::read_to_string(icon_size_file())
-        .ok()
-        .and_then(|s| s.trim().parse::<f32>().ok())
-        .map_or(DEFAULT_ICON, |v| v.clamp(MIN_ICON, MAX_ICON))
-}
-
-fn save_icon_size() {
-    if let Some(v) = with_state(|st| st.icon_size) {
-        let _ = std::fs::write(icon_size_file(), format!("{v}"));
-    }
-}
-
-/// Changes the icon size of every dock (snapped to 2 px steps) and redraws them.
-fn set_icon_size(size: f32) {
-    let size = ((size / 2.0).round() * 2.0).clamp(MIN_ICON, MAX_ICON);
-    let changed = with_state(|st| {
-        if st.icon_size == size {
-            return false;
-        }
-        st.icon_size = size;
-        for d in &mut st.docks {
-            d.metrics = Metrics::new(d.scale, size);
-            if let Some(sf) = d.surface.as_mut() {
-                sf.forget_icons();
-            }
-        }
-        true
-    });
-    if changed == Some(true) {
-        repaint_all();
-    }
-}
+/// Place each app takes (see render.rs); the settings panel will change it.
+const ICON_SIZE: f32 = 60.0;
 
 /// Icon under a point in window coordinates.
 fn hit(d: &DockWin, x: i32) -> Option<usize> {
@@ -1590,10 +1419,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             animate();
             LRESULT(0)
         }
-        WM_APP_TRASH => {
-            repaint_all();
-            LRESULT(0)
-        }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             rebuild_docks();
             LRESULT(0)
@@ -1604,10 +1429,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MOUSELEAVE => {
             if let Some(i) = dock_index(hwnd) {
+                if testing() {
+                    return LRESULT(0);
+                }
                 let repaint = with_state(|st| {
                     let d = &mut st.docks[i];
                     d.tracking = false;
-                    let had = d.hover.take().is_some() | std::mem::take(&mut d.trash_hover);
+                    let had = d.hover.take().is_some();
                     had && !d.dragging
                 });
                 start_anim();
@@ -1619,22 +1447,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LBUTTONDOWN => {
             if let Some(i) = dock_index(hwnd) {
-                let icon_size = with_state(|st| st.icon_size).unwrap_or(DEFAULT_ICON);
                 with_state(|st| {
                     let d = &mut st.docks[i];
-                    if let Some(side) = edge_at(d, x) {
-                        d.resize = Some((cursor_x(), icon_size, side, d.size.0));
-                        if cfg!(debug_assertions) {
-                            info!(
-                                "redimensionar: lado {side}, x {}, largura {}",
-                                cursor_x(),
-                                d.size.0
-                            );
-                        }
-                    } else {
-                        d.press = hit(d, x).map(|g| (g, x));
-                        d.trash_press = over_trash(d, x);
-                    }
+                    d.press = hit(d, x).map(|g| (g, x));
                     d.dirty = true;
                 });
                 preview::hide();
@@ -1650,25 +1465,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let Some(i) = dock_index(hwnd) else {
                 return LRESULT(0);
             };
-            if let Some(Some(_)) = with_state(|st| st.docks[i].resize.take()) {
-                save_icon_size();
-                return LRESULT(0);
-            }
-            let trash = with_state(|st| {
-                let d = &mut st.docks[i];
-                d.dirty = true;
-                std::mem::take(&mut d.trash_press) && over_trash(d, x)
-            });
+            with_state(|st| st.docks[i].dirty = true);
             start_anim();
-            if trash == Some(true) {
-                actions::open_trash();
-                return LRESULT(0);
-            }
             let click = with_state(|st| {
                 let d = &mut st.docks[i];
                 let was_drag = std::mem::take(&mut d.dragging);
                 let press = d.press.take();
                 if was_drag {
+                    pins::reorder(&d.order);
                     return None;
                 }
                 let g = press.map(|p| p.0).filter(|&g| hit(d, x) == Some(g))?;
@@ -1686,32 +1490,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MBUTTONUP => {
             if let Some(group) = group_at(hwnd, x) {
-                actions::new_instance(&group);
+                actions::open(&group);
             }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
             preview::hide();
-            let group = group_at(hwnd, x);
             let i = dock_index(hwnd);
-            let trash = with_state(|st| {
-                st.menu_open = true;
-                let d = &mut st.docks[i?];
-                let trash = group.is_none() && over_trash(d, x);
-                d.menu_on = match &group {
-                    Some(g) => Some(g.exe.clone()),
-                    None => trash.then(|| TRASH.to_string()),
-                };
-                d.dirty = true;
-                Some(trash)
+            // The strip under the icons, where the dots are, is the dock itself.
+            let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+            let on_icon = with_state(|st| {
+                let m = &st.docks[i?].metrics;
+                let icon_bottom = m.window_height() - m.bottom - m.pad_bottom;
+                Some(y < icon_bottom as i32)
             })
             .flatten();
+            let group = group_at(hwnd, x).filter(|_| on_icon == Some(true));
+            with_state(|st| {
+                st.menu_open = true;
+                let d = &mut st.docks[i?];
+                d.menu_on = group.as_ref().map(|g| g.exe.clone());
+                d.dirty = true;
+                Some(())
+            });
             start_anim();
-            if trash == Some(true) {
-                show_trash_menu(hwnd);
-            } else {
-                show_menu(hwnd, group);
-            }
+            show_menu(hwnd, group);
             with_state(|st| {
                 st.menu_open = false;
                 for d in &mut st.docks {
@@ -1728,15 +1531,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_CAPTURECHANGED => {
             if let Some(i) = dock_index(hwnd) {
-                let (was, resized) = with_state(|st| {
+                let was = with_state(|st| {
                     let d = &mut st.docks[i];
                     d.press = None;
-                    (std::mem::take(&mut d.dragging), d.resize.take().is_some())
+                    std::mem::take(&mut d.dragging)
                 })
                 .unwrap_or_default();
-                if resized {
-                    save_icon_size();
-                }
                 if was {
                     paint(i);
                 }
@@ -1758,29 +1558,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             repaint_all();
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
-        WM_SETCURSOR => {
-            let mut pt = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
-                let _ = ScreenToClient(hwnd, &mut pt);
-            }
-            let on_edge = dock_index(hwnd)
-                .and_then(|i| {
-                    with_state(|st| {
-                        st.docks[i].resize.is_some() || edge_at(&st.docks[i], pt.x).is_some()
-                    })
-                })
-                .unwrap_or(false);
-            if on_edge {
-                unsafe {
-                    if let Ok(c) = LoadCursorW(None, IDC_SIZEWE) {
-                        SetCursor(Some(c));
-                    }
-                }
-                return LRESULT(1);
-            }
-            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
-        }
         _ => {
             let (created, shell) =
                 with_state(|st| (st.taskbar_created, st.shell_hook)).unwrap_or((0, 0));
@@ -1799,13 +1576,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 fn on_mouse_move(hwnd: HWND, x: i32) {
     let Some(i) = dock_index(hwnd) else { return };
-    if let Some(Some((start_x, start_icon, side, start_w))) = with_state(|st| st.docks[i].resize) {
-        // The dock stays centred, so each pixel the edge moves out grows it by two.
-        let grow = (cursor_x() - start_x) * side * 2;
-        let size = start_icon * (start_w + grow) as f32 / start_w.max(1) as f32;
-        set_icon_size(size);
-        return;
-    }
     let repaint = with_state(|st| {
         let d = &mut st.docks[i];
         if !d.tracking {
@@ -1841,10 +1611,8 @@ fn on_mouse_move(hwnd: HWND, x: i32) {
         let moved = d.mouse_x != Some(x as f32);
         d.mouse_x = Some(x as f32);
         let h = hit(d, x);
-        let on_trash = over_trash(d, x);
-        if h != d.hover || on_trash != d.trash_hover {
+        if h != d.hover {
             d.hover = h;
-            d.trash_hover = on_trash;
             d.hover_since = Instant::now();
             return true;
         }
@@ -1898,7 +1666,7 @@ fn on_hotkey(n: usize, new_instance: bool) {
     .flatten();
     if let Some(g) = group {
         if new_instance {
-            actions::new_instance(&g);
+            actions::open(&g);
         } else {
             actions::activate(&g);
         }
@@ -2012,22 +1780,18 @@ fn popup(hwnd: HWND, entries: Vec<menu::Entry>) -> usize {
     unsafe {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
-        // The arrow points at the icon under the mouse, from the top of the dock.
+        // Centred on the icon under the mouse, over the top of the dock.
         let place = with_state(|st| {
             let d = st.docks.iter().find(|d| d.hwnd == hwnd)?;
             let m = &d.metrics;
             let top = d.pos.1 + (m.window_height() - m.bottom - m.panel_height()) as i32;
-            let on = if d.menu_on.as_deref() == Some(TRASH) {
-                Some(&d.trash)
-            } else {
-                let at = |exe: &String| d.groups.iter().position(|g| g.exe == *exe);
-                d.menu_on.as_ref().and_then(at).and_then(|h| d.slots.get(h))
-            };
+            let at = |exe: &String| d.groups.iter().position(|g| g.exe == *exe);
+            let on = d.menu_on.as_ref().and_then(at).and_then(|h| d.slots.get(h));
             let x = on.map_or(pt.x, |&(x, size)| d.pos.0 + (x + size / 2.0).round() as i32);
             Some((
                 (x, top),
                 d.mon_rect,
-                d.scale,
+                (d.scale / 1.25).max(1.0),
                 st.theme.light,
                 st.gpu.clone(),
             ))
@@ -2041,108 +1805,94 @@ fn popup(hwnd: HWND, entries: Vec<menu::Entry>) -> usize {
     }
 }
 
-fn show_trash_menu(hwnd: HWND) {
-    use menu::Entry;
-    let item = |id: usize, text: &str, enabled: bool| Entry::Item {
-        id,
-        text: text.to_string(),
-        icon: None,
-        enabled,
-    };
-    let entries = vec![
-        Entry::Title("Lixeira".into()),
-        Entry::Separator,
-        item(CMD_TRASH_OPEN, "Abrir", true),
-        item(
-            CMD_TRASH_EMPTY,
-            "Esvaziar a Lixeira",
-            TRASH_FULL.load(Ordering::Relaxed),
-        ),
-    ];
-    match popup(hwnd, entries) {
-        CMD_TRASH_OPEN => actions::open_trash(),
-        CMD_TRASH_EMPTY => actions::empty_trash(),
-        _ => {}
-    }
-}
-
 fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
-    use menu::Entry;
-    unsafe {
-        let mut entries = Vec::new();
-        let item = |id: usize, text: &str, enabled: bool| Entry::Item {
-            id,
-            text: text.to_string(),
-            icon: None,
-            enabled,
-        };
-        if let Some(g) = &group {
-            // Like MyDockFinder: the title of the app's window on top.
-            let title = g
-                .windows
-                .first()
-                .map(|&w| window_title(w))
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| app_name(&g.exe));
-            entries.push(Entry::Title(title));
+    use menu::{Action, Entry, glyph};
+    let action = |id: usize, glyph: char, text: &str| Action {
+        id,
+        glyph,
+        text: text.to_string(),
+        danger: false,
+    };
+    let item = |id: usize, glyph: char, text: &str| Entry::Item(action(id, glyph, text));
+    let mut entries = Vec::new();
+    let tasks = group.as_ref().map(jumplist::tasks).unwrap_or_default();
+    match &group {
+        Some(g) => {
+            let pin = if pins::is_pinned(&g.exe) {
+                action(CMD_PIN, glyph::UNPIN, "Desafixar")
+            } else {
+                action(CMD_PIN, glyph::PIN, "Fixar")
+            };
+            entries.push(Entry::Tiles(vec![
+                pin,
+                action(CMD_LOCATION, glyph::FOLDER, "Local"),
+                action(CMD_ADMIN, glyph::SHIELD, "Admin"),
+            ]));
             entries.push(Entry::Separator);
-        }
-        let tasks = group.as_ref().map(jumplist::tasks).unwrap_or_default();
-        if !tasks.is_empty() {
-            let icon = group
-                .as_ref()
-                .and_then(|g| with_state(|st| st.icons.get(&g.exe, 40).clone()));
-            entries.push(Entry::Label("Tarefas".into()));
             for (i, t) in tasks.iter().enumerate() {
                 if t.separator {
                     entries.push(Entry::Separator);
-                } else {
-                    entries.push(Entry::Item {
-                        id: CMD_TASK + i,
-                        text: t.title.clone(),
-                        icon: icon.clone(),
-                        enabled: true,
-                    });
+                    continue;
                 }
+                let title = t.title.to_lowercase();
+                let creates = ["nov", "new", "criar", "create"];
+                let icon = if creates.iter().any(|w| title.starts_with(w)) {
+                    glyph::ADD
+                } else {
+                    glyph::OPEN
+                };
+                entries.push(item(CMD_TASK + i, icon, &t.title));
             }
-            entries.push(Entry::Separator);
-        }
-        match &group {
-            Some(g) => {
-                entries.push(item(CMD_ADMIN, "Executar como administrador", true));
-                entries.push(item(CMD_LOCATION, "Abrir local do arquivo", true));
-                entries.push(Entry::Separator);
-                entries.push(item(CMD_PIN, "Manter na dock (em breve)", false));
+            if g.windows.is_empty() {
+                entries.push(item(CMD_OPEN, glyph::OPEN, "Abrir"));
+            } else {
+                if !tasks.is_empty() {
+                    entries.push(Entry::Separator);
+                }
                 let close = if g.windows.len() > 1 {
                     "Fechar todas as janelas"
                 } else {
                     "Fechar a janela"
                 };
-                entries.push(item(CMD_CLOSE, close, true));
-                entries.push(item(CMD_KILL, "Finalizar tarefa", true));
-            }
-            None => {
-                entries.push(item(CMD_TASKMGR, "Gerenciador de Tarefas", true));
-                entries.push(item(CMD_SETTINGS, "Configurações do kraken", true));
-                if cfg!(debug_assertions) {
-                    entries.push(Entry::Separator);
-                    entries.push(item(CMD_QUIT, "Sair do kraken (teste)", true));
-                }
+                entries.push(item(CMD_CLOSE, glyph::CLOSE, close));
+                entries.push(Entry::Item(Action {
+                    danger: true,
+                    ..action(CMD_KILL, glyph::END, "Finalizar tarefa")
+                }));
             }
         }
-        let cmd = popup(hwnd, entries);
-        match (cmd, &group) {
-            (CMD_CLOSE, Some(g)) => actions::close_all(g),
-            (CMD_KILL, Some(g)) => actions::kill_tree(g),
-            (CMD_ADMIN, Some(g)) => actions::run_as_admin(g),
-            (CMD_LOCATION, Some(g)) => actions::open_file_location(g),
-            (CMD_TASKMGR, _) => actions::open_task_manager(),
-            (CMD_SETTINGS, _) => actions::open_settings(),
-            (CMD_QUIT, _) => PostQuitMessage(0),
-            (c, _) if c >= CMD_TASK && c - CMD_TASK < tasks.len() => {
-                jumplist::run(&tasks[c - CMD_TASK])
+        None => {
+            entries.push(item(CMD_TASKMGR, glyph::MONITOR, "Gerenciador de Tarefas"));
+            entries.push(item(
+                CMD_SETTINGS,
+                glyph::SETTINGS,
+                "Configurações do kraken",
+            ));
+            if cfg!(debug_assertions) {
+                entries.push(item(CMD_QUIT, glyph::CLOSE, "Sair do kraken (teste)"));
             }
-            _ => {}
         }
+    }
+    match (popup(hwnd, entries), &group) {
+        (CMD_PIN, Some(g)) => {
+            if pins::is_pinned(&g.exe) {
+                pins::unpin(&g.exe);
+            } else {
+                pins::pin(&g.exe, jumplist::store_id(g));
+            }
+            refresh_all(false);
+        }
+        (CMD_OPEN, Some(g)) => actions::activate(g),
+        (CMD_CLOSE, Some(g)) => actions::close_all(g),
+        (CMD_KILL, Some(g)) => actions::kill_tree(g),
+        (CMD_ADMIN, Some(g)) => actions::run_as_admin(g),
+        (CMD_LOCATION, Some(g)) => actions::open_file_location(g),
+        (CMD_TASKMGR, _) => actions::open_task_manager(),
+        (CMD_SETTINGS, _) => actions::open_settings(),
+        (CMD_QUIT, _) => unsafe { PostQuitMessage(0) },
+        (c, _) if c >= CMD_TASK && c - CMD_TASK < tasks.len() => {
+            jumplist::run(&tasks[c - CMD_TASK])
+        }
+        _ => {}
     }
 }

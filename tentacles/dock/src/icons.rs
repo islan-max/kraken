@@ -3,22 +3,13 @@
 use std::collections::HashMap;
 
 use kraken_core::win::WideStr;
-use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
     GetObjectW, HGDIOBJ, ReleaseDC,
 };
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
-};
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
-use windows::Win32::UI::Shell::{
-    SHFILEINFOW, SHGFI_SYSICONINDEX, SHGSI_SYSICONINDEX, SHGetFileInfoW, SHGetImageList,
-    SHGetStockIconInfo, SHSTOCKICONINFO, SIID_RECYCLER, SIID_RECYCLERFULL,
-};
+use windows::Win32::UI::Shell::{SHFILEINFOW, SHGFI_SYSICONINDEX, SHGetFileInfoW, SHGetImageList};
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
 const SHIL_EXTRALARGE: i32 = 2; // 48 px
@@ -251,9 +242,9 @@ fn placeholder(size: usize) -> Image {
 
 /// MyDockFinder's "icon mask": an icon that does not fill a square on its own (a circle, a
 /// loose shape) is put on a rounded square plate made from its own colours, blurred and
-/// darkened, so every icon in the dock has the same size and shape. Icons that are already
+/// darkened (lightened on the light theme), so every icon in the dock has the same size and shape. Icons that are already
 /// tiles are left as they are.
-pub fn with_plate(img: &Image) -> Image {
+pub fn with_plate(img: &Image, light: bool) -> Image {
     if is_tile(img) {
         return img.clone();
     }
@@ -300,7 +291,9 @@ pub fn with_plate(img: &Image) -> Image {
             let cover = (0.5 - d).clamp(0.0, 1.0);
             let o = (y * s + x) * 4;
             for c in 0..3 {
-                plate[o + c] = (plate[o + c] as f32 * 0.5) as u8;
+                let v = plate[o + c] as f32;
+                // Measured on MyDockFinder: half black, or about two thirds white.
+                plate[o + c] = if light { v * 0.35 + 166.0 } else { v * 0.5 } as u8;
             }
             plate[o + 3] = (cover * 255.0) as u8;
         }
@@ -369,76 +362,5 @@ fn blur_line(src: &[u8], dst: &mut [u8], len: usize, r: usize, step: usize, stri
             }
             dst[o + 3] = 255;
         }
-    }
-}
-
-/// The trash as MyDockFinder draws it. Its pictures are copied from the user's own install the
-/// first time, so they stay here without it; with neither, the Windows icon is used.
-pub fn trash(full: bool, size: usize) -> Image {
-    let name = if full {
-        "Trash_Full_dark.png"
-    } else {
-        "Trash_Empty_dark.png"
-    };
-    let ours = kraken_core::log::data_dir().join(name);
-    if !ours.exists() {
-        let theirs = std::path::Path::new(MDF_ICONS).join(name);
-        let _ = std::fs::copy(theirs, &ours);
-    }
-    png(&ours)
-        .map(|img| resize(&img, size))
-        .or_else(|| {
-            let mut info = SHSTOCKICONINFO {
-                cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32,
-                ..Default::default()
-            };
-            let id = if full {
-                SIID_RECYCLERFULL
-            } else {
-                SIID_RECYCLER
-            };
-            unsafe { SHGetStockIconInfo(id, SHGSI_SYSICONINDEX, &mut info) }.ok()?;
-            Some(resize(&from_list(SHIL_JUMBO, info.iSysImageIndex)?, size))
-        })
-        .unwrap_or_else(|| placeholder(size))
-}
-
-const MDF_ICONS: &str =
-    r"C:\Program Files (x86)\Steam\steamapps\common\MyDockFinder\themes\default\icons";
-
-/// Reads a PNG file as BGRA.
-fn png(path: &std::path::Path) -> Option<Image> {
-    let path = WideStr::new(&path.to_string_lossy());
-    unsafe {
-        let wic: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let file = wic
-            .CreateDecoderFromFilename(
-                path.pcwstr(),
-                None,
-                GENERIC_READ,
-                WICDecodeMetadataCacheOnDemand,
-            )
-            .ok()?;
-        let frame = file.GetFrame(0).ok()?;
-        let conv = wic.CreateFormatConverter().ok()?;
-        conv.Initialize(
-            &frame,
-            &GUID_WICPixelFormat32bppBGRA,
-            WICBitmapDitherTypeNone,
-            None,
-            0.0,
-            WICBitmapPaletteTypeCustom,
-        )
-        .ok()?;
-        let (mut w, mut h) = (0, 0);
-        conv.GetSize(&mut w, &mut h).ok()?;
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        conv.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
-        Some(Image {
-            w: w as usize,
-            h: h as usize,
-            px,
-        })
     }
 }
