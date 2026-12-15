@@ -17,25 +17,26 @@ use windows::Win32::Graphics::Gdi::{
 /// (three box blurs of radius r look like a Gaussian of about r).
 const BLUR: f32 = 20.0;
 
-/// Blurred BGRA pixels of a strip of the screen.
+/// The capture is shrunk this many times before blurring: a blur this strong hides the
+/// detail anyway, and the GPU scales it back up smoothly. Makes it ~16x cheaper.
+const FACTOR: usize = 4;
+
+/// Blurred BGRA pixels of a strip of the screen, `factor` times smaller than the screen.
 pub struct Backdrop {
     /// Screen position of the strip's top-left pixel.
     pub left: i32,
     pub top: i32,
     pub w: usize,
     pub h: usize,
+    pub factor: usize,
     pub px: Vec<u8>,
     /// Fingerprint of the captured screen, to repaint only when what is behind changes.
     key: u64,
 }
 
 impl Backdrop {
-    /// Pixel at screen position (x, y), the nearest one if outside the strip.
-    pub fn pixel(&self, x: i32, y: i32) -> [u8; 3] {
-        let x = (x - self.left).clamp(0, self.w as i32 - 1) as usize;
-        let y = (y - self.top).clamp(0, self.h as i32 - 1) as usize;
-        let o = (y * self.w + x) * 4;
-        [self.px[o], self.px[o + 1], self.px[o + 2]]
+    pub fn key(&self) -> u64 {
+        self.key
     }
 }
 
@@ -65,30 +66,57 @@ pub fn capture(r: RECT, limit: RECT, scale: f32, old: Option<&Backdrop>) -> Opti
         return None;
     }
 
+    // Shrink first: each small pixel is the average of FACTOR x FACTOR screen pixels.
+    let (dw, dh) = (sw / FACTOR, sh / FACTOR);
+    if dw == 0 || dh == 0 {
+        return None;
+    }
+    let mut small = vec![0u8; dw * dh * 4];
+    for y in 0..dh {
+        for x in 0..dw {
+            let mut acc = [0u32; 3];
+            for yy in 0..FACTOR {
+                let row = ((y * FACTOR + yy) * sw + x * FACTOR) * 4;
+                for xx in 0..FACTOR {
+                    for (c, a) in acc.iter_mut().enumerate() {
+                        *a += px[row + xx * 4 + c] as u32;
+                    }
+                }
+            }
+            let o = (y * dw + x) * 4;
+            for c in 0..3 {
+                small[o + c] = (acc[c] / (FACTOR * FACTOR) as u32) as u8;
+            }
+            small[o + 3] = 255;
+        }
+    }
+    px = small;
+    let radius = (radius / FACTOR).max(1);
+
     // Three box blurs one after the other look like a Gaussian.
     let mut tmp = vec![0u8; px.len()];
     for _ in 0..3 {
-        box_blur(&px, &mut tmp, sw, sh, radius, 4, sw * 4);
-        box_blur(&tmp, &mut px, sh, sw, radius, sw * 4, 4);
+        box_blur(&px, &mut tmp, dw, dh, radius, 4, dw * 4);
+        box_blur(&tmp, &mut px, dh, dw, radius, dw * 4, 4);
     }
 
-    let (w, h) = (
-        (r.right - r.left).max(1) as usize,
-        (r.bottom - r.top).max(1) as usize,
-    );
+    // Keep only the part over `r` (plus a pixel), aligned to the small grid.
+    let x0 = (r.left - src.left).max(0) as usize / FACTOR;
+    let y0 = (r.top - src.top).max(0) as usize / FACTOR;
+    let x1 = ((r.right - src.left) as usize).div_ceil(FACTOR).min(dw);
+    let y1 = ((r.bottom - src.top) as usize).div_ceil(FACTOR).min(dh);
+    let (w, h) = ((x1 - x0).max(1), (y1 - y0).max(1));
     let mut out = vec![0u8; w * h * 4];
     for y in 0..h {
-        let sy = (y as i32 + r.top - src.top).clamp(0, sh as i32 - 1) as usize;
-        for x in 0..w {
-            let sx = (x as i32 + r.left - src.left).clamp(0, sw as i32 - 1) as usize;
-            out[(y * w + x) * 4..][..4].copy_from_slice(&px[(sy * sw + sx) * 4..][..4]);
-        }
+        let from = ((y0 + y) * dw + x0) * 4;
+        out[y * w * 4..][..w * 4].copy_from_slice(&px[from..from + w * 4]);
     }
     Some(Backdrop {
-        left: r.left,
-        top: r.top,
+        left: src.left + (x0 * FACTOR) as i32,
+        top: src.top + (y0 * FACTOR) as i32,
         w,
         h,
+        factor: FACTOR,
         px: out,
         key,
     })

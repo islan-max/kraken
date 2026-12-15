@@ -4,6 +4,7 @@ mod actions;
 mod apps;
 mod audio;
 mod backdrop;
+mod gpu;
 mod icons;
 mod jumplist;
 mod preview;
@@ -11,19 +12,20 @@ mod progress;
 mod render;
 mod taskbar;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
-    EnumDisplayMonitors, GetDC, GetMonitorInfoW, HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromPoint, MonitorFromWindow, ReleaseDC, ScreenToClient, SelectObject,
+    CombineRgn, CreateRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow, RGN_OR,
+    ScreenToClient, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -44,10 +46,8 @@ use taskbar::NativeTaskbar;
 const CLASS: &str = "KrakenDock";
 const TIMER_REFRESH: usize = 1;
 const TIMER_TICK: usize = 2;
-const TIMER_ANIM: usize = 3;
 const REFRESH_MS: u32 = 250;
 const TICK_MS: u32 = 40;
-const ANIM_MS: u32 = 15;
 // Timings measured on MyDockFinder (2026-12-14): it shows ~250 ms after the mouse reaches the
 // edge and slides in over ~150 ms, slowing down at the end; it hides ~200 ms after the mouse
 // leaves, almost at once. The hover zoom is nearly instant.
@@ -62,6 +62,13 @@ const VOLUME_HINT: Duration = Duration::from_millis(1200);
 const BOUNCE: Duration = Duration::from_millis(1600);
 /// Posted by the keyboard hook: wParam = position (1–9), lParam = 1 when Shift is held.
 const WM_APP_HOTKEY: u32 = WM_APP + 1;
+/// Posted by the pacer thread once per screen refresh while something moves.
+const WM_APP_FRAME: u32 = WM_APP + 2;
+
+static ANIMATING: AtomicBool = AtomicBool::new(false);
+static FRAME_PENDING: AtomicBool = AtomicBool::new(false);
+static FRAME_HWND: AtomicIsize = AtomicIsize::new(0);
+static PACER: OnceLock<std::thread::Thread> = OnceLock::new();
 
 // Colours are BGR (the canvas is BGRA).
 const ATTENTION: [u8; 3] = [0, 170, 255];
@@ -121,6 +128,13 @@ struct DockWin {
     panel: (f32, f32),
     /// Blurred screen behind the dock, drawn inside the panel.
     backdrop: Option<backdrop::Backdrop>,
+    /// What the window shows on the GPU.
+    surface: Option<gpu::Surface>,
+    /// Size of the window on screen, and the area that takes clicks.
+    win_size: (i32, i32),
+    region: Vec<i32>,
+    /// Needs a new frame at the next screen refresh.
+    dirty: bool,
     volume_hint: Option<(String, f32, Instant)>,
 }
 
@@ -137,10 +151,13 @@ struct State {
     /// Icon size in logical pixels, chosen by dragging the dock's edge.
     icon_size: f32,
     theme: render::Theme,
+    /// The graphics card (None until the first drawing, or after it was lost).
+    gpu: Option<gpu::Gpu>,
 }
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static LAST_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 pub struct Dock;
@@ -182,6 +199,7 @@ impl Tentacle for Dock {
                 kb_hook,
                 icon_size: load_icon_size(),
                 theme: read_theme(),
+                gpu: None,
             })
         });
         rebuild_docks();
@@ -274,18 +292,13 @@ pub fn render_sample(path: &str, mouse: Option<f32>, light: bool) {
     let mut cache = IconCache::default();
     let imgs: Vec<_> = groups
         .iter()
-        .map(|g| {
-            (
-                cache.get(&g.exe, m.icon).clone(),
-                cache.get(&g.exe, m.hover_icon).clone(),
-            )
-        })
+        .map(|g| cache.get(&g.exe, m.hover_icon).clone())
         .collect();
     let views: Vec<IconView> = imgs
         .iter()
         .enumerate()
-        .map(|(i, (img, big))| IconView {
-            img,
+        .map(|(i, big)| IconView {
+            exe: &groups[i].exe,
             big,
             hovered: mouse.is_some() && i == 1,
             lift: 0.0,
@@ -294,7 +307,6 @@ pub fn render_sample(path: &str, mouse: Option<f32>, light: bool) {
             volume: None,
         })
         .collect();
-    let w = m.window_width(views.len()) as f32;
     let row = m.layout(views.len(), None, 0.0);
     let (a, b) = (row.panel.0, row.panel.0 + row.panel.1);
     let layout = m.layout(views.len(), mouse.map(|f| a + (b - a) * f), 1.0);
@@ -309,27 +321,38 @@ pub fn render_sample(path: &str, mouse: Option<f32>, light: bool) {
         bottom: r.bottom,
     };
     let back = backdrop::capture(area, r, scale, None);
-    let c = render::draw(
-        &m,
-        &views,
-        &layout,
-        &theme,
-        back.as_ref().map(|b| (b, area.left, area.top)),
-    );
-    let _ = w;
+    let Ok(gpu) = gpu::Gpu::new() else {
+        eprintln!("sem placa de vídeo");
+        return;
+    };
+    let scene = gpu::Scene {
+        m: &m,
+        icons: &views,
+        layout: &layout,
+        theme: &theme,
+        backdrop: back.as_ref().map(|b| (b, area.left, area.top)),
+    };
+    let (cw, ch) = (ww as usize, wh as usize);
+    let cpx = match gpu::draw_offscreen(&gpu, cw as u32, ch as u32, &scene) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("falhou: {e}");
+            return;
+        }
+    };
     // BMP with a checker background so transparency shows.
-    let mut px = Vec::with_capacity(c.w * c.h * 4);
-    for y in (0..c.h).rev() {
-        for x in 0..c.w {
+    let mut px = Vec::with_capacity(cw * ch * 4);
+    for y in (0..ch).rev() {
+        for x in 0..cw {
             let bg = if (x / 12 + y / 12) % 2 == 0 {
                 200u32
             } else {
                 90
             };
-            let o = (y * c.w + x) * 4;
-            let a = c.px[o + 3] as u32;
+            let o = (y * cw + x) * 4;
+            let a = cpx[o + 3] as u32;
             for k in 0..3 {
-                px.push((c.px[o + k] as u32 + bg * (255 - a) / 255) as u8);
+                px.push((cpx[o + k] as u32 + bg * (255 - a) / 255) as u8);
             }
             px.push(255);
         }
@@ -339,8 +362,8 @@ pub fn render_sample(path: &str, mouse: Option<f32>, light: bool) {
     f.extend_from_slice(b"BM");
     f.extend_from_slice(&size.to_le_bytes());
     f.extend_from_slice(&[0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
-    f.extend_from_slice(&(c.w as i32).to_le_bytes());
-    f.extend_from_slice(&(c.h as i32).to_le_bytes());
+    f.extend_from_slice(&(cw as i32).to_le_bytes());
+    f.extend_from_slice(&(ch as i32).to_le_bytes());
     f.extend_from_slice(&[1, 0, 32, 0, 0, 0, 0, 0]);
     f.extend_from_slice(&(px.len() as u32).to_le_bytes());
     f.extend_from_slice(&[0u8; 16]);
@@ -406,7 +429,7 @@ fn rebuild_docks() {
     for monitor in monitors {
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                 class.pcwstr(),
                 WideStr::new("kraken dock").pcwstr(),
                 WS_POPUP,
@@ -456,6 +479,10 @@ fn rebuild_docks() {
                 slots: Vec::new(),
                 panel: (0.0, 0.0),
                 backdrop: None,
+                surface: None,
+                win_size: (0, 0),
+                region: Vec::new(),
+                dirty: false,
                 volume_hint: None,
             })
         });
@@ -534,6 +561,7 @@ fn paint(i: usize) {
             icons,
             attention,
             theme,
+            gpu,
             ..
         } = st;
         let d = &mut docks[i];
@@ -546,23 +574,22 @@ fn paint(i: usize) {
             }
             return;
         }
+        // The glass is captured while the dock is not on screen, never with the dock in it.
+        if d.backdrop.is_none() && !d.shown {
+            refresh_backdrop(d);
+        }
         let now = Instant::now();
-        let imgs: Vec<(icons::Image, icons::Image)> = d
+        let imgs: Vec<icons::Image> = d
             .groups
             .iter()
-            .map(|g| {
-                (
-                    icons.get(&g.exe, d.metrics.icon).clone(),
-                    icons.get(&g.exe, d.metrics.hover_icon).clone(),
-                )
-            })
+            .map(|g| icons.get(&g.exe, d.metrics.hover_icon).clone())
             .collect();
         let views: Vec<IconView> = d
             .groups
             .iter()
             .zip(imgs.iter())
             .enumerate()
-            .map(|(gi, (g, (img, big)))| {
+            .map(|(gi, (g, big))| {
                 let since = g
                     .windows
                     .iter()
@@ -601,7 +628,7 @@ fn paint(i: usize) {
                     since.map(|_| ATTENTION)
                 };
                 IconView {
-                    img,
+                    exe: &g.exe,
                     big,
                     hovered: d.hover == Some(gi) && !d.dragging,
                     lift,
@@ -618,19 +645,110 @@ fn paint(i: usize) {
         let y = r.bottom - h;
         d.size = (w, h);
         d.pos = (x, y);
-        // The glass is captured while the dock is not on screen, never with the dock in it.
-        if d.backdrop.is_none() && !d.shown {
-            refresh_backdrop(d);
+        let offset = (ease(d.slide) * (h + 2) as f32).round() as i32;
+        if d.win_size != (w, h) {
+            unsafe {
+                let _ = SetWindowPos(
+                    d.hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y + offset,
+                    w,
+                    h,
+                    SWP_NOACTIVATE,
+                );
+            }
+            d.win_size = (w, h);
         }
-        let back = d.backdrop.as_ref().map(|b| (b, x, y));
-        let canvas = render::draw(&d.metrics, &views, &layout, theme, back);
+        let reshaped = set_region(d.hwnd, &d.metrics, &mut d.region, &layout, &views);
+
+        if gpu.is_none() {
+            match gpu::Gpu::new() {
+                Ok(g) => *gpu = Some(g),
+                Err(e) => {
+                    info!("dock: sem placa de vídeo para desenhar ({e})");
+                    return;
+                }
+            }
+        }
+        let Some(g) = gpu.as_ref() else { return };
+        if d.surface.is_none() {
+            match gpu::Surface::new(g, d.hwnd, w as u32, h as u32) {
+                Ok(sf) => d.surface = Some(sf),
+                Err(e) => {
+                    info!("dock: não deu para criar a superfície ({e})");
+                    return;
+                }
+            }
+        }
+        let scene = gpu::Scene {
+            m: &d.metrics,
+            icons: &views,
+            layout: &layout,
+            theme,
+            backdrop: d.backdrop.as_ref().map(|b| (b, x, y)),
+        };
+        let drawn = d
+            .surface
+            .as_mut()
+            .map(|sf| sf.draw(w as u32, h as u32, &scene));
+        if reshaped && let Some(sf) = d.surface.as_ref() {
+            sf.commit();
+        }
+        if let Some(Err(e)) = drawn {
+            // Device lost (driver update, GPU reset...): start over at the next frame.
+            info!("dock: placa de vídeo reiniciada ({e})");
+            d.surface = None;
+            *gpu = None;
+        }
         d.slots = layout.slots;
         d.panel = layout.panel;
-
-        let offset = (ease(d.slide) * (h + 2) as f32).round() as i32;
-        update_layered(d.hwnd, x, y + offset, &canvas);
         set_visible(d);
     });
+}
+
+/// Only the panel and the icons take clicks; the clear space around them lets clicks through
+/// to the windows behind. True if the shape changed: the compositor must then be told again
+/// (without that, a window drawn by DirectComposition disappears).
+fn set_region(
+    hwnd: HWND,
+    m: &Metrics,
+    region: &mut Vec<i32>,
+    layout: &render::Layout,
+    views: &[IconView],
+) -> bool {
+    let h = m.window_height() as f32;
+    let top = h - m.bottom as f32 - m.panel_height() as f32;
+    let icon_bottom = top + m.pad_top as f32 + m.icon as f32;
+    let mut rects = vec![
+        layout.panel.0.floor() as i32,
+        top.floor() as i32,
+        (layout.panel.0 + layout.panel.1).ceil() as i32,
+        (top + m.panel_height() as f32).ceil() as i32,
+    ];
+    for (v, &(x, size)) in views.iter().zip(layout.slots.iter()) {
+        rects.extend([
+            x.floor() as i32,
+            (icon_bottom - size - v.lift).floor() as i32,
+            (x + size).ceil() as i32,
+            icon_bottom.ceil() as i32,
+        ]);
+    }
+    if rects == *region {
+        return false;
+    }
+    unsafe {
+        let rgn = CreateRectRgn(rects[0], rects[1], rects[2], rects[3]);
+        for r in rects[4..].as_chunks::<4>().0 {
+            let part = CreateRectRgn(r[0], r[1], r[2], r[3]);
+            CombineRgn(Some(rgn), Some(rgn), Some(part), RGN_OR);
+            let _ = DeleteObject(part.into());
+        }
+        // The window owns the region from here on.
+        SetWindowRgn(hwnd, Some(rgn), true);
+    }
+    *region = rects;
+    true
 }
 
 /// Captures and blurs the strip of screen where the dock rests, the whole monitor wide so the
@@ -678,57 +796,6 @@ fn place(d: &mut DockWin) {
         );
     }
     set_visible(d);
-}
-
-fn update_layered(hwnd: HWND, x: i32, y: i32, c: &render::Canvas) {
-    unsafe {
-        let screen = GetDC(None);
-        let mem = CreateCompatibleDC(Some(screen));
-        let bi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: c.w as i32,
-                biHeight: -(c.h as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        if let Ok(bmp) = CreateDIBSection(Some(mem), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
-            std::ptr::copy_nonoverlapping(c.px.as_ptr(), bits as *mut u8, c.px.len());
-            let old = SelectObject(mem, HGDIOBJ(bmp.0));
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            let pos = POINT { x, y };
-            let size = SIZE {
-                cx: c.w as i32,
-                cy: c.h as i32,
-            };
-            let src = POINT { x: 0, y: 0 };
-            let _ = UpdateLayeredWindow(
-                hwnd,
-                Some(screen),
-                Some(&pos),
-                Some(&size),
-                Some(mem),
-                Some(&src),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
-            SelectObject(mem, old);
-            let _ = DeleteObject(HGDIOBJ(bmp.0));
-        }
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
-    }
 }
 
 fn contains(r: &RECT, p: POINT) -> bool {
@@ -915,10 +982,50 @@ fn tick() {
     }
 }
 
+/// Asks for frames at the pace of the screen until nothing moves any more.
 fn start_anim() {
-    if let Some(h) = first_dock() {
-        unsafe { SetTimer(Some(h), TIMER_ANIM, ANIM_MS, None) };
+    let Some(h) = first_dock() else { return };
+    FRAME_HWND.store(h.0 as isize, Ordering::Relaxed);
+    ANIMATING.store(true, Ordering::Release);
+    PACER
+        .get_or_init(|| {
+            std::thread::Builder::new()
+                .name("kraken-quadros".into())
+                .spawn(pacer)
+                .map(|j| j.thread().clone())
+                .unwrap_or_else(|_| std::thread::current())
+        })
+        .unpark();
+}
+
+/// Waits for each screen refresh (DwmFlush) and tells the dock to draw the next frame.
+/// Sleeps while nothing is moving.
+fn pacer() {
+    loop {
+        if !ANIMATING.load(Ordering::Acquire) {
+            std::thread::park();
+            continue;
+        }
+        if unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_err() {
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        if !FRAME_PENDING.swap(true, Ordering::AcqRel) {
+            let h = HWND(FRAME_HWND.load(Ordering::Relaxed) as *mut _);
+            unsafe {
+                let _ = PostMessageW(Some(h), WM_APP_FRAME, WPARAM(0), LPARAM(0));
+            }
+        }
     }
+}
+
+/// Marks dock `i` to be drawn again at the next screen refresh.
+fn request_paint(i: usize) {
+    with_state(|st| {
+        if let Some(d) = st.docks.get_mut(i) {
+            d.dirty = true;
+        }
+    });
+    start_anim();
 }
 
 /// Light or dark like the Windows taskbar, with the Windows accent colour.
@@ -970,14 +1077,25 @@ fn read_theme() -> Theme {
 }
 
 /// One animation frame of the slide in/out.
+/// One frame: moves the zoom and the slide by the time that really passed, and draws what
+/// changed.
 fn animate() {
-    let step_in = ANIM_MS as f32 / 1000.0 / SLIDE_IN_SECS;
-    let step_out = ANIM_MS as f32 / 1000.0 / SLIDE_OUT_SECS;
+    FRAME_PENDING.store(false, Ordering::Release);
+    let now = Instant::now();
+    let dt = LAST_FRAME
+        .replace(Some(now))
+        .map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32())
+        .min(0.05);
+    let step_in = dt / SLIDE_IN_SECS;
+    let step_out = dt / SLIDE_OUT_SECS;
     let mut busy = false;
-    let zstep = ANIM_MS as f32 / 1000.0 / ZOOM_SECS;
+    let zstep = dt / ZOOM_SECS;
     let mut repaint = Vec::new();
     with_state(|st| {
         for (i, d) in st.docks.iter_mut().enumerate() {
+            if std::mem::take(&mut d.dirty) {
+                repaint.push(i);
+            }
             let wave = d.tracking && !d.dragging && d.resize.is_none() && d.slide == 0.0;
             let zt = if wave { 1.0 } else { 0.0 };
             if d.zoom != zt {
@@ -986,7 +1104,9 @@ fn animate() {
                 } else {
                     (d.zoom - zstep).max(0.0)
                 };
-                repaint.push(i);
+                if !repaint.contains(&i) {
+                    repaint.push(i);
+                }
                 busy = true;
             }
         }
@@ -1015,10 +1135,10 @@ fn animate() {
     if busy && with_state(|st| st.docks.iter().any(|d| d.slide > 0.0)).unwrap_or(false) {
         preview::hide();
     }
-    if !busy && let Some(h) = first_dock() {
-        unsafe {
-            let _ = KillTimer(Some(h), TIMER_ANIM);
-        }
+    let dirty = with_state(|st| st.docks.iter().any(|d| d.dirty)).unwrap_or(false);
+    if !busy && !dirty {
+        ANIMATING.store(false, Ordering::Release);
+        LAST_FRAME.set(None);
     }
 }
 
@@ -1112,6 +1232,9 @@ fn set_icon_size(size: f32) {
         st.icon_size = size;
         for d in &mut st.docks {
             d.metrics = Metrics::new(d.scale, size);
+            if let Some(sf) = d.surface.as_mut() {
+                sf.forget_icons();
+            }
         }
         true
     });
@@ -1152,9 +1275,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             match wp.0 {
                 TIMER_REFRESH => refresh_all(false),
                 TIMER_TICK => tick(),
-                TIMER_ANIM => animate(),
                 _ => {}
             }
+            LRESULT(0)
+        }
+        WM_APP_FRAME => {
+            animate();
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
@@ -1175,7 +1301,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 });
                 start_anim();
                 if repaint == Some(true) {
-                    paint(i);
+                    request_paint(i);
                 }
             }
             LRESULT(0)
@@ -1379,7 +1505,7 @@ fn on_mouse_move(hwnd: HWND, x: i32) {
         preview::hide();
     }
     if repaint == Some(true) {
-        paint(i);
+        request_paint(i);
     }
 }
 
