@@ -5,11 +5,12 @@ use std::collections::HashSet;
 use kraken_core::win::WideStr;
 use kraken_core::{error, info};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{SHEmptyRecycleBinW, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsIconic, PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
     SetForegroundWindow, ShowWindow, WM_CLOSE,
@@ -145,6 +146,19 @@ pub fn open_settings() {
         "notepad.exe",
         Some(&format!("\"{}\"", path.display())),
     );
+}
+
+pub fn open_trash() {
+    shell_execute(None, "explorer.exe", Some("shell:RecycleBinFolder"));
+}
+
+/// Empties the trash; Windows asks for confirmation first. On its own thread so the dock
+/// keeps moving meanwhile.
+pub fn empty_trash() {
+    std::thread::spawn(|| unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0);
+    });
 }
 
 fn shell_execute(verb: Option<&str>, file: &str, params: Option<&str>) {

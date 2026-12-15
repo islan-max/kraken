@@ -7,8 +7,7 @@ use std::mem::ManuallyDrop;
 
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
@@ -175,7 +174,7 @@ pub fn context(gpu: &Gpu) -> Result<ID2D1DeviceContext> {
 pub struct Painter {
     ctx: ID2D1DeviceContext,
     /// Icon bitmaps by (exe, size, hovered).
-    icons: HashMap<(String, usize, bool), ID2D1Bitmap1>,
+    icons: HashMap<(String, usize), ID2D1Bitmap1>,
     /// The glass, and which capture it came from.
     glass: Option<(u64, ID2D1Bitmap1)>,
 }
@@ -217,6 +216,117 @@ impl Surface {
     pub fn forget_icons(&mut self) {
         self.painter.icons.clear();
     }
+}
+
+/// The soft shadow around the panel, in a window of its own behind the dock that never takes
+/// clicks (the dock's window is cut to the panel so that clicks around it reach the desktop).
+pub struct Shadow {
+    win: WindowTarget,
+    ctx: ID2D1DeviceContext,
+    /// Panel height it was made for, its corner width and the picture.
+    made: Option<(usize, usize, ID2D1Bitmap1)>,
+    /// What is on screen: panel height, left, width and window size.
+    shown: Option<(usize, f32, f32, u32, u32)>,
+}
+
+/// Measured on MyDockFinder: 20% black right at the edge, gone after about 32 px.
+const SHADOW_ALPHA: f32 = 0.4;
+const SHADOW_SIGMA: f32 = 16.0;
+
+impl Shadow {
+    pub fn new(gpu: &Gpu, hwnd: HWND, w: u32, h: u32) -> Result<Self> {
+        Ok(Shadow {
+            win: WindowTarget::new(gpu, hwnd, w, h)?,
+            ctx: context(gpu)?,
+            made: None,
+            shown: None,
+        })
+    }
+
+    /// Draws the shadow of the panel `(left, width)` in a window the size of the dock's.
+    pub fn draw(&mut self, w: u32, h: u32, m: &Metrics, panel: (f32, f32)) -> Result<()> {
+        let ph = m.panel_height();
+        let want = Some((ph, panel.0, panel.1, w, h));
+        if self.shown == want {
+            return Ok(());
+        }
+        self.shown = want;
+        let spread = m.shadow();
+        if self.made.as_ref().is_none_or(|(p, _, _)| *p != ph) {
+            let corner = spread + m.radius.ceil() as usize + spread;
+            let (sw, sh) = (corner * 2 + 1, ph + 2 * spread);
+            let px = shadow_pixels(sw, sh, spread, m.radius);
+            self.made = Some((ph, corner, upload(&self.ctx, sw, sh, &px)?));
+        }
+        let Some((_, corner, bmp)) = self.made.as_ref() else {
+            return Ok(());
+        };
+        let ctx = self.ctx.clone();
+        self.win.frame(&ctx, w, h, || unsafe {
+            ctx.Clear(Some(&color([0, 0, 0], 0.0)));
+            let (spread, ph) = (spread as f32, ph as f32);
+            let y = h as f32 - m.bottom as f32 - ph - spread;
+            let sh = ph + 2.0 * spread;
+            let (l, r) = (panel.0 - spread, panel.0 + panel.1 + spread);
+            let c = (*corner as f32).min((r - l) / 2.0);
+            let sw = (*corner * 2 + 1) as f32;
+            // Both ends as they are, the middle column stretched.
+            for (x, w, from, fw) in [
+                (l, c, 0.0, c),
+                (l + c, r - l - 2.0 * c, *corner as f32, 1.0),
+                (r - c, c, sw - c, c),
+            ] {
+                ctx.DrawBitmap(
+                    bmp,
+                    Some(&rect(x, y, w, sh)),
+                    1.0,
+                    D2D1_INTERPOLATION_MODE_LINEAR,
+                    Some(&rect(from, 0.0, fw, sh)),
+                    None,
+                );
+            }
+            Ok(())
+        })
+    }
+}
+
+/// A blurred black rounded rectangle, `spread` pixels inside a w x h picture (premultiplied).
+fn shadow_pixels(w: usize, h: usize, spread: usize, radius: f32) -> Vec<u8> {
+    let sigma = SHADOW_SIGMA * spread as f32 / crate::render::SHADOW;
+    let reach = (sigma * 3.0).ceil() as isize;
+    let kernel: Vec<f32> = (-reach..=reach)
+        .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
+        .collect();
+    let total: f32 = kernel.iter().sum();
+    let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
+    let (iw, ih) = (hw - spread as f32, hh - spread as f32);
+    let shape: Vec<f32> = (0..w * h)
+        .map(|i| {
+            let dx = ((i % w) as f32 + 0.5 - hw).abs() - (iw - radius);
+            let dy = ((i / w) as f32 + 0.5 - hh).abs() - (ih - radius);
+            let d = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
+            (0.5 - d).clamp(0.0, 1.0)
+        })
+        .collect();
+    let blur = |src: &[f32], horizontal: bool| -> Vec<f32> {
+        (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as isize, (i / w) as isize);
+                let mut sum = 0.0;
+                for (k, o) in kernel.iter().zip(-reach..=reach) {
+                    let (sx, sy) = if horizontal { (x + o, y) } else { (x, y + o) };
+                    if sx >= 0 && sy >= 0 && (sx as usize) < w && (sy as usize) < h {
+                        sum += k * src[sy as usize * w + sx as usize];
+                    }
+                }
+                sum / total
+            })
+            .collect()
+    };
+    blur(&blur(&shape, true), false)
+        .iter()
+        .flat_map(|a| [0, 0, 0, (a * SHADOW_ALPHA * 255.0).round() as u8])
+        .collect()
 }
 
 /// Draws one scene off screen and returns its premultiplied BGRA pixels (for `--desenhar`).
@@ -304,54 +414,31 @@ impl Painter {
             }
             ctx.FillRoundedRectangle(&panel, &solid(&ctx, t.veil, t.veil_alpha)?);
 
-            // Rim, brighter at the bottom like the skin.
-            let inset = m.rim / 2.0;
-            let rim = D2D1_ROUNDED_RECT {
-                rect: rect(px + inset, top + inset, pw - m.rim, ph - m.rim),
-                radiusX: panel.radiusX - inset,
-                radiusY: panel.radiusY - inset,
+            // Thin light line on the edge.
+            let line = D2D1_ROUNDED_RECT {
+                rect: rect(px + 0.5, top + 0.5, pw - 1.0, ph - 1.0),
+                radiusX: panel.radiusX - 0.5,
+                radiusY: panel.radiusY - 0.5,
             };
-            let stops = [
-                stop(0.0, t.rim, t.rim_top),
-                stop(0.5, t.rim, t.rim_top),
-                stop(1.0, t.rim, t.rim_bottom),
-            ];
-            let coll = ctx.CreateGradientStopCollection(
-                &stops,
-                D2D1_COLOR_SPACE_SRGB,
-                D2D1_COLOR_SPACE_SRGB,
-                D2D1_BUFFER_PRECISION_8BPC_UNORM,
-                D2D1_EXTEND_MODE_CLAMP,
-                D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
-            )?;
-            let grad = ctx.CreateLinearGradientBrush(
-                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: Vector2 { x: 0.0, y: top },
-                    endPoint: Vector2 {
-                        x: 0.0,
-                        y: top + ph,
-                    },
-                },
-                None,
-                &coll,
-            )?;
-            ctx.DrawRoundedRectangle(&rim, &grad, m.rim, None);
+            ctx.DrawRoundedRectangle(&line, &solid(&ctx, t.rim, t.rim_alpha)?, m.rim, None);
+
+            let icon_top = top + m.pad_top as f32;
+            let sep = solid(&ctx, t.idle, t.separator_alpha)?;
+            for x in s.layout.separators {
+                let w = m.rim.floor().max(1.0);
+                ctx.FillRectangle(&rect(x.floor(), icon_top, w, m.icon as f32), &sep);
+            }
+            let (x, size) = s.layout.trash;
+            let bottom = icon_top + m.icon as f32 + (m.icon as f32 * 5.0 / 48.0).round();
+            self.picture(&s.trash, x, bottom - size, size)?;
 
             let unit = (m.icon as f32 / 48.0).max(1.0);
             let icon_bottom = top + m.pad_top as f32 + m.icon as f32;
             for (v, &(x, size)) in s.icons.iter().zip(s.layout.slots.iter()) {
                 let y = icon_bottom - size - v.lift;
-                let bmp = self.icon_bitmap(v)?;
-                ctx.DrawBitmap(
-                    &bmp,
-                    Some(&rect(x, y, size, size)),
-                    1.0,
-                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                    None,
-                    None,
-                );
+                self.picture(v, x, y, size)?;
                 // Dot under the icon; coloured when the app wants something.
-                let col = v.alert.unwrap_or(t.idle);
+                let (col, alpha) = v.alert.map_or((t.idle, t.idle_alpha), |c| (c, 1.0));
                 ctx.FillEllipse(
                     &D2D1_ELLIPSE {
                         point: Vector2 {
@@ -361,7 +448,7 @@ impl Painter {
                         radiusX: m.dot / 2.0,
                         radiusY: m.dot / 2.0,
                     },
-                    &solid(&ctx, col, 1.0)?,
+                    &solid(&ctx, col, alpha)?,
                 );
                 let bar_w = size * 0.8;
                 let bar_x = x + (size - bar_w) / 2.0;
@@ -385,6 +472,40 @@ impl Painter {
         Ok(())
     }
 
+    /// One icon, with its flash or its pressed look.
+    fn picture(&mut self, v: &IconView, x: f32, y: f32, size: f32) -> Result<()> {
+        let bmp = self.icon_bitmap(v)?;
+        let ctx = &self.ctx;
+        let to = rect(x, y, size, size);
+        let draw = |opacity: f32| unsafe {
+            ctx.DrawBitmap(
+                &bmp,
+                Some(&to),
+                opacity,
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                None,
+                None,
+            );
+        };
+        draw(1.0);
+        unsafe {
+            if v.glow > 0.004 {
+                // Adding the icon to itself makes every colour up to 27% stronger.
+                ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
+                draw(0.27 * v.glow);
+                ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            }
+            if v.pressed {
+                // Opacity masks only work without antialiasing.
+                let black = solid(ctx, [0, 0, 0], 0.5)?;
+                ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+                ctx.FillOpacityMask(&bmp, &black, Some(&to), None);
+                ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+        }
+        Ok(())
+    }
+
     fn glass_bitmap(&mut self, b: &Backdrop) -> Result<ID2D1Bitmap1> {
         if let Some((key, bmp)) = &self.glass
             && *key == b.key()
@@ -397,14 +518,15 @@ impl Painter {
     }
 
     fn icon_bitmap(&mut self, v: &IconView) -> Result<ID2D1Bitmap1> {
-        let key = (v.exe.to_string(), v.big.w, v.hovered);
+        let key = (v.exe.to_string(), v.big.w);
         if let Some(b) = self.icons.get(&key) {
             return Ok(b.clone());
         }
-        let mut img = icons::with_plate(v.big);
-        if v.hovered {
-            icons::brighten(&mut img, 0.15);
-        }
+        let mut img = if v.plate {
+            icons::with_plate(v.big)
+        } else {
+            v.big.clone()
+        };
         premultiply(&mut img);
         let bmp = upload(&self.ctx, img.w, img.h, &img.px)?;
         self.icons.insert(key, bmp.clone());
@@ -416,6 +538,7 @@ impl Painter {
 pub struct Scene<'a> {
     pub m: &'a Metrics,
     pub icons: &'a [IconView<'a>],
+    pub trash: IconView<'a>,
     pub layout: &'a Layout,
     pub theme: &'a Theme,
     /// Blurred screen and the window's top-left corner on the screen.
@@ -480,13 +603,6 @@ pub(crate) fn color(c: [u8; 3], a: f32) -> D2D1_COLOR_F {
         g: c[1] as f32 / 255.0,
         b: c[0] as f32 / 255.0,
         a,
-    }
-}
-
-fn stop(position: f32, c: [u8; 3], a: f32) -> D2D1_GRADIENT_STOP {
-    D2D1_GRADIENT_STOP {
-        position,
-        color: color(c, a),
     }
 }
 

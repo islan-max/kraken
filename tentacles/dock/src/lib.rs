@@ -62,6 +62,16 @@ const ZOOM_SECS: f32 = 0.08;
 const PREVIEW_DELAY: Duration = Duration::from_millis(350);
 const VOLUME_HINT: Duration = Duration::from_millis(1200);
 const BOUNCE: Duration = Duration::from_millis(1600);
+/// The icon under the mouse lights up for a moment and fades (measured on MyDockFinder).
+const GLOW_HOLD: Duration = Duration::from_millis(380);
+const GLOW_SECS: f32 = 0.045;
+/// Name of the trash among the icons, and its pictures on the GPU (empty, full).
+const TRASH: &str = ":lixeira";
+const TRASH_KEYS: (&str, &str) = (":lixeira-vazia", ":lixeira-cheia");
+static TRASH_FULL: AtomicBool = AtomicBool::new(false);
+static TRASH_WATCH: std::sync::Once = std::sync::Once::new();
+/// Posted when the trash goes from empty to full or back.
+const WM_APP_TRASH: u32 = WM_APP + 3;
 /// Posted by the keyboard hook: wParam = position (1–9), lParam = 1 when Shift is held.
 const WM_APP_HOTKEY: u32 = WM_APP + 1;
 /// Posted by the pacer thread once per screen refresh while something moves.
@@ -88,6 +98,8 @@ const CMD_PIN: usize = 14;
 const CMD_TASKMGR: usize = 20;
 const CMD_SETTINGS: usize = 21;
 const CMD_QUIT: usize = 22;
+const CMD_TRASH_OPEN: usize = 30;
+const CMD_TRASH_EMPTY: usize = 31;
 /// App tasks use ids from here on.
 const CMD_TASK: usize = 100;
 
@@ -132,6 +144,17 @@ struct DockWin {
     backdrop: Option<backdrop::Backdrop>,
     /// What the window shows on the GPU.
     surface: Option<gpu::Surface>,
+    /// Window behind the dock with its shadow.
+    shadow_hwnd: HWND,
+    shadow: Option<gpu::Shadow>,
+    /// Trash picture (left x, size), and whether a click started on it.
+    trash: (f32, f32),
+    trash_press: bool,
+    trash_hover: bool,
+    /// Flash of each icon the mouse entered, fading by itself.
+    glow: HashMap<String, f32>,
+    /// Icon whose menu is open.
+    menu_on: Option<String>,
     /// Size of the window on screen, and the area that takes clicks.
     win_size: (i32, i32),
     region: Vec<i32>,
@@ -218,6 +241,7 @@ impl Tentacle for Dock {
                 gpu: None,
             })
         });
+        watch_trash();
         rebuild_docks();
         with_state(|st| st.taskbar.hide());
         minimize::take_over();
@@ -241,7 +265,10 @@ impl Tentacle for Dock {
                     let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(h);
                 }
             }
-            st.docks.drain(..).map(|d| d.hwnd).collect()
+            st.docks
+                .drain(..)
+                .flat_map(|d| [d.hwnd, d.shadow_hwnd])
+                .collect()
         })
         .unwrap_or_default();
         for h in docks {
@@ -323,7 +350,9 @@ pub fn render_sample(path: &str, mouse: Option<f32>, light: bool) {
         .map(|(i, big)| IconView {
             exe: &groups[i].exe,
             big,
-            hovered: mouse.is_some() && i == 1,
+            plate: true,
+            glow: 0.0,
+            pressed: false,
             lift: 0.0,
             alert: (i == 2).then_some(ATTENTION),
             progress: (i == 1).then_some((0.6, PROGRESS_NORMAL)),
@@ -343,13 +372,26 @@ pub fn render_sample(path: &str, mouse: Option<f32>, light: bool) {
         right: left + ww,
         bottom: r.bottom,
     };
-    let back = backdrop::capture(area, r, scale, None);
+    let back = backdrop::capture(area, r, (scale / 1.25).max(1.0), None);
     let Ok(gpu) = gpu::Gpu::new() else {
         eprintln!("sem placa de vídeo");
         return;
     };
+    let full = trash_is_full();
+    let trash_img = icons::trash(full, (m.hover_icon as f32 * 1.25) as usize);
     let scene = gpu::Scene {
         m: &m,
+        trash: IconView {
+            plate: false,
+            exe: TRASH,
+            big: &trash_img,
+            glow: 0.0,
+            pressed: false,
+            lift: 0.0,
+            alert: None,
+            progress: None,
+            volume: None,
+        },
         icons: &views,
         layout: &layout,
         theme: &theme,
@@ -426,8 +468,13 @@ fn monitor_rect(monitor: HMONITOR) -> RECT {
 /// Creates one dock per monitor, destroying the old ones (monitors or DPI changed).
 fn rebuild_docks() {
     preview::hide();
-    let old: Vec<HWND> =
-        with_state(|st| st.docks.drain(..).map(|d| d.hwnd).collect()).unwrap_or_default();
+    let old: Vec<HWND> = with_state(|st| {
+        st.docks
+            .drain(..)
+            .flat_map(|d| [d.hwnd, d.shadow_hwnd])
+            .collect()
+    })
+    .unwrap_or_default();
     for h in old {
         unsafe {
             let _ = DeregisterShellHookWindow(h);
@@ -471,6 +518,28 @@ fn rebuild_docks() {
         unsafe {
             let _ = ChangeWindowMessageFilterEx(hwnd, WM_CLOSE, MSGFLT_ALLOW, None);
         }
+        let shadow_hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST
+                    | WS_EX_NOACTIVATE,
+                windows::core::w!("Static"),
+                WideStr::new("kraken sombra").pcwstr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                GetModuleHandleW(None).ok().map(|h| h.into()),
+                None,
+            )
+        }
+        .unwrap_or_default();
         first.get_or_insert(hwnd);
         let scale = scale_of(monitor);
         let icon_size = with_state(|st| st.icon_size).unwrap_or(DEFAULT_ICON);
@@ -503,6 +572,13 @@ fn rebuild_docks() {
                 panel: (0.0, 0.0),
                 backdrop: None,
                 surface: None,
+                shadow_hwnd,
+                shadow: None,
+                trash: (0.0, 0.0),
+                trash_press: false,
+                trash_hover: false,
+                glow: HashMap::new(),
+                menu_on: None,
                 win_size: (0, 0),
                 region: Vec::new(),
                 dirty: false,
@@ -593,6 +669,9 @@ fn paint(i: usize) {
                 unsafe {
                     let _ = ShowWindow(d.hwnd, SW_HIDE);
                 }
+                unsafe {
+                    let _ = ShowWindow(d.shadow_hwnd, SW_HIDE);
+                }
                 d.shown = false;
             }
             return;
@@ -602,6 +681,20 @@ fn paint(i: usize) {
             refresh_backdrop(d);
         }
         let now = Instant::now();
+        let full = TRASH_FULL.load(Ordering::Relaxed);
+        let trash_key = if full { TRASH_KEYS.1 } else { TRASH_KEYS.0 };
+        let trash_img = trash_picture(full, (d.metrics.hover_icon as f32 * 1.25) as usize);
+        let trash = IconView {
+            plate: false,
+            exe: trash_key,
+            big: &trash_img,
+            glow: d.glow.get(TRASH).copied().unwrap_or(0.0),
+            pressed: (d.trash_press && d.trash_hover) || d.menu_on.as_deref() == Some(TRASH),
+            lift: 0.0,
+            alert: None,
+            progress: None,
+            volume: None,
+        };
         let imgs: Vec<icons::Image> = d
             .groups
             .iter()
@@ -653,7 +746,10 @@ fn paint(i: usize) {
                 IconView {
                     exe: &g.exe,
                     big,
-                    hovered: d.hover == Some(gi) && !d.dragging,
+                    plate: true,
+                    glow: d.glow.get(&g.exe).copied().unwrap_or(0.0),
+                    pressed: (!d.dragging && d.press.is_some_and(|p| p.0 == gi))
+                        || d.menu_on.as_ref() == Some(&g.exe),
                     lift,
                     alert,
                     progress,
@@ -707,6 +803,7 @@ fn paint(i: usize) {
         let scene = gpu::Scene {
             m: &d.metrics,
             icons: &views,
+            trash,
             layout: &layout,
             theme,
             backdrop: d.backdrop.as_ref().map(|b| (b, x, y)),
@@ -722,10 +819,25 @@ fn paint(i: usize) {
             // Device lost (driver update, GPU reset...): start over at the next frame.
             info!("dock: placa de vídeo reiniciada ({e})");
             d.surface = None;
+            d.shadow = None;
             *gpu = None;
         }
+        if d.shadow.is_none() && !d.shadow_hwnd.is_invalid() {
+            d.shadow = gpu
+                .as_ref()
+                .and_then(|g| gpu::Shadow::new(g, d.shadow_hwnd, w as u32, h as u32).ok());
+        }
+        if let Some(sh) = d.shadow.as_mut()
+            && sh
+                .draw(w as u32, h as u32, &d.metrics, layout.panel)
+                .is_err()
+        {
+            d.shadow = None;
+        }
+        place_shadow(d, offset);
         d.slots = layout.slots;
         d.panel = layout.panel;
+        d.trash = layout.trash;
         set_visible(d);
     });
 }
@@ -785,7 +897,7 @@ fn refresh_backdrop(d: &mut DockWin) -> bool {
         right: m.right,
         bottom: m.bottom,
     };
-    match backdrop::capture(r, m, d.scale, d.backdrop.as_ref()) {
+    match backdrop::capture(r, m, (d.scale / 1.25).max(1.0), d.backdrop.as_ref()) {
         Some(b) => {
             d.backdrop = Some(b);
             true
@@ -798,7 +910,9 @@ fn set_visible(d: &mut DockWin) {
     let want = d.slide < 1.0 && !d.groups.is_empty();
     if want != d.shown {
         unsafe {
-            let _ = ShowWindow(d.hwnd, if want { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            let how = if want { SW_SHOWNOACTIVATE } else { SW_HIDE };
+            let _ = ShowWindow(d.hwnd, how);
+            let _ = ShowWindow(d.shadow_hwnd, how);
         }
         d.shown = want;
     }
@@ -818,7 +932,78 @@ fn place(d: &mut DockWin) {
             SWP_NOSIZE | SWP_NOACTIVATE,
         );
     }
+    place_shadow(d, offset);
     set_visible(d);
+}
+
+/// Keeps the shadow's window right behind the dock's, with the same place and size.
+fn place_shadow(d: &DockWin, offset: i32) {
+    unsafe {
+        let _ = SetWindowPos(
+            d.shadow_hwnd,
+            Some(d.hwnd),
+            d.pos.0,
+            d.pos.1 + offset,
+            d.size.0,
+            d.size.1,
+            SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Picture of the trash, kept while its state and size stay the same.
+fn trash_picture(full: bool, size: usize) -> std::rc::Rc<icons::Image> {
+    type Kept = Option<((bool, usize), std::rc::Rc<icons::Image>)>;
+    thread_local! {
+        static LAST: std::cell::RefCell<Kept> = const { std::cell::RefCell::new(None) };
+    }
+    LAST.with(|l| {
+        let mut l = l.borrow_mut();
+        if let Some((k, img)) = l.as_ref()
+            && *k == (full, size)
+        {
+            return img.clone();
+        }
+        let img = std::rc::Rc::new(icons::trash(full, size));
+        *l = Some(((full, size), img.clone()));
+        img
+    })
+}
+
+fn trash_is_full() -> bool {
+    let mut info = windows::Win32::UI::Shell::SHQUERYRBINFO {
+        cbSize: std::mem::size_of::<windows::Win32::UI::Shell::SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { windows::Win32::UI::Shell::SHQueryRecycleBinW(None, &mut info) }.is_ok()
+        && info.i64NumItems > 0
+}
+
+/// Watches the trash from its own thread: asking Windows can take long with a big trash.
+fn watch_trash() {
+    TRASH_WATCH.call_once(|| {
+        TRASH_FULL.store(trash_is_full(), Ordering::Relaxed);
+        let _ = std::thread::Builder::new()
+            .name("kraken-lixeira".into())
+            .spawn(|| {
+                loop {
+                    std::thread::sleep(Duration::from_secs(3));
+                    let full = trash_is_full();
+                    if TRASH_FULL.swap(full, Ordering::Relaxed) != full {
+                        unsafe {
+                            if let Ok(h) = FindWindowW(WideStr::new(CLASS).pcwstr(), None) {
+                                let _ = PostMessageW(Some(h), WM_APP_TRASH, WPARAM(0), LPARAM(0));
+                            }
+                        }
+                    }
+                }
+            });
+    });
+}
+
+fn over_trash(d: &DockWin, x: i32) -> bool {
+    let x = x as f32;
+    x >= d.trash.0 && x < d.trash.0 + d.trash.1
 }
 
 fn contains(r: &RECT, p: POINT) -> bool {
@@ -903,10 +1088,9 @@ fn tick() {
             let d = &mut st.docks[i];
             let panel = panel_rect(d);
             let win_rect = RECT {
-                left: d.pos.0,
-                top: d.pos.1,
-                right: d.pos.0 + d.size.0,
+                top: panel.top - (d.metrics.hover_icon - d.metrics.icon) as i32,
                 bottom: d.pos.1 + d.size.1,
+                ..panel
             };
             let m = d.mon_rect;
             let at_edge =
@@ -1190,7 +1374,36 @@ fn animate() {
             if std::mem::take(&mut d.dirty) {
                 repaint.push(i);
             }
-            let wave = d.tracking && !d.dragging && d.resize.is_none() && d.slide == 0.0;
+            let hovered = d
+                .hover
+                .and_then(|h| d.groups.get(h))
+                .map(|g| g.exe.as_str())
+                .or(d.trash_hover.then_some(TRASH));
+            if let Some(h) = hovered
+                && !d.glow.contains_key(h)
+                && now.duration_since(d.hover_since) < GLOW_HOLD
+            {
+                d.glow.insert(h.to_string(), 0.0);
+            }
+            if !d.glow.is_empty() {
+                let lit = hovered
+                    .filter(|_| now.duration_since(d.hover_since) < GLOW_HOLD)
+                    .map(str::to_string);
+                let follow = 1.0 - (-dt / GLOW_SECS).exp();
+                d.glow.retain(|exe, v| {
+                    let goal = if lit.as_ref() == Some(exe) { 1.0 } else { 0.0 };
+                    *v += (goal - *v) * follow;
+                    goal > 0.0 || *v > 0.01
+                });
+                if !repaint.contains(&i) {
+                    repaint.push(i);
+                }
+                busy = true;
+            }
+            let wave = (d.tracking || d.menu_on.is_some())
+                && !d.dragging
+                && d.resize.is_none()
+                && d.slide == 0.0;
             let zt = if wave { 1.0 } else { 0.0 };
             if d.zoom != zt {
                 d.zoom = if zt > d.zoom {
@@ -1272,10 +1485,9 @@ fn edge_at(d: &DockWin, x: i32) -> Option<i32> {
     if d.groups.is_empty() {
         return None;
     }
-    let (Some(f), Some(l)) = (d.slots.first(), d.slots.last()) else {
-        return None;
-    };
-    let (first, last) = (f.0 as i32, (l.0 + l.1) as i32);
+    // Left of the trash, and right of the last separator.
+    let first = d.trash.0 as i32;
+    let last = (d.panel.0 + d.panel.1 - d.trash.1 / 4.0) as i32;
     let (left, right) = (d.panel.0 as i32, (d.panel.0 + d.panel.1) as i32);
     if x < left || x >= right {
         None
@@ -1301,7 +1513,7 @@ const MIN_ICON: f32 = 32.0;
 const MAX_ICON: f32 = 112.0;
 
 fn icon_size_file() -> std::path::PathBuf {
-    kraken_core::log::data_dir().join("tamanho-dock.txt")
+    kraken_core::log::data_dir().join("tamanho-icone.txt")
 }
 
 fn load_icon_size() -> f32 {
@@ -1378,6 +1590,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             animate();
             LRESULT(0)
         }
+        WM_APP_TRASH => {
+            repaint_all();
+            LRESULT(0)
+        }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             rebuild_docks();
             LRESULT(0)
@@ -1391,7 +1607,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let repaint = with_state(|st| {
                     let d = &mut st.docks[i];
                     d.tracking = false;
-                    let had = d.hover.take().is_some();
+                    let had = d.hover.take().is_some() | std::mem::take(&mut d.trash_hover);
                     had && !d.dragging
                 });
                 start_anim();
@@ -1417,10 +1633,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     } else {
                         d.press = hit(d, x).map(|g| (g, x));
+                        d.trash_press = over_trash(d, x);
                     }
+                    d.dirty = true;
                 });
                 preview::hide();
                 unsafe { SetCapture(hwnd) };
+                start_anim();
             }
             LRESULT(0)
         }
@@ -1433,6 +1652,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             };
             if let Some(Some(_)) = with_state(|st| st.docks[i].resize.take()) {
                 save_icon_size();
+                return LRESULT(0);
+            }
+            let trash = with_state(|st| {
+                let d = &mut st.docks[i];
+                d.dirty = true;
+                std::mem::take(&mut d.trash_press) && over_trash(d, x)
+            });
+            start_anim();
+            if trash == Some(true) {
+                actions::open_trash();
                 return LRESULT(0);
             }
             let click = with_state(|st| {
@@ -1464,9 +1693,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_RBUTTONUP => {
             preview::hide();
             let group = group_at(hwnd, x);
-            with_state(|st| st.menu_open = true);
-            show_menu(hwnd, group);
-            with_state(|st| st.menu_open = false);
+            let i = dock_index(hwnd);
+            let trash = with_state(|st| {
+                st.menu_open = true;
+                let d = &mut st.docks[i?];
+                let trash = group.is_none() && over_trash(d, x);
+                d.menu_on = match &group {
+                    Some(g) => Some(g.exe.clone()),
+                    None => trash.then(|| TRASH.to_string()),
+                };
+                d.dirty = true;
+                Some(trash)
+            })
+            .flatten();
+            start_anim();
+            if trash == Some(true) {
+                show_trash_menu(hwnd);
+            } else {
+                show_menu(hwnd, group);
+            }
+            with_state(|st| {
+                st.menu_open = false;
+                for d in &mut st.docks {
+                    d.menu_on = None;
+                    d.dirty = true;
+                }
+            });
+            start_anim();
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -1588,8 +1841,10 @@ fn on_mouse_move(hwnd: HWND, x: i32) {
         let moved = d.mouse_x != Some(x as f32);
         d.mouse_x = Some(x as f32);
         let h = hit(d, x);
-        if h != d.hover {
+        let on_trash = over_trash(d, x);
+        if h != d.hover || on_trash != d.trash_hover {
             d.hover = h;
+            d.trash_hover = on_trash;
             d.hover_since = Instant::now();
             return true;
         }
@@ -1752,6 +2007,65 @@ fn group_at(hwnd: HWND, x: i32) -> Option<AppGroup> {
     .flatten()
 }
 
+/// Opens a menu over the icon it belongs to and waits; returns the chosen command (0 = none).
+fn popup(hwnd: HWND, entries: Vec<menu::Entry>) -> usize {
+    unsafe {
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        // The arrow points at the icon under the mouse, from the top of the dock.
+        let place = with_state(|st| {
+            let d = st.docks.iter().find(|d| d.hwnd == hwnd)?;
+            let m = &d.metrics;
+            let top = d.pos.1 + (m.window_height() - m.bottom - m.panel_height()) as i32;
+            let on = if d.menu_on.as_deref() == Some(TRASH) {
+                Some(&d.trash)
+            } else {
+                let at = |exe: &String| d.groups.iter().position(|g| g.exe == *exe);
+                d.menu_on.as_ref().and_then(at).and_then(|h| d.slots.get(h))
+            };
+            let x = on.map_or(pt.x, |&(x, size)| d.pos.0 + (x + size / 2.0).round() as i32);
+            Some((
+                (x, top),
+                d.mon_rect,
+                d.scale,
+                st.theme.light,
+                st.gpu.clone(),
+            ))
+        })
+        .flatten();
+        let Some((anchor, mon, scale, light, Some(gpu))) = place else {
+            return 0;
+        };
+        preview::hide();
+        menu::show(&gpu, light, scale, anchor, mon, entries).unwrap_or(0)
+    }
+}
+
+fn show_trash_menu(hwnd: HWND) {
+    use menu::Entry;
+    let item = |id: usize, text: &str, enabled: bool| Entry::Item {
+        id,
+        text: text.to_string(),
+        icon: None,
+        enabled,
+    };
+    let entries = vec![
+        Entry::Title("Lixeira".into()),
+        Entry::Separator,
+        item(CMD_TRASH_OPEN, "Abrir", true),
+        item(
+            CMD_TRASH_EMPTY,
+            "Esvaziar a Lixeira",
+            TRASH_FULL.load(Ordering::Relaxed),
+        ),
+    ];
+    match popup(hwnd, entries) {
+        CMD_TRASH_OPEN => actions::open_trash(),
+        CMD_TRASH_EMPTY => actions::empty_trash(),
+        _ => {}
+    }
+}
+
 fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
     use menu::Entry;
     unsafe {
@@ -1816,32 +2130,7 @@ fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
                 }
             }
         }
-        let mut pt = POINT::default();
-        let _ = GetCursorPos(&mut pt);
-        // The arrow points at the icon under the mouse, from the top of the dock.
-        let place = with_state(|st| {
-            let d = st.docks.iter().find(|d| d.hwnd == hwnd)?;
-            let m = &d.metrics;
-            let top = d.pos.1 + (m.window_height() - m.bottom - m.panel_height()) as i32;
-            let x = d
-                .hover
-                .and_then(|h| d.slots.get(h))
-                .map_or(pt.x, |&(x, size)| d.pos.0 + (x + size / 2.0).round() as i32);
-            Some((
-                (x, top),
-                d.mon_rect,
-                d.scale,
-                st.theme.light,
-                st.gpu.clone(),
-            ))
-        })
-        .flatten();
-        let Some((anchor, mon, scale, light, Some(gpu))) = place else {
-            return;
-        };
-        preview::hide();
-        let cmd = menu::show(&gpu, light, scale, anchor, mon, entries);
-        let cmd = cmd.unwrap_or(0);
+        let cmd = popup(hwnd, entries);
         match (cmd, &group) {
             (CMD_CLOSE, Some(g)) => actions::close_all(g),
             (CMD_KILL, Some(g)) => actions::kill_tree(g),

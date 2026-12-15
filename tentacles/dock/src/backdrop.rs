@@ -13,13 +13,16 @@ use windows::Win32::Graphics::Gdi::{
     ReleaseDC, SRCCOPY, SelectObject,
 };
 
-/// Blur measured on MyDockFinder's glass: close to a Gaussian of radius 20 px at 100%
-/// (three box blurs of radius r look like a Gaussian of about r).
-const BLUR: f32 = 20.0;
+/// Fitted to MyDockFinder's glass, comparing the same screen with and without its dock: a
+/// Gaussian of about 19 px done in linear light (so bright colours spread more than in a
+/// plain blur), then the colours made stronger. The dark veil is in render.rs.
+const BLUR: f32 = 19.0;
+const SATURATION: f32 = 1.6;
+const GAMMA: f32 = 2.2;
 
 /// The capture is shrunk this many times before blurring: a blur this strong hides the
-/// detail anyway, and the GPU scales it back up smoothly. Makes it ~16x cheaper.
-const FACTOR: usize = 4;
+/// detail anyway, and the GPU scales it back up smoothly. Makes it ~9x cheaper.
+const FACTOR: usize = 3;
 
 /// Blurred BGRA pixels of a strip of the screen, `factor` times smaller than the screen.
 pub struct Backdrop {
@@ -56,7 +59,7 @@ pub fn capture(r: RECT, limit: RECT, scale: f32, old: Option<&Backdrop>) -> Opti
         (src.right - src.left).max(1) as usize,
         (src.bottom - src.top).max(1) as usize,
     );
-    let mut px = grab(src, sw, sh)?;
+    let px = grab(src, sw, sh)?;
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (r.left, r.top, r.right, r.bottom).hash(&mut hasher);
@@ -71,7 +74,10 @@ pub fn capture(r: RECT, limit: RECT, scale: f32, old: Option<&Backdrop>) -> Opti
     if dw == 0 || dh == 0 {
         return None;
     }
-    let mut small = vec![0u8; dw * dh * 4];
+    let light: Vec<u32> = (0..256)
+        .map(|v| ((v as f32 / 255.0).powf(GAMMA) * 65535.0).round() as u32)
+        .collect();
+    let mut small = vec![0u16; dw * dh * 4];
     for y in 0..dh {
         for x in 0..dw {
             let mut acc = [0u32; 3];
@@ -79,22 +85,22 @@ pub fn capture(r: RECT, limit: RECT, scale: f32, old: Option<&Backdrop>) -> Opti
                 let row = ((y * FACTOR + yy) * sw + x * FACTOR) * 4;
                 for xx in 0..FACTOR {
                     for (c, a) in acc.iter_mut().enumerate() {
-                        *a += px[row + xx * 4 + c] as u32;
+                        *a += light[px[row + xx * 4 + c] as usize];
                     }
                 }
             }
             let o = (y * dw + x) * 4;
             for c in 0..3 {
-                small[o + c] = (acc[c] / (FACTOR * FACTOR) as u32) as u8;
+                small[o + c] = (acc[c] / (FACTOR * FACTOR) as u32) as u16;
             }
-            small[o + 3] = 255;
         }
     }
-    px = small;
-    let radius = (radius / FACTOR).max(1);
+    let mut px = small;
+    // Three boxes of radius r spread like a Gaussian of r + 0.5.
+    let radius = (radius as f32 / FACTOR as f32 - 0.5).round().max(1.0) as usize;
 
     // Three box blurs one after the other look like a Gaussian.
-    let mut tmp = vec![0u8; px.len()];
+    let mut tmp = vec![0u16; px.len()];
     for _ in 0..3 {
         box_blur(&px, &mut tmp, dw, dh, radius, 4, dw * 4);
         box_blur(&tmp, &mut px, dh, dw, radius, dw * 4, 4);
@@ -109,7 +115,20 @@ pub fn capture(r: RECT, limit: RECT, scale: f32, old: Option<&Backdrop>) -> Opti
     let mut out = vec![0u8; w * h * 4];
     for y in 0..h {
         let from = ((y0 + y) * dw + x0) * 4;
-        out[y * w * 4..][..w * 4].copy_from_slice(&px[from..from + w * 4]);
+        for (o, p) in out[y * w * 4..][..w * 4]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(px[from..].as_chunks::<4>().0)
+        {
+            let c: [f32; 3] =
+                std::array::from_fn(|i| (p[i] as f32 / 65535.0).powf(1.0 / GAMMA) * 255.0);
+            let lum = 0.114 * c[0] + 0.587 * c[1] + 0.299 * c[2];
+            for i in 0..3 {
+                o[i] = (lum + (c[i] - lum) * SATURATION).round() as u8;
+            }
+            o[3] = 255;
+        }
     }
     Some(Backdrop {
         left: src.left + (x0 * FACTOR) as i32,
@@ -172,10 +191,11 @@ fn grab(src: RECT, w: usize, h: usize) -> Option<Vec<u8>> {
 }
 
 /// One box blur along lines of `len` pixels: `step` bytes between pixels of a line, `stride`
-/// bytes between lines. Pixels past the ends repeat the last one.
+/// bytes between lines. Past the ends the picture is mirrored, like MyDockFinder does at the
+/// bottom of the screen.
 fn box_blur(
-    src: &[u8],
-    dst: &mut [u8],
+    src: &[u16],
+    dst: &mut [u16],
     len: usize,
     lines: usize,
     r: usize,
@@ -183,22 +203,30 @@ fn box_blur(
     stride: usize,
 ) {
     let n = (2 * r + 1) as u32;
-    let last = len - 1;
+    let mirror = |i: isize| -> usize {
+        let period = 2 * len as isize;
+        let i = i.rem_euclid(period);
+        if i < len as isize {
+            i as usize
+        } else {
+            (period - 1 - i) as usize
+        }
+    };
+    let r = r as isize;
     for l in 0..lines {
         let base = l * stride;
-        let at = |i: usize, c: usize| src[base + i.min(last) * step + c] as u32;
+        let at = |i: isize, c: usize| src[base + mirror(i) * step + c] as u32;
         let mut acc = [0u32; 3];
         for (c, a) in acc.iter_mut().enumerate() {
-            *a = at(0, c) * (r as u32 + 1) + (1..=r).map(|i| at(i, c)).sum::<u32>();
+            *a = (-r..=r).map(|i| at(i, c)).sum::<u32>();
         }
         for i in 0..len {
             let o = base + i * step;
             for c in 0..3 {
-                dst[o + c] = (acc[c] / n) as u8;
-                acc[c] += at(i + r + 1, c);
-                acc[c] -= at(i.saturating_sub(r), c);
+                dst[o + c] = (acc[c] / n) as u16;
+                acc[c] += at(i as isize + r + 1, c);
+                acc[c] -= at(i as isize - r, c);
             }
-            dst[o + 3] = 255;
         }
     }
 }

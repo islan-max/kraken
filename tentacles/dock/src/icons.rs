@@ -3,13 +3,22 @@
 use std::collections::HashMap;
 
 use kraken_core::win::WideStr;
+use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
     GetObjectW, HGDIOBJ, ReleaseDC,
 };
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+};
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
-use windows::Win32::UI::Shell::{SHFILEINFOW, SHGFI_SYSICONINDEX, SHGetFileInfoW, SHGetImageList};
+use windows::Win32::UI::Shell::{
+    SHFILEINFOW, SHGFI_SYSICONINDEX, SHGSI_SYSICONINDEX, SHGetFileInfoW, SHGetImageList,
+    SHGetStockIconInfo, SHSTOCKICONINFO, SIID_RECYCLER, SIID_RECYCLERFULL,
+};
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
 const SHIL_EXTRALARGE: i32 = 2; // 48 px
@@ -274,7 +283,7 @@ pub fn with_plate(img: &Image) -> Image {
             o
         })
         .collect();
-    let r = (s / 5).max(1);
+    let r = (s / 3).max(1);
     let mut tmp = plate.clone();
     for _ in 0..2 {
         blur_line(&plate, &mut tmp, s, r, 4, s * 4);
@@ -297,7 +306,7 @@ pub fn with_plate(img: &Image) -> Image {
         }
     }
     // The icon itself, smaller, in the middle.
-    let inner = resize(img, (s as f32 * 0.78).round() as usize);
+    let inner = resize(img, (s as f32 * 0.82).round() as usize);
     let off = (s - inner.w) / 2;
     for y in 0..inner.h {
         for x in 0..inner.w {
@@ -363,11 +372,73 @@ fn blur_line(src: &[u8], dst: &mut [u8], len: usize, r: usize, step: usize, stri
     }
 }
 
-/// Moves the colours a bit towards white (hover highlight).
-pub fn brighten(img: &mut Image, amount: f32) {
-    for p in img.px.as_chunks_mut::<4>().0 {
-        for c in &mut p[..3] {
-            *c = (*c as f32 + (255.0 - *c as f32) * amount) as u8;
-        }
+/// The trash as MyDockFinder draws it. Its pictures are copied from the user's own install the
+/// first time, so they stay here without it; with neither, the Windows icon is used.
+pub fn trash(full: bool, size: usize) -> Image {
+    let name = if full {
+        "Trash_Full_dark.png"
+    } else {
+        "Trash_Empty_dark.png"
+    };
+    let ours = kraken_core::log::data_dir().join(name);
+    if !ours.exists() {
+        let theirs = std::path::Path::new(MDF_ICONS).join(name);
+        let _ = std::fs::copy(theirs, &ours);
+    }
+    png(&ours)
+        .map(|img| resize(&img, size))
+        .or_else(|| {
+            let mut info = SHSTOCKICONINFO {
+                cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32,
+                ..Default::default()
+            };
+            let id = if full {
+                SIID_RECYCLERFULL
+            } else {
+                SIID_RECYCLER
+            };
+            unsafe { SHGetStockIconInfo(id, SHGSI_SYSICONINDEX, &mut info) }.ok()?;
+            Some(resize(&from_list(SHIL_JUMBO, info.iSysImageIndex)?, size))
+        })
+        .unwrap_or_else(|| placeholder(size))
+}
+
+const MDF_ICONS: &str =
+    r"C:\Program Files (x86)\Steam\steamapps\common\MyDockFinder\themes\default\icons";
+
+/// Reads a PNG file as BGRA.
+fn png(path: &std::path::Path) -> Option<Image> {
+    let path = WideStr::new(&path.to_string_lossy());
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file = wic
+            .CreateDecoderFromFilename(
+                path.pcwstr(),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )
+            .ok()?;
+        let frame = file.GetFrame(0).ok()?;
+        let conv = wic.CreateFormatConverter().ok()?;
+        conv.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )
+        .ok()?;
+        let (mut w, mut h) = (0, 0);
+        conv.GetSize(&mut w, &mut h).ok()?;
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
+        Some(Image {
+            w: w as usize,
+            h: h as usize,
+            px,
+        })
     }
 }
