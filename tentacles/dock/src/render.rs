@@ -4,6 +4,7 @@
 //! one (24 px, judged too much) and MyDockFinder's (8 px, judged too dry).
 
 use crate::icons::Image;
+use crate::marks::Mark;
 
 /// Sizes in physical pixels for one monitor.
 #[derive(Clone, Copy)]
@@ -18,8 +19,7 @@ pub struct Metrics {
     pub pad_top: usize,
     pub pad_bottom: usize,
     pub radius: f32,
-    /// Size of the dot under the icon and how far below the icon its centre is.
-    pub dot: f32,
+    /// How far below the icon the centre of its mark is.
     pub dot_offset: f32,
     /// Width of the thin light line around the panel.
     pub rim: f32,
@@ -55,7 +55,6 @@ impl Metrics {
             pad_top: px(12.0),
             pad_bottom: px(17.0),
             radius: 24.0 * u,
-            dot: 5.0 * u,
             dot_offset: 11.5 * u,
             rim: 1.7 * u.max(1.0).floor(),
             bottom: px(6.0),
@@ -142,7 +141,7 @@ pub struct Layout {
 pub struct Theme {
     /// Windows uses the light theme.
     pub light: bool,
-    /// Veil over the blurred screen, measured: 30% black, or 36% light grey on the light theme.
+    /// Veil over the glass, measured: 30% black, or 28% white on the light theme.
     pub veil: [u8; 3],
     pub veil_alpha: f32,
     /// Thin line around the panel.
@@ -162,8 +161,8 @@ impl Theme {
         if light {
             Theme {
                 light: true,
-                veil: [209, 209, 209],
-                veil_alpha: 0.365,
+                veil: [255, 255, 255],
+                veil_alpha: 0.28,
                 rim: [255, 255, 255],
                 rim_alpha: 0.05,
                 solid: [236, 236, 236],
@@ -189,8 +188,8 @@ impl Theme {
 
 /// What to draw for one icon besides the picture.
 pub struct IconView<'a> {
-    /// Has windows on this monitor: gets the dot (a pinned app that is closed does not).
-    pub open: bool,
+    /// What is under the icon (dot, dash, bar...).
+    pub mark: Mark,
     /// Executable of the app: the key of its icon on the GPU.
     pub exe: &'a str,
     /// The icon at the magnified size; smaller sizes are scaled down from it.
@@ -201,10 +200,6 @@ pub struct IconView<'a> {
     pub pressed: bool,
     /// How many pixels the icon is lifted (bounce when the app wants attention).
     pub lift: f32,
-    /// Colour of the indicator when the app wants something (attention, error...).
-    pub alert: Option<[u8; 3]>,
-    /// Progress 0.0–1.0 and its colour, drawn as a bar over the bottom of the icon.
-    pub progress: Option<(f32, [u8; 3])>,
     /// Volume level shown while scrolling over the icon.
     pub volume: Option<f32>,
 }

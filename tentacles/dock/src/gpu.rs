@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
 };
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+    DCompositionCreateDevice3, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN,
@@ -27,10 +27,9 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
 };
 use windows::core::{Interface, Result};
-use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::backdrop::Backdrop;
 use crate::icons::{self, Image};
+use crate::marks::Mark;
 use crate::render::{IconView, Layout, Metrics, Theme};
 
 /// The graphics card, shared by every dock (cloning only copies references).
@@ -62,7 +61,7 @@ impl Gpu {
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             let d2f: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let d2d = d2f.CreateDevice(&dxgi)?;
-            let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+            let dcomp: IDCompositionDevice = DCompositionCreateDevice3(&dxgi)?;
             Ok(Gpu {
                 d3d,
                 factory,
@@ -83,8 +82,8 @@ pub struct Surface {
 pub struct WindowTarget {
     swap: IDXGISwapChain1,
     _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
-    dcomp: IDCompositionDevice,
+    pub(crate) visual: IDCompositionVisual,
+    pub(crate) dcomp: IDCompositionDevice,
     size: (u32, u32),
 }
 
@@ -117,7 +116,7 @@ impl WindowTarget {
             Ok(WindowTarget {
                 swap,
                 _target: target,
-                _visual: visual,
+                visual,
                 dcomp: gpu.dcomp.clone(),
                 size: (w.max(1), h.max(1)),
             })
@@ -154,6 +153,18 @@ impl WindowTarget {
         }
     }
 
+    /// Fades the whole picture and moves it `down` pixels, without drawing it again.
+    pub fn place(&self, opacity: f32, down: f32) {
+        unsafe {
+            if let Ok(e) = self.dcomp.CreateEffectGroup() {
+                let _ = e.SetOpacity2(opacity);
+                let _ = self.visual.SetEffect(&e);
+            }
+            let _ = self.visual.SetOffsetY2(down);
+            let _ = self.dcomp.Commit();
+        }
+    }
+
     /// Tells the compositor to show the window again (after its shape changed).
     pub fn commit(&self) {
         unsafe {
@@ -175,8 +186,6 @@ pub struct Painter {
     ctx: ID2D1DeviceContext,
     /// Icon bitmaps by (exe, size, light theme).
     icons: HashMap<(String, usize, bool), ID2D1Bitmap1>,
-    /// The glass, and which capture it came from.
-    glass: Option<(u64, ID2D1Bitmap1)>,
 }
 
 impl Painter {
@@ -187,7 +196,6 @@ impl Painter {
                     .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?
             },
             icons: HashMap::new(),
-            glass: None,
         })
     }
 }
@@ -383,31 +391,14 @@ impl Painter {
                 radiusY: m.radius.min(ph / 2.0),
             };
 
-            // Glass: the blurred screen, scaled up and placed where it was captured.
             let t = s.theme;
-            match s.backdrop {
-                Some((b, wx, wy)) => {
-                    let bmp = self.glass_bitmap(b)?;
-                    let bp = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-                        extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                        extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                        interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-                    };
-                    let brush = ctx.CreateBitmapBrush(&bmp, Some(&bp), None)?;
-                    let f = b.factor as f32;
-                    brush.SetTransform(&Matrix3x2 {
-                        m11: f,
-                        m12: 0.0,
-                        m21: 0.0,
-                        m22: f,
-                        m31: (b.left - wx) as f32,
-                        m32: (b.top - wy) as f32,
-                    });
-                    ctx.FillRoundedRectangle(&panel, &brush);
-                }
-                None => ctx.FillRoundedRectangle(&panel, &solid(&ctx, t.solid, 1.0)?),
-            }
-            ctx.FillRoundedRectangle(&panel, &solid(&ctx, t.veil, t.veil_alpha)?);
+            // The glass itself is under this window (see glass.rs): only its veil is drawn here.
+            let (fill, alpha) = if s.glass {
+                (t.veil, t.veil_alpha)
+            } else {
+                (t.solid, 1.0)
+            };
+            ctx.FillRoundedRectangle(&panel, &solid(&ctx, fill, alpha)?);
 
             // Thin light line on the edge.
             let line = D2D1_ROUNDED_RECT {
@@ -422,37 +413,18 @@ impl Painter {
             for (v, &(x, size)) in s.icons.iter().zip(s.layout.slots.iter()) {
                 let y = icon_bottom - size - v.lift;
                 self.picture(v, t.light, x, y, size)?;
-                // Dot under an open app; coloured when the app wants something.
-                if v.open {
-                    let (col, alpha) = v.alert.map_or((t.idle, t.idle_alpha), |c| (c, 1.0));
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: Vector2 {
-                                x: x + size / 2.0,
-                                y: icon_bottom + m.dot_offset,
-                            },
-                            radiusX: m.dot / 2.0,
-                            radiusY: m.dot / 2.0,
-                        },
-                        &solid(&ctx, col, alpha)?,
-                    );
-                }
+                mark(
+                    &ctx,
+                    &v.mark,
+                    (x + size / 2.0, icon_bottom + m.dot_offset),
+                    m,
+                    t,
+                )?;
                 let bar_w = size * 0.8;
                 let bar_x = x + (size - bar_w) / 2.0;
                 let bar_y = icon_bottom - v.lift - 6.0 * unit;
-                if let Some((p, col)) = v.progress {
-                    bar(&ctx, bar_x, bar_y, bar_w, 4.0 * unit, p, col)?;
-                }
                 if let Some(vol) = v.volume {
-                    bar(
-                        &ctx,
-                        bar_x,
-                        bar_y - 6.0 * unit,
-                        bar_w,
-                        4.0 * unit,
-                        vol,
-                        [255, 255, 255],
-                    )?;
+                    bar(&ctx, bar_x, bar_y, bar_w, 4.0 * unit, vol, [255, 255, 255])?;
                 }
             }
         }
@@ -493,17 +465,6 @@ impl Painter {
         Ok(())
     }
 
-    fn glass_bitmap(&mut self, b: &Backdrop) -> Result<ID2D1Bitmap1> {
-        if let Some((key, bmp)) = &self.glass
-            && *key == b.key()
-        {
-            return Ok(bmp.clone());
-        }
-        let bmp = upload(&self.ctx, b.w, b.h, &b.px)?;
-        self.glass = Some((b.key(), bmp.clone()));
-        Ok(bmp)
-    }
-
     fn icon_bitmap(&mut self, v: &IconView, light: bool) -> Result<ID2D1Bitmap1> {
         let key = (v.exe.to_string(), v.big.w, light);
         if let Some(b) = self.icons.get(&key) {
@@ -523,8 +484,8 @@ pub struct Scene<'a> {
     pub icons: &'a [IconView<'a>],
     pub layout: &'a Layout,
     pub theme: &'a Theme,
-    /// Blurred screen and the window's top-left corner on the screen.
-    pub backdrop: Option<(&'a Backdrop, i32, i32)>,
+    /// There is live glass under the window; otherwise the panel is a plain colour.
+    pub glass: bool,
 }
 
 pub(crate) fn bitmap_props(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
@@ -590,6 +551,55 @@ pub(crate) fn color(c: [u8; 3], a: f32) -> D2D1_COLOR_F {
 
 pub(crate) fn solid(ctx: &ID2D1DeviceContext, c: [u8; 3], a: f32) -> Result<ID2D1SolidColorBrush> {
     unsafe { ctx.CreateSolidColorBrush(&color(c, a), None) }
+}
+
+/// The dot, dash or bar under an icon (see marks.rs), centred at `at`.
+fn mark(ctx: &ID2D1DeviceContext, k: &Mark, at: (f32, f32), m: &Metrics, t: &Theme) -> Result<()> {
+    if k.width < 0.3 {
+        return Ok(());
+    }
+    let u = m.icon as f32 / 48.0;
+    let (w, h) = (k.width * u, k.height * u);
+    let left = at.0 - w / 2.0;
+    let pill = |x: f32, w: f32, grow: f32, c: [u8; 3], a: f32| -> Result<()> {
+        let h = h + 2.0 * grow;
+        let shape = D2D1_ROUNDED_RECT {
+            rect: rect(x - grow, at.1 - h / 2.0, w + 2.0 * grow, h),
+            radiusX: h / 2.0,
+            radiusY: h / 2.0,
+        };
+        unsafe { ctx.FillRoundedRectangle(&shape, &solid(ctx, c, a)?) };
+        Ok(())
+    };
+    if k.halo > 0.01 {
+        for grow in [1.5, 3.0, 4.5] {
+            pill(left, w, grow * u, k.color, 0.14 * k.halo)?;
+        }
+    }
+    let Some(fill) = k.fill else {
+        return pill(left, w, 0.0, k.color, k.alpha);
+    };
+    pill(left, w, 0.0, t.idle, 0.22)?;
+    if k.busy {
+        let piece = w * 0.35;
+        let x = left + (w - piece) * k.glide.unwrap_or(0.0);
+        return pill(x, piece, 0.0, k.color, k.alpha);
+    }
+    let filled = (w * fill.clamp(0.0, 1.0)).max(h);
+    pill(left, filled, 0.0, k.color, k.alpha)?;
+    if let Some(g) = k.glide {
+        // A light runs along the filled part, fading at both ends.
+        let piece = (9.0 * u).min(filled);
+        let light = 0.55 * (std::f32::consts::PI * g).sin();
+        pill(
+            left + (filled - piece) * g,
+            piece,
+            0.0,
+            [255, 255, 255],
+            light,
+        )?;
+    }
+    Ok(())
 }
 
 /// Rounded bar: dark track with a filled part.

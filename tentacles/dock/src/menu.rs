@@ -1,16 +1,19 @@
 //! The right-click menu: the same glass, thin line and shadow of the dock, quick actions as a
 //! row of icons on top and the rest as a list, one icon per line. The icons are glyphs of the
-//! font that Windows 11 uses for its own ("Segoe Fluent Icons").
+//! font that Windows 11 uses for its own ("Segoe Fluent Icons"), all of the same size so their
+//! lines have the same thickness, each with the colour of what it does; the app's own tasks get
+//! the app's icon. It fades in and out, and the highlight fades from one line to the next.
 //!
 //! [`show`] works like TrackPopupMenu: it opens the menu, waits for a choice and returns it.
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use kraken_core::win::WideStr;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1DeviceContext,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT, ID2D1Bitmap1,
+    ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -19,6 +22,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
     IDWriteTextLayout,
 };
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -27,10 +31,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
-use windows_numerics::{Matrix3x2, Vector2};
+use windows_numerics::Vector2;
 
-use crate::backdrop::{self, Backdrop};
-use crate::gpu::{self, Gpu, WindowTarget, color, rect, solid, upload};
+use crate::glass::{Composer, Glass};
+use crate::gpu::{self, Gpu, WindowTarget, color, premultiply, rect, solid, upload};
+use crate::icons::{self, Image};
 
 const CLASS: &str = "KrakenMenu";
 
@@ -40,20 +45,35 @@ pub mod glyph {
     pub const UNPIN: char = '\u{E77A}';
     pub const FOLDER: char = '\u{E838}';
     pub const SHIELD: char = '\u{EA18}';
-    pub const ADD: char = '\u{E710}';
     pub const OPEN: char = '\u{E8A7}';
-    pub const CLOSE: char = '\u{E8BB}';
+    pub const CLOSE: char = '\u{E711}';
     pub const END: char = '\u{E7E8}';
     pub const MONITOR: char = '\u{E9D9}';
     pub const SETTINGS: char = '\u{E713}';
 }
 
+/// Colours (BGR) of the icons, for the dark theme; the light one gets them darker.
+pub mod tint {
+    pub const BLUE: [u8; 3] = [255, 176, 96];
+    pub const YELLOW: [u8; 3] = [92, 204, 255];
+    pub const PURPLE: [u8; 3] = [255, 158, 186];
+    pub const GREEN: [u8; 3] = [150, 218, 108];
+    pub const GREY: [u8; 3] = [214, 208, 204];
+    pub const RED: [u8; 3] = [112, 112, 255];
+}
+
+pub enum Icon {
+    Glyph(char, [u8; 3]),
+    /// The icon of the app the menu is about.
+    App,
+}
+
 /// Something that can be chosen.
 pub struct Action {
     pub id: usize,
-    pub glyph: char,
+    pub icon: Icon,
     pub text: String,
-    /// Red: it can lose the user's work.
+    /// Red text too: it can lose the user's work.
     pub danger: bool,
 }
 
@@ -71,9 +91,8 @@ struct Look {
     veil_alpha: f32,
     rim_alpha: f32,
     text: [u8; 3],
-    /// Icons and the names under the quick actions.
-    soft_alpha: f32,
-    danger: [u8; 3],
+    /// How much of an icon's colour is left (the light theme needs darker ones).
+    tint: f32,
     line_alpha: f32,
     tile_alpha: f32,
     hover_alpha: f32,
@@ -87,11 +106,10 @@ impl Look {
                 veil_alpha: 0.72,
                 rim_alpha: 0.35,
                 text: [20, 20, 20],
-                soft_alpha: 0.75,
-                danger: [28, 28, 196],
+                tint: 0.62,
                 line_alpha: 0.1,
                 tile_alpha: 0.05,
-                hover_alpha: 0.09,
+                hover_alpha: 0.13,
             }
         } else {
             Look {
@@ -99,13 +117,16 @@ impl Look {
                 veil_alpha: 0.6,
                 rim_alpha: 0.115,
                 text: [255, 255, 255],
-                soft_alpha: 0.8,
-                danger: [110, 110, 255],
+                tint: 1.0,
                 line_alpha: 0.1,
                 tile_alpha: 0.06,
-                hover_alpha: 0.13,
+                hover_alpha: 0.18,
             }
         }
+    }
+
+    fn ink(&self, c: [u8; 3]) -> [u8; 3] {
+        c.map(|v| (v as f32 * self.tint) as u8)
     }
 }
 
@@ -117,18 +138,23 @@ const SEP: f32 = 11.0;
 const PAD: f32 = 7.0;
 /// Space from the edge of a line to its icon, and from the icon to the text.
 const INSET: f32 = 11.0;
-const ICON: f32 = 16.0;
+const ICON: f32 = 17.0;
+const APP: f32 = 20.0;
 const ICON_GAP: f32 = 12.0;
 const RADIUS: f32 = 18.0;
-const FONT: f32 = 14.5;
-const FONT_TILE: f32 = 12.5;
-const ICON_TILE: f32 = 19.0;
+const FONT: f32 = 14.0;
 const MIN_WIDTH: f32 = 232.0;
 /// Space between the menu and the dock.
 const ABOVE: f32 = 12.0;
 const SHADOW: f32 = 30.0;
 /// The shadow is blurred anyway: it is made this many times smaller.
 const SHADOW_SHRINK: f32 = 4.0;
+/// Seconds to appear, to go away, and for the highlight to follow the mouse.
+const OPEN_SECS: f32 = 0.13;
+const CLOSE_SECS: f32 = 0.07;
+const HOVER_SECS: f32 = 0.05;
+/// It comes up this many pixels while appearing.
+const RISE: f32 = 8.0;
 
 /// One thing that can be chosen and where it is, inside the panel.
 struct Spot {
@@ -139,8 +165,15 @@ struct Spot {
     y: f32,
     w: f32,
     h: f32,
-    icon: IDWriteTextLayout,
+    icon: Picture,
     text: IDWriteTextLayout,
+    /// Highlight, 0–1.
+    lit: f32,
+}
+
+enum Picture {
+    Glyph(IDWriteTextLayout, [u8; 3]),
+    App,
 }
 
 struct Open {
@@ -159,7 +192,10 @@ struct Open {
     look: Look,
     ctx: ID2D1DeviceContext,
     win: WindowTarget,
-    glass: Option<(Backdrop, ID2D1Bitmap1, i32, i32)>,
+    glass: Option<Glass>,
+    app: Option<ID2D1Bitmap1>,
+    /// 0 = invisible, 1 = whole.
+    shown: f32,
     shadow: ID2D1Bitmap1,
 }
 
@@ -172,7 +208,6 @@ struct Fonts {
     text: IDWriteTextFormat,
     tile: IDWriteTextFormat,
     icon: IDWriteTextFormat,
-    icon_tile: IDWriteTextFormat,
 }
 
 impl Fonts {
@@ -197,9 +232,8 @@ impl Fonts {
             let (words, icons) = ("Segoe UI Variable Text", "Segoe Fluent Icons");
             Ok(Fonts {
                 text: make(words, FONT, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                tile: make(words, FONT_TILE, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                tile: make(words, FONT, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 icon: make(icons, ICON, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-                icon_tile: make(icons, ICON_TILE, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 dw,
             })
         }
@@ -214,6 +248,15 @@ impl Fonts {
     ) -> Result<IDWriteTextLayout> {
         let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe { self.dw.CreateTextLayout(&wide, format, w, h) }
+    }
+
+    fn picture(&self, icon: Icon, w: f32, h: f32) -> Result<Picture> {
+        Ok(match icon {
+            Icon::Glyph(c, tint) => {
+                Picture::Glyph(self.layout(&c.to_string(), &self.icon, w, h)?, tint)
+            }
+            Icon::App => Picture::App,
+        })
     }
 
     fn width(&self, text: &str, format: &IDWriteTextFormat) -> Result<f32> {
@@ -268,8 +311,9 @@ fn arrange(entries: Vec<Entry>, u: f32) -> Result<(Vec<Spot>, Vec<f32>, f32, f32
                     y,
                     w: inner,
                     h,
-                    icon: fonts.layout(&a.glyph.to_string(), &fonts.icon, ICON * u, h)?,
+                    icon: fonts.picture(a.icon, ICON * u, h)?,
                     text: fonts.layout(&a.text, &fonts.text, 4000.0, h)?,
+                    lit: 0.0,
                 });
                 y += h;
             }
@@ -286,8 +330,9 @@ fn arrange(entries: Vec<Entry>, u: f32) -> Result<(Vec<Spot>, Vec<f32>, f32, f32
                         y,
                         w: tw,
                         h,
-                        icon: fonts.layout(&a.glyph.to_string(), &fonts.icon_tile, tw, h * 0.62)?,
+                        icon: fonts.picture(a.icon, tw, h * 0.62)?,
                         text: fonts.layout(&a.text, &fonts.tile, tw, h * 0.34)?,
+                        lit: 0.0,
                     });
                 }
                 y += h;
@@ -297,14 +342,17 @@ fn arrange(entries: Vec<Entry>, u: f32) -> Result<(Vec<Spot>, Vec<f32>, f32, f32
     Ok((spots, lines, w, (y + PAD * u).ceil()))
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Opens the menu centred over `anchor` (screen x of the icon's centre, screen y of the top of
 /// the dock) inside the monitor `mon`, and waits. Returns the chosen action's id.
 pub fn show(
     gpu: &Gpu,
+    composer: Option<&Composer>,
     light: bool,
     u: f32,
     anchor: (i32, i32),
     mon: RECT,
+    app: Option<Image>,
     entries: Vec<Entry>,
 ) -> Option<usize> {
     let (spots, lines, w, h) = arrange(entries, u).ok()?;
@@ -314,15 +362,6 @@ pub fn show(
         .min(mon.right - side - w as i32)
         .max(mon.left + side);
     let y = (anchor.1 - (ABOVE * u) as i32 - h as i32).max(mon.top + side);
-    // The glass is taken before the menu is on screen.
-    let r = RECT {
-        left: x,
-        top: y,
-        right: x + w as i32,
-        bottom: y + h as i32,
-    };
-    let glass = backdrop::capture(r, mon, u, None);
-
     register_class();
     let (ww, wh) = ((w + 2.0 * margin) as i32, (h + 2.0 * margin) as i32);
     let hwnd = unsafe {
@@ -350,13 +389,16 @@ pub fn show(
         let px = gpu::shadow_pixels(sw, sh, small(margin), RADIUS * u / SHADOW_SHRINK);
         Ok(Open {
             shadow: upload(&ctx, sw, sh, &px)?,
-            glass: match glass {
-                Some(b) => {
-                    let bmp = upload(&ctx, b.w, b.h, &b.px)?;
-                    Some((b, bmp, x, y))
+            glass: composer.and_then(|c| Glass::new(c, hwnd).ok()),
+            app: match app {
+                Some(img) => {
+                    let mut img = icons::resize(&img, (APP * u).round() as usize);
+                    premultiply(&mut img);
+                    Some(upload(&ctx, img.w, img.h, &img.px)?)
                 }
                 None => None,
             },
+            shown: 0.0,
             spots,
             lines,
             hover: None,
@@ -380,26 +422,37 @@ pub fn show(
     };
     OPEN.with(|o| *o.borrow_mut() = Some(open));
     redraw();
+    step_frame(0.0);
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
     }
 
-    // Wait for a choice, like TrackPopupMenu does.
+    // Wait for a choice, like TrackPopupMenu does, drawing frames only while something moves.
     let mut msg = MSG::default();
-    loop {
-        let done = OPEN.with(|o| o.borrow().as_ref().is_none_or(|m| m.done));
-        if done {
-            break;
+    let mut last = Instant::now();
+    'open: loop {
+        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if msg.message == WM_QUIT {
+                unsafe { PostQuitMessage(msg.wParam.0 as i32) };
+                break 'open;
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
-        let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
-        if got.0 <= 0 {
-            unsafe { PostQuitMessage(msg.wParam.0 as i32) };
-            break;
-        }
-        unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        let dt = last.elapsed().as_secs_f32().min(0.05);
+        last = Instant::now();
+        match step_frame(dt) {
+            Frame::Moving => {
+                let _ = unsafe { DwmFlush() };
+            }
+            Frame::Still => unsafe {
+                let _ = WaitMessage();
+                last = Instant::now();
+            },
+            Frame::Gone => break,
         }
     }
     let chosen = OPEN.with(|o| o.borrow_mut().take().and_then(|m| m.chosen));
@@ -407,6 +460,62 @@ pub fn show(
         let _ = DestroyWindow(hwnd);
     }
     chosen
+}
+
+enum Frame {
+    Moving,
+    Still,
+    /// Faded out after a choice.
+    Gone,
+}
+
+/// Moves the fade and the highlights by `dt` seconds.
+fn step_frame(dt: f32) -> Frame {
+    let (frame, lit) = OPEN.with(|o| {
+        let mut o = o.borrow_mut();
+        let Some(m) = o.as_mut() else {
+            return (Frame::Gone, false);
+        };
+        let before = m.shown;
+        m.shown = if m.done {
+            (m.shown - dt / CLOSE_SECS).max(0.0)
+        } else {
+            (m.shown + dt / OPEN_SECS).min(1.0)
+        };
+        if m.shown != before || dt == 0.0 {
+            let eased = 1.0 - (1.0 - m.shown).powi(3);
+            let down = ((1.0 - eased) * RISE * m.u).round();
+            m.win.place(eased, down);
+            if let Some(g) = &m.glass {
+                g.set_opacity(eased);
+                let _ = g.place(m.margin, m.margin + down, m.w, m.h, RADIUS * m.u);
+            }
+        }
+        let follow = 1.0 - (-dt / HOVER_SECS).exp();
+        let mut lit = false;
+        for (i, s) in m.spots.iter_mut().enumerate() {
+            let goal = if m.hover == Some(i) { 1.0 } else { 0.0 };
+            if s.lit != goal {
+                s.lit += (goal - s.lit) * follow;
+                if (s.lit - goal).abs() < 0.02 {
+                    s.lit = goal;
+                }
+                lit = true;
+            }
+        }
+        let frame = if m.done && m.shown == 0.0 {
+            Frame::Gone
+        } else if lit || m.shown != before || m.done || m.shown < 1.0 {
+            Frame::Moving
+        } else {
+            Frame::Still
+        };
+        (frame, lit)
+    });
+    if lit {
+        redraw();
+    }
+    frame
 }
 
 fn register_class() {
@@ -442,10 +551,10 @@ fn redraw() {
         let Open {
             win,
             glass,
+            app,
             shadow,
             spots,
             lines,
-            hover,
             look,
             margin,
             u,
@@ -465,28 +574,12 @@ fn redraw() {
                 None,
             );
             let panel = rounded(o, o, w, h, RADIUS * u);
-            match glass {
-                Some((b, bmp, x, y)) => {
-                    let bp = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-                        extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                        extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                        interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-                    };
-                    let brush = ctx.CreateBitmapBrush(&*bmp, Some(&bp), None)?;
-                    let f = b.factor as f32;
-                    brush.SetTransform(&Matrix3x2 {
-                        m11: f,
-                        m12: 0.0,
-                        m21: 0.0,
-                        m22: f,
-                        m31: (b.left - *x) as f32 + o,
-                        m32: (b.top - *y) as f32 + o,
-                    });
-                    ctx.FillRoundedRectangle(&panel, &brush);
-                    ctx.FillRoundedRectangle(&panel, &solid(&ctx, look.veil, look.veil_alpha)?);
-                }
-                None => ctx.FillRoundedRectangle(&panel, &solid(&ctx, look.veil, 1.0)?),
-            }
+            let veil = if glass.is_some() {
+                look.veil_alpha
+            } else {
+                1.0
+            };
+            ctx.FillRoundedRectangle(&panel, &solid(&ctx, look.veil, veil)?);
             let line = rounded(o + 0.5, o + 0.5, w - 1.0, h - 1.0, RADIUS * u - 0.5);
             let rim = solid(&ctx, [255, 255, 255], look.rim_alpha)?;
             ctx.DrawRoundedRectangle(&line, &rim, 1.7 * u.floor(), None);
@@ -502,29 +595,63 @@ fn redraw() {
                 ctx.DrawTextLayout(Vector2 { x, y }, l, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 Ok(())
             };
-            for (i, s) in spots.iter().enumerate() {
-                let back = if *hover == Some(i) {
-                    look.hover_alpha
-                } else if s.tile {
-                    look.tile_alpha
-                } else {
-                    0.0
-                };
+            for s in spots.iter() {
                 let (x, y) = (o + s.x, o + s.y);
-                let ink = if s.danger { look.danger } else { look.text };
-                if back > 0.0 {
-                    // Corners inside the panel follow its own (same centre).
-                    let r = (RADIUS - PAD) * u;
-                    let brush = solid(&ctx, ink, back)?;
-                    ctx.FillRoundedRectangle(&rounded(x, y, s.w, s.h, r), &brush);
-                }
-                let soft = if s.danger { 1.0 } else { look.soft_alpha };
+                // Corners inside the panel follow its own (same centre).
+                let shape = rounded(x, y, s.w, s.h, (RADIUS - PAD) * u);
                 if s.tile {
-                    draw(x, y + s.h * 0.04, &s.icon, ink, 1.0)?;
-                    draw(x, y + s.h * 0.58, &s.text, ink, soft)?;
+                    ctx.FillRoundedRectangle(&shape, &solid(&ctx, look.text, look.tile_alpha)?);
+                }
+                if s.lit > 0.0 {
+                    // The highlight takes the colour of the icon.
+                    let c = match &s.icon {
+                        Picture::Glyph(_, c) => look.ink(*c),
+                        Picture::App => look.text,
+                    };
+                    let k = if matches!(s.icon, Picture::App) {
+                        0.6
+                    } else {
+                        1.0
+                    };
+                    let brush = solid(&ctx, c, look.hover_alpha * s.lit * k)?;
+                    ctx.FillRoundedRectangle(&shape, &brush);
+                }
+                let (ix, iy) = if s.tile {
+                    (x, y + s.h * 0.04)
                 } else {
-                    draw(x + INSET * u, y, &s.icon, ink, soft)?;
-                    draw(x + (INSET + ICON + ICON_GAP) * u, y, &s.text, ink, 1.0)?;
+                    (x + INSET * u, y)
+                };
+                match &s.icon {
+                    Picture::Glyph(l, c) => draw(ix, iy, l, look.ink(*c), 1.0)?,
+                    Picture::App => {
+                        if let Some(bmp) = app.as_ref() {
+                            let size = (APP * u).round();
+                            let to = rect(
+                                (ix + (ICON * u - size) / 2.0).round(),
+                                (iy + (s.h - size) / 2.0).round(),
+                                size,
+                                size,
+                            );
+                            ctx.DrawBitmap(
+                                bmp,
+                                Some(&to),
+                                1.0,
+                                D2D1_INTERPOLATION_MODE_LINEAR,
+                                None,
+                                None,
+                            );
+                        }
+                    }
+                }
+                let words = if s.danger {
+                    look.ink(tint::RED)
+                } else {
+                    look.text
+                };
+                if s.tile {
+                    draw(x, y + s.h * 0.58, &s.text, words, 1.0)?;
+                } else {
+                    draw(x + (INSET + ICON + ICON_GAP) * u, y, &s.text, words, 1.0)?;
                 }
             }
             Ok(())
@@ -547,7 +674,9 @@ fn in_panel(m: &Open, x: f32, y: f32) -> bool {
 
 fn choose(i: Option<usize>) {
     OPEN.with(|o| {
-        if let Some(m) = o.borrow_mut().as_mut() {
+        if let Some(m) = o.borrow_mut().as_mut()
+            && !m.done
+        {
             m.chosen = i.and_then(|i| m.spots.get(i)).map(|s| s.id);
             m.done = true;
         }
@@ -577,7 +706,6 @@ fn step(dir: i32, across: bool) {
             }
         }
     });
-    redraw();
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -586,9 +714,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_ACTIVATE as isize),
         WM_MOUSEMOVE => {
-            let changed = OPEN.with(|o| {
+            OPEN.with(|o| {
                 let mut o = o.borrow_mut();
-                let m = o.as_mut()?;
+                let Some(m) = o.as_mut() else { return };
                 if !m.tracking {
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -601,24 +729,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     m.tracking = true;
                 }
-                let h = spot_at(m, x, y);
-                let changed = h != m.hover;
-                m.hover = h;
-                Some(changed)
+                m.hover = spot_at(m, x, y);
             });
-            if changed == Some(true) {
-                redraw();
-            }
             LRESULT(0)
         }
-        WM_MOUSELEAVE => {
+        WM_MOUSELEAVE if !crate::testing() => {
             OPEN.with(|o| {
                 if let Some(m) = o.borrow_mut().as_mut() {
                     m.tracking = false;
                     m.hover = None;
                 }
             });
-            redraw();
             LRESULT(0)
         }
         WM_LBUTTONUP | WM_RBUTTONUP => {

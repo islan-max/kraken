@@ -24,6 +24,7 @@ const MSG_STATE: u32 = WM_USER + 65;
 
 pub const NONE: u32 = 0;
 pub const INDETERMINATE: u32 = 1;
+pub const NORMAL: u32 = 2;
 pub const ERROR: u32 = 4;
 pub const PAUSED: u32 = 8;
 

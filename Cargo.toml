@@ -10,6 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 kraken-core = { path = "crates/core" }
 kraken-dock = { path = "tentacles/dock" }
+windows-core = "0.101"
 windows-numerics = "0.101"
 windows = { version = "0.101", features = [
     "Win32_Foundation",
@@ -45,6 +46,15 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_DirectWrite",
     "Win32_UI_Accessibility",
+    "Foundation",
+    "Foundation_Numerics",
+    "Graphics_Effects",
+    "System",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
 ] }
 
 [profile.release]
