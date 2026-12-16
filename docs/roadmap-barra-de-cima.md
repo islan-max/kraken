@@ -73,4 +73,15 @@ Estudada em 16/12/2026 (Dynamic Island for Windows 1.4.0, licença MIT; se algum
 
 Já pedidas e com fonte conhecida: texto ou imagem copiados, com miniatura; volume e brilho; fone conectado com bateria; não perturbe; bolinha de microfone e câmera em uso; ondinhas pelo som do sistema; hardware.
 
-A perguntar: letra da música sincronizada, gaveta de arquivos, timer de foco, aviso de Caps Lock, progresso de downloads.
+Aprovadas em 16/12/2026:
+- Letra da música no tempo certo. Envia título e artista para o LRCLIB.
+- Gaveta de arquivos: arrastar para a ilha, guardar e soltar em outro lugar.
+- Aviso de Caps Lock.
+
+Ideias novas, também aprovadas:
+- Mudo na chamada: um clique corta o microfone no Windows inteiro.
+- Ações no que copiou: abrir o link, salvar a imagem, ver os últimos itens.
+- Download em andamento. Falta testar se o Chrome informa o progresso.
+- Quem está pesando: com o PC no limite por um tempo, mostra qual app é o culpado.
+
+Recusada: timer de foco.
