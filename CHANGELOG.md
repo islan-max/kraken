@@ -4,9 +4,12 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Barra de cima | 0.1.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
+| Barra de cima | 0.2.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.3.1 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.4 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+
+## 0.7.0-alpha (2026-12-16)
+- Barra de cima 0.2.0: copia a cor da janela ao vivo, ganhou o símbolo do Windows, Bluetooth e tela.
 
 ## 0.6.0-alpha (2026-12-16)
 - Tentáculo novo: barra de cima 0.1.0, ainda um esboço.

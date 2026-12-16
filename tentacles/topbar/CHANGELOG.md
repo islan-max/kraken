@@ -2,6 +2,19 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.2.0 (2026-12-16)
+
+### Novo
+- A barra copia a cor das janelas encostadas nela, com degradê e no mesmo quadro em que a janela muda. Com duas janelas lado a lado, cada metade segue a sua.
+- Sem janela encostada, o papel de parede aparece direto, com uma sombra leve para o texto continuar legível. O vidro saiu.
+- O texto fica preto sobre cor clara e branco sobre cor escura, cada lado da barra por conta própria.
+- Bluetooth (apagado quando desligado, com uma bolinha quando tem algo conectado) e tela.
+
+### Mudado
+- O símbolo do Windows entrou no lugar do polvo.
+- Barra mais alta: de 26 para 30 pixels, com texto e ícones maiores.
+- A bateria não mostra mais a porcentagem.
+
 ## 0.1.0 (2026-12-16)
 
 Esboço, antes do visual definitivo.

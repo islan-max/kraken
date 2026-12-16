@@ -1,12 +1,12 @@
 # Roadmap: barra de cima e ilha dinâmica
 
-Plano de 16/12/2026. O que está em **A decidir** espera resposta antes de virar código.
+Plano de 16/12/2026.
 
 ## Como vai ficar
 
 | Lugar | O que tem | Ao clicar |
 | --- | --- | --- |
-| Esquerda | Símbolo do Windows e nome do app em foco | Símbolo: a decidir. Nome: nada |
+| Esquerda | Símbolo do Windows e nome do app em foco | Símbolo: tela de desligar (por enquanto, um menu). Nome: nada |
 | Meio | Ilha dinâmica | Mouse mostra, clique fixa aberta |
 | Direita | Bluetooth, Wi-Fi com a força do sinal, som, brilho e tela, bateria sem porcentagem | Painel nosso de cada um |
 
@@ -35,7 +35,7 @@ Em tela cheia só aparece o urgente: bateria fraca, chamadas e alarmes.
 
 ## Etapas
 
-1. **Cor da janela na barra.** Primeiro uma prova: mostrar na barra a faixa de cima da janela, ao vivo, pelo compositor do Windows. Se der certo, a cor e o degradê mudam junto com a janela, sem o atraso do MyDockFinder. A cor do texto é calculada à parte.
+1. **Cor da janela na barra. Feita:** em 80 fotos com a cor mudando sem parar, nenhuma diferença entre barra e janela. Primeiro uma prova: mostrar na barra a faixa de cima da janela, ao vivo, pelo compositor do Windows. Se der certo, a cor e o degradê mudam junto com a janela, sem o atraso do MyDockFinder. A cor do texto é calculada à parte.
 2. **Barra completa.** Altura, símbolo do Windows, ordem dos ícones, Bluetooth, Wi-Fi, brilho, modo escuro, luz noturna e bateria.
 3. **Base da ilha.** Hora e clima, abrir e fixar, animações, prioridade e bolinha ao lado. Volume e brilho são os primeiros avisos.
 4. **Música.** Player completo, cor da capa e ondinhas.
@@ -58,10 +58,19 @@ Depois de cada etapa: medir consumo, testar em dois monitores e mostrar o result
 - As notificações precisam ser testadas com o explorer fechado antes de ele sair.
 - Cor por pessoa na chamada: o som dos outros chega misturado. No Discord existe um aviso de quem está falando, que depende de permissão deles. A testar. Teams e Meet ficam com uma cor para "os outros".
 
-## A decidir
+## Decidido em 16/12/2026
 
-- Formato da ilha: solta ou colada no topo.
-- Para que serve o símbolo do Windows.
-- Cor da barra quando a janela em foco não está maximizada.
-- Em dois monitores, se a ilha aparece nos dois.
-- Cidade do clima: fixa ou pela localização.
+- Ilha solta, dentro da barra. O aviso do fone dura alguns segundos e a música volta ao lugar.
+- A ilha aparece no monitor onde está o mouse.
+- O símbolo do Windows abre a tela de desligar. A tecla Windows vai abrir o Launchpad, que substitui o menu Iniciar.
+- Sem janela encostada, a barra mostra o papel de parede direto, sem vidro.
+- Clima pela localização do PC.
+- Chamadas para testar: WhatsApp, Meet e Teams. O Meet roda no navegador: o Windows informa que o Chrome usa o microfone, não qual site.
+
+## Ideias vindas da ilha do Windhawk
+
+Estudada em 16/12/2026 (Dynamic Island for Windows 1.4.0, licença MIT; se algum trecho for usado, o aviso da licença vai junto).
+
+Já pedidas e com fonte conhecida: texto ou imagem copiados, com miniatura; volume e brilho; fone conectado com bateria; não perturbe; bolinha de microfone e câmera em uso; ondinhas pelo som do sistema; hardware.
+
+A perguntar: letra da música sincronizada, gaveta de arquivos, timer de foco, aviso de Caps Lock, progresso de downloads.
