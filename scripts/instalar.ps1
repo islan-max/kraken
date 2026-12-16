@@ -16,8 +16,10 @@ if ($LASTEXITCODE -ne 0) { throw 'A compilação falhou.' }
 
 # Fecha o kraken que estiver rodando antes de trocar o arquivo.
 if (Test-Path $exe) { & $exe --sair; Start-Sleep -Milliseconds 800 }
+Get-Process kraken-painel -ErrorAction SilentlyContinue | Stop-Process -Force
 New-Item -ItemType Directory -Force $destino | Out-Null
 Copy-Item (Join-Path $raiz 'target\release\kraken.exe') $exe -Force
+Copy-Item (Join-Path $raiz 'target\release\kraken-painel.exe') $destino -Force
 
 $usuario = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $acao = New-ScheduledTaskAction -Execute $exe

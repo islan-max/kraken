@@ -12,6 +12,7 @@ if (Test-Path $exe) {
     Get-Process kraken -ErrorAction SilentlyContinue | Stop-Process -Force
     & $exe --restaurar
 }
+Get-Process kraken-painel -ErrorAction SilentlyContinue | Stop-Process -Force
 Unregister-ScheduledTask -TaskName 'kraken' -Confirm:$false -ErrorAction SilentlyContinue
 Remove-Item $destino -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host 'kraken removido. A barra do Windows voltou.'
