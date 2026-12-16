@@ -48,6 +48,36 @@ impl TryFrom<String> for Rgb {
     }
 }
 
+/// Colour of a mark: the one of the theme, the Windows accent or one of the user's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Tint {
+    Theme,
+    Accent,
+    Own(Rgb),
+}
+
+impl From<Tint> for String {
+    fn from(t: Tint) -> String {
+        match t {
+            Tint::Theme => "tema".into(),
+            Tint::Accent => "windows".into(),
+            Tint::Own(c) => c.to_string(),
+        }
+    }
+}
+
+impl TryFrom<String> for Tint {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        match s.as_str() {
+            "tema" => Ok(Tint::Theme),
+            "windows" => Ok(Tint::Accent),
+            _ => Rgb::try_from(s).map(Tint::Own),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -95,13 +125,30 @@ pub enum Side {
     Left,
 }
 
-#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
     pub theme: Theme,
     pub motion: Motion,
     /// Where the menu and the window buttons of the settings panel are.
     pub panel_side: Side,
+    /// How wide that menu is.
+    pub panel_menu: f32,
+}
+
+impl Look {
+    pub const MENU: (f32, f32) = (188.0, 300.0);
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look {
+            theme: Theme::default(),
+            motion: Motion::default(),
+            panel_side: Side::default(),
+            panel_menu: 208.0,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -242,9 +289,9 @@ pub struct Dock {
     pub dot_gap: f32,
     /// The app in front gets a dash instead of a dot.
     pub dash: bool,
-    /// None follows the theme, and the Windows accent colour for the app in front.
-    pub dot_color: Option<Rgb>,
-    pub front_color: Option<Rgb>,
+    /// None is the usual: the theme for the open apps, the accent for the one in front.
+    pub dot_color: Option<Tint>,
+    pub front_color: Option<Tint>,
 
     pub hide: Hide,
     pub screens: Screens,
@@ -345,6 +392,12 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self, serde_json::Error> {
         let mut c: Config = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
         c.dock.fix();
+        let menu = &mut c.look.panel_menu;
+        *menu = if menu.is_finite() {
+            menu.clamp(Look::MENU.0, Look::MENU.1)
+        } else {
+            Look::default().panel_menu
+        };
         Ok(c)
     }
 
@@ -368,7 +421,8 @@ mod tests {
     fn survives_the_round_trip() {
         let mut c = Config::default();
         c.alerts.message = Rgb(1, 2, 255);
-        c.dock.front_color = Some(Rgb(9, 8, 7));
+        c.dock.front_color = Some(Tint::Own(Rgb(9, 8, 7)));
+        c.dock.dot_color = Some(Tint::Accent);
         c.keys.panel = None;
         assert_eq!(Config::parse(&c.to_json()).unwrap(), c);
         assert!(c.to_json().contains("#0102FF"));
@@ -379,6 +433,10 @@ mod tests {
         assert_eq!(Config::parse("{}").unwrap(), Config::default());
         let c = Config::parse(r#"{"dock":{"icon":500,"height":1},"outro":1}"#).unwrap();
         assert_eq!((c.dock.icon, c.dock.height), (80.0, 98.0));
+        // Files from before the theme and the accent could be chosen.
+        let c = Config::parse(r##"{"dock":{"dot_color":null,"front_color":"#010203"}}"##).unwrap();
+        assert_eq!(c.dock.dot_color, None);
+        assert_eq!(c.dock.front_color, Some(Tint::Own(Rgb(1, 2, 3))));
         assert!(Config::parse(r#"{"alerts":{"message":"azul"}}"#).is_err());
     }
 }

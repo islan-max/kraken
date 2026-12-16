@@ -3,7 +3,7 @@
 //! progress. Every state has its own beat, so it can be told apart without reading the colour:
 //! the more urgent, the faster.
 
-use kraken_core::config::Config;
+use kraken_core::config::{Config, Tint};
 
 use crate::progress;
 
@@ -14,9 +14,8 @@ pub struct Style {
     action: [u8; 3],
     error: [u8; 3],
     progress: [u8; 3],
-    /// None follows the theme.
-    open: Option<[u8; 3]>,
-    front: Option<[u8; 3]>,
+    open: Tint,
+    front: Tint,
     /// Apps that are just open get a dot.
     dots: bool,
     dot: f32,
@@ -30,8 +29,8 @@ impl Style {
             action: c.alerts.action.bgr(),
             error: c.alerts.error.bgr(),
             progress: c.alerts.progress.bgr(),
-            open: c.dock.dot_color.map(|c| c.bgr()),
-            front: c.dock.front_color.map(|c| c.bgr()),
+            open: c.dock.dot_color.unwrap_or(Tint::Theme),
+            front: c.dock.front_color.unwrap_or(Tint::Accent),
             dots: c.dock.dots,
             dot: c.dock.dot,
             dash: c.dock.dash,
@@ -150,11 +149,17 @@ impl State {
         idle: ([u8; 3], f32),
         accent: [u8; 3],
     ) -> Mark {
+        let paint = |t: Tint| match t {
+            Tint::Theme => idle,
+            Tint::Accent => (accent, 1.0),
+            Tint::Own(c) => (c.bgr(), 1.0),
+        };
+        let open = paint(s.open);
         let mut m = Mark {
             width: live.width,
             height: s.dot.min(live.width),
-            color: s.open.unwrap_or(idle.0),
-            alpha: if s.open.is_some() { 1.0 } else { idle.1 },
+            color: open.0,
+            alpha: open.1,
             halo: 0.0,
             fill: None,
             glide: None,
@@ -166,7 +171,7 @@ impl State {
                 if s.dash {
                     m.height = (s.dot * 0.8).min(live.width);
                 }
-                (m.color, m.alpha) = (s.front.unwrap_or(accent), 1.0);
+                (m.color, m.alpha) = (paint(s.front).0, 1.0);
             }
             State::Alert(a) => {
                 let (color, period) = match a {
