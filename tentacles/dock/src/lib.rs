@@ -1,6 +1,6 @@
 //! Dock tentacle: replaces the Windows taskbar with one at the bottom of every monitor.
 
-mod actions;
+pub mod actions;
 pub mod apps;
 mod audio;
 pub mod duo;
@@ -9,7 +9,7 @@ pub mod gpu;
 pub mod icons;
 mod jumplist;
 pub mod marks;
-mod menu;
+pub mod menu;
 mod minimize;
 pub mod monitors;
 pub mod pins;
@@ -871,7 +871,7 @@ fn paint(i: usize) {
         let reshaped = set_region(d.hwnd, &d.metrics, &mut d.region, &layout, &views);
 
         if gpu.is_none() {
-            match gpu::Gpu::new() {
+            match gpu::Gpu::shared() {
                 Ok(g) => *gpu = Some(g),
                 Err(e) => {
                     info!("barra de tarefas: sem placa de vídeo para desenhar ({e})");
@@ -931,6 +931,7 @@ fn paint(i: usize) {
             d.surface = None;
             d.shadow = None;
             *gpu = None;
+            gpu::Gpu::forget();
         }
         if d.shadow.is_none() && !d.shadow_hwnd.is_invalid() {
             d.shadow = gpu
@@ -1095,9 +1096,14 @@ fn window_bounds(hwnd: HWND) -> RECT {
 
 /// A game or video covering the whole monitor.
 fn fullscreen_on(d: &DockWin) -> bool {
+    fullscreen(d.monitor, &d.mon_rect)
+}
+
+/// A game or video in front covering the whole of this monitor.
+pub fn fullscreen(monitor: HMONITOR, m: &RECT) -> bool {
     unsafe {
         let fg = GetForegroundWindow();
-        if fg.is_invalid() || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != d.monitor {
+        if fg.is_invalid() || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != monitor {
             return false;
         }
         let class = apps::class_name(fg);
@@ -1114,7 +1120,6 @@ fn fullscreen_on(d: &DockWin) -> bool {
         }
         let mut r = RECT::default();
         let _ = GetWindowRect(fg, &mut r);
-        let m = d.mon_rect;
         r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
     }
 }
@@ -1385,6 +1390,10 @@ fn request_paint(i: usize) {
 
 /// Light or dark like the Windows taskbar, with the Windows accent colour.
 pub fn read_theme() -> Theme {
+    theme_for(&settings::get())
+}
+
+pub fn theme_for(c: &config::Config) -> Theme {
     use windows::Win32::System::Registry::{
         HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RegGetValueW,
     };
@@ -1428,12 +1437,12 @@ pub fn read_theme() -> Theme {
     } else {
         [215, 120, 0]
     };
-    let light = match settings::get().look.theme {
+    let light = match c.look.theme {
         config::Theme::Windows => light == 1,
         config::Theme::Light => true,
         config::Theme::Dark => false,
     };
-    Theme::new(light, accent, settings::get().dock.clear)
+    Theme::new(light, accent, c.dock.clear)
 }
 
 /// One animation frame of the slide in/out.
@@ -2117,6 +2126,7 @@ fn popup(hwnd: HWND, app: Option<icons::Image>, entries: Vec<menu::Entry>) -> us
             colours,
             u,
             anchor,
+            menu::Side::Above,
             mon,
             app,
             entries,

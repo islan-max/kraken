@@ -233,6 +233,11 @@ pub fn open_task_manager() {
     shell_execute(None, "taskmgr.exe", None);
 }
 
+/// Opens a page of Windows ("ms-settings:sound").
+pub fn open_uri(uri: &str) {
+    shell_execute(None, uri, None);
+}
+
 /// Opens the settings panel (or brings it to the front: there is only one).
 pub fn open_settings() {
     let Some(exe) = std::env::current_exe()

@@ -2,6 +2,7 @@
 //! DirectComposition shows in the dock window. Icons and the glass are uploaded once as GPU
 //! bitmaps; each frame only places them, so a frame costs almost nothing on the CPU.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 
@@ -41,7 +42,26 @@ pub struct Gpu {
     dcomp: IDCompositionDevice,
 }
 
+thread_local! {
+    static SHARED: RefCell<Option<Gpu>> = const { RefCell::new(None) };
+}
+
 impl Gpu {
+    /// The card every tentacle of this thread draws with.
+    pub fn shared() -> Result<Self> {
+        if let Some(g) = SHARED.with(|s| s.borrow().clone()) {
+            return Ok(g);
+        }
+        let g = Gpu::new()?;
+        SHARED.with(|s| *s.borrow_mut() = Some(g.clone()));
+        Ok(g)
+    }
+
+    /// The card was reset: whoever asks next gets a new one.
+    pub fn forget() {
+        SHARED.with(|s| *s.borrow_mut() = None);
+    }
+
     pub fn new() -> Result<Self> {
         unsafe {
             let mut d3d = None;

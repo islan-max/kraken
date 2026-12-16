@@ -2,7 +2,7 @@
 //! only when it changes (the same way MyDockFinder and the Windows acrylic do it). The effect
 //! is ours, so colours and corners are free.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Graphics::Effects::{
@@ -112,8 +112,22 @@ pub struct Composer {
     _queue: DispatcherQueueController,
 }
 
+thread_local! {
+    static SHARED: RefCell<Option<Composer>> = const { RefCell::new(None) };
+}
+
 impl Composer {
+    /// The one of this thread: Windows allows a single queue for each.
     pub fn new() -> Result<Self> {
+        if let Some(c) = SHARED.with(|s| s.borrow().clone()) {
+            return Ok(c);
+        }
+        let c = Composer::make()?;
+        SHARED.with(|s| *s.borrow_mut() = Some(c.clone()));
+        Ok(c)
+    }
+
+    fn make() -> Result<Self> {
         let queue = unsafe {
             CreateDispatcherQueueController(DispatcherQueueOptions {
                 dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
