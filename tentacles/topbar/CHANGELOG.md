@@ -2,6 +2,15 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.3.0 (2026-12-16)
+
+### Novo
+- A hora passa para a ilha quando ela está parada, e desliza de volta para o canto quando a ilha mostra outra coisa.
+
+### Mudado
+- Barra de 30 para 32 pixels, para a ilha caber com folga.
+- A cor da janela agora cobre também a linha fina que sobrava entre a barra e uma janela não maximizada.
+
 ## 0.2.0 (2026-12-16)
 
 ### Novo
