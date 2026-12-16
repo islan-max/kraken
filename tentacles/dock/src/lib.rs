@@ -110,6 +110,7 @@ const CMD_TASKMGR: usize = 20;
 const CMD_SETTINGS: usize = 21;
 const CMD_QUIT: usize = 22;
 const CMD_OPEN: usize = 23;
+const CMD_RESTART: usize = 24;
 /// App tasks use ids from here on.
 const CMD_TASK: usize = 100;
 
@@ -2171,6 +2172,7 @@ fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
                 } else {
                     "Fechar a janela"
                 };
+                entries.push(item(CMD_RESTART, glyph::RESTART, "Reiniciar"));
                 entries.push(item(CMD_CLOSE, glyph::CLOSE, close));
                 entries.push(Entry::Item(Action {
                     danger: true,
@@ -2206,6 +2208,7 @@ fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
             hop_while_opening(g);
             actions::activate(g, false);
         }
+        (CMD_RESTART, Some(g)) => actions::restart(g),
         (CMD_CLOSE, Some(g)) => actions::close_all(g),
         (CMD_KILL, Some(g)) => actions::kill_tree(g),
         (CMD_ADMIN, Some(g)) => actions::run_as_admin(g),

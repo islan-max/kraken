@@ -92,6 +92,8 @@ fn accent_part(c: char) -> &'static [(f32, f32)] {
         ],
         // Task manager: the pulse.
         '\u{E9D9}' => &[(0.12, 0.2), (0.88, 0.2), (0.88, 0.82), (0.12, 0.82)],
+        // Restart: the arrow at the end of the circle.
+        '\u{E72C}' => &[(0.6, 0.0), (1.0, 0.0), (1.0, 0.42), (0.6, 0.42)],
         // Close.
         '\u{E711}' => &ALL,
         _ => &[],
