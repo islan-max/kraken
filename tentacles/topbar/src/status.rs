@@ -38,18 +38,28 @@ pub const WM_INK: u32 = WM_APP + 5;
 /// The Bluetooth was read; wParam is the [`Bluetooth`] as a number.
 pub const WM_BLUETOOTH_READ: u32 = WM_APP + 6;
 
-/// The window that hears about changes, from any thread.
-static LISTENER: AtomicIsize = AtomicIsize::new(0);
+/// Who hears about changes.
+#[derive(Clone, Copy)]
+pub enum Ear {
+    Bar,
+    Island,
+}
 
-pub fn listen(hwnd: HWND) {
-    LISTENER.store(hwnd.0 as isize, Ordering::Relaxed);
+/// The window of each one, for any thread.
+static LISTENERS: [AtomicIsize; 2] = [const { AtomicIsize::new(0) }; 2];
+
+/// An empty window stops it.
+pub fn listen(who: Ear, hwnd: HWND) {
+    LISTENERS[who as usize].store(hwnd.0 as isize, Ordering::Relaxed);
 }
 
 fn tell(msg: u32, w: usize) {
-    let h = LISTENER.load(Ordering::Relaxed);
-    if h != 0 {
-        unsafe {
-            let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(w), LPARAM(0));
+    for l in &LISTENERS {
+        let h = l.load(Ordering::Relaxed);
+        if h != 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(w), LPARAM(0));
+            }
         }
     }
 }
