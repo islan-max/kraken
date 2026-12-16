@@ -2,6 +2,18 @@
 
 O painel de configurações tem versão própria, separada da do Kraken.
 
+## 0.2.1 (2026-12-16)
+
+### Adicionado
+- Um realce leve mostra em que opção do menu e em que aba o mouse está.
+
+### Mudado
+- Vidro mais escuro, principalmente na folha de dentro.
+- Ícones maiores e com traço mais grosso, e letras maiores.
+- O degradê dos botões ficou pela metade.
+- Os três botões da janela crescem 20%, com um brilho fraco.
+- A largura do menu lateral voltou a ser fixa.
+
 ## 0.2.0 (2026-12-15)
 
 ### Adicionado

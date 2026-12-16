@@ -2,6 +2,12 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.2.1 (2026-12-16)
+
+### Mudado
+- Ícones do menu maiores e com traço mais grosso, para a cor de destaque aparecer, e letras maiores. O degradê dos botões ficou pela metade.
+- O brilho de um app pulsando ficou pela metade.
+
 ## 1.2.0 (2026-12-15)
 
 ### Adicionado
