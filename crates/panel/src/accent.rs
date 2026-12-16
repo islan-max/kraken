@@ -2,21 +2,23 @@
 //! changed here changes the whole system, not only Kraken.
 
 use kraken_core::config::Rgb;
-use kraken_core::win::WideStr;
+use kraken_core::win::{WideStr, from_wide};
 use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, WPARAM};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RegGetValueW,
+    HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
     RegSetKeyValueW,
 };
+use windows::Win32::UI::Shell::{DSS_SLIDESHOW, DesktopWallpaper, IDesktopWallpaper};
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_BROADCAST, SMTO_ABORTIFHUNG, SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW, SystemParametersInfoW,
-    WM_SETTINGCHANGE,
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
 };
-use windows::core::{PCSTR, w};
+use windows::core::{PCSTR, PWSTR, w};
 
 const THEMES: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const HISTORY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\History\Colors";
@@ -123,8 +125,11 @@ impl Accent {
         }
     }
 
-    /// Writes only what is different from `old`, the state read before.
+    /// Writes only what is different from `old`, the state read before. Runs on its own thread.
     pub fn apply(&self, old: &Accent) {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
         set(DESKTOP, "AutoColorization", self.auto as u32);
         if self.auto && !old.auto {
             colour_from_wallpaper();
@@ -174,17 +179,72 @@ fn choose(c: Rgb) {
     }
 }
 
-/// Windows works the colour out again when the wallpaper is set, even to the same picture.
+/// Windows works the colour out again when the wallpaper is set, even to the same picture. Only
+/// the user's own files are set again, never the copies Windows makes of them, or it would
+/// forget the original. A slideshow is left alone: its next picture brings the colour.
 fn colour_from_wallpaper() {
-    let mut path = [0u16; 520];
-    unsafe {
-        let none = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
-        let at = path.as_mut_ptr() as *mut _;
-        if SystemParametersInfoW(SPI_GETDESKWALLPAPER, 520, Some(at), none).is_ok() && path[0] != 0
-        {
-            let _ = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(at), SPIF_SENDCHANGE);
+    let mine = |p: &str| {
+        let file = p.rsplit('\\').next().unwrap_or_default();
+        !file.starts_with("Transcoded") && std::path::Path::new(p).is_file()
+    };
+    let again = || -> windows::core::Result<()> {
+        unsafe {
+            let d: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
+            if d.GetStatus()?.0 & DSS_SLIDESHOW.0 != 0 {
+                return Ok(());
+            }
+            // Empty when the monitors have different pictures.
+            let same = !taken(d.GetWallpaper(None)?).is_empty();
+            if same {
+                let original = text(DESKTOP, "WallPaper").unwrap_or_default();
+                if mine(&original) {
+                    d.SetWallpaper(None, WideStr::new(&original).pcwstr())?;
+                }
+                return Ok(());
+            }
+            for i in 0..d.GetMonitorDevicePathCount()? {
+                let monitor = WideStr::new(&taken(d.GetMonitorDevicePathAt(i)?));
+                if let Ok(p) = d.GetWallpaper(monitor.pcwstr()).map(|p| taken(p))
+                    && mine(&p)
+                {
+                    let _ = d.SetWallpaper(monitor.pcwstr(), WideStr::new(&p).pcwstr());
+                }
+            }
+            Ok(())
         }
+    };
+    if let Err(e) = again() {
+        kraken_core::error!("a cor automática só muda com o próximo papel de parede ({e})");
     }
+}
+
+/// Copies a text given by Windows and frees it.
+unsafe fn taken(p: PWSTR) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    unsafe {
+        let s = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+fn text(key: &str, name: &str) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut size = 2048u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            WideStr::new(key).pcwstr(),
+            WideStr::new(name).pcwstr(),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+    };
+    (ok == ERROR_SUCCESS).then(|| from_wide(&buf))
 }
 
 fn tell_everyone() {

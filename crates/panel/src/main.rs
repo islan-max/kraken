@@ -537,6 +537,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         // Theme or accent colour changed.
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
+            with(|w| w.app.windows_changed());
             redraw();
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
@@ -548,7 +549,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_DESTROY => {
             // What is on the graphics card goes before the window does.
-            drop(WINDOW.with(|w| w.try_borrow_mut().ok().and_then(|mut w| w.take())));
+            let window = WINDOW.with(|w| w.try_borrow_mut().ok().and_then(|mut w| w.take()));
+            if let Some(mut w) = window {
+                w.app.finish();
+            }
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }

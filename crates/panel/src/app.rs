@@ -145,6 +145,8 @@ pub struct App {
     /// "Restaurar" and "Sair" ask again: which one, until when.
     sure: Option<(&'static str, Instant)>,
     notice: Option<(String, Instant)>,
+    /// The accent colour on its way to Windows.
+    painting: Option<std::thread::JoinHandle<()>>,
     pub after: Option<After>,
     pub maximized: bool,
 }
@@ -239,6 +241,7 @@ impl App {
             typed: None,
             sure: None,
             notice: None,
+            painting: None,
             after: None,
             maximized: false,
         }
@@ -262,6 +265,18 @@ impl App {
         let now = Instant::now();
         self.notice.take_if(|n| n.1 < now);
         self.sure.take_if(|s| s.1 < now);
+    }
+
+    /// Windows said that colours or theme changed.
+    pub fn windows_changed(&mut self) {
+        self.recent = accent::recent();
+    }
+
+    /// Before the program ends.
+    pub fn finish(&mut self) {
+        if let Some(t) = self.painting.take() {
+            let _ = t.join();
+        }
     }
 
     pub fn light(&self) -> bool {
@@ -325,6 +340,7 @@ impl App {
     }
 
     fn apply(&mut self) {
+        self.notice = None;
         self.now.config.dock.fix();
         if let Err(e) = self.now.config.save() {
             kraken_core::error!("painel: não salvou as configurações ({e})");
@@ -335,8 +351,9 @@ impl App {
             pins::replace(&self.now.pins);
         }
         if self.now.accent != self.saved.accent {
-            self.now.accent.apply(&self.saved.accent);
-            self.recent = accent::recent();
+            // Windows takes a moment to paint everything: the panel does not wait for it.
+            let (new, old) = (self.now.accent.clone(), self.saved.accent.clone());
+            self.painting = Some(std::thread::spawn(move || new.apply(&old)));
         }
         self.saved = self.now.clone();
         match usage::dock() {
