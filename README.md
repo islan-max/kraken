@@ -1,6 +1,6 @@
 # Kraken
 
-Shell próprio para o Windows 11, escrito em Rust: dock, barra superior, organização de janelas e tema, com visual de Mac e a nossa cara.
+Shell próprio para o Windows 11, escrito em Rust: barra de tarefas, barra superior, organização de janelas e tema, com visual de Mac e a nossa cara.
 
 > Em alpha. A versão atual está em [`VERSION`](VERSION) e as mudanças em [`CHANGELOG.md`](CHANGELOG.md). Feito para uso pessoal.
 
@@ -16,14 +16,14 @@ Precisa do Rust (`rustup`) e das ferramentas de C++ do Visual Studio. Num PowerS
 
 Ele abre como administrador em todo logon. Para remover: `.\scripts\desinstalar.ps1`.
 
-As configurações abrem com **Win + Shift + I**, ou com o botão direito num espaço vazio da dock.
+As configurações abrem com **Win + Shift + I**, ou com o botão direito num espaço vazio da barra de tarefas.
 
 | Comando | O que faz |
 | --- | --- |
 | `kraken --sair` | Fecha o kraken e devolve a barra do Windows |
 | `kraken --restaurar` | Devolve a barra do Windows se o kraken tiver sido fechado à força |
 | `kraken --versao` | Mostra a versão do kraken e a de cada tentáculo |
-| `kraken --listar` | Mostra os apps e as tarefas que cada dock exibiria |
+| `kraken --listar` | Mostra os apps e as tarefas que cada barra de tarefas exibiria |
 
 ## Desenvolvimento
 

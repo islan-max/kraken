@@ -1,38 +1,49 @@
-# Mudanças da dock
+# Mudanças da barra de tarefas
 
-A dock tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
+A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
+
+## 1.2.0 (2026-12-15)
+
+### Adicionado
+- A cor das marcas pode ser a do tema, a do Windows ou uma escolhida.
+
+### Mudado
+- Os ícones do menu têm duas cores: a do texto e a de destaque do Windows, clareada ou escurecida quando falta contraste.
+- O destaque do menu ficou 20% mais transparente, e os botões de cima ganharam um degradê leve por dentro.
+- Gasta cerca de um quarto do processador de antes quando janelas abrem e fecham: escondida, não se redesenha mais, e em telas rápidas os pulos usam metade dos quadros.
+- O nome passa a ser barra de tarefas em todos os textos.
 
 ## 1.1.0 (2026-12-15)
 
 ### Adicionado
-- A dock lê as escolhas do painel e muda na hora, sem reiniciar.
-- Tamanho da dock separado do tamanho dos ícones, espaço entre os apps, cantos, distância da borda e transparência.
+- A barra de tarefas lê as escolhas do painel e muda na hora, sem reiniciar.
+- Tamanho da barra de tarefas separado do tamanho dos ícones, espaço entre os apps, cantos, distância da borda e transparência.
 - Zoom, alcance do zoom, pulo e tempos de aparecer e esconder ajustáveis.
 - Marcas com tamanho, distância, formato e cores à escolha.
 - Esconder sempre, nunca ou só quando uma janela encosta.
 - Escolha de monitores pela identidade de cada um, que não muda com a troca de cabo ou de ordem.
 - Apps ocultos e apps silenciados.
-- Atalho para mostrar a dock. Win + Shift + I abre o painel.
+- Atalho para mostrar a barra de tarefas. Win + Shift + I abre o painel.
 - Economia na bateria, desligada por padrão.
 
 ## 1.0.0 (2026-12-15)
 
-Primeira versão completa da dock.
+Primeira versão completa da barra de tarefas.
 
 ### Mudado
 - No menu, a seleção acende e apaga no lugar, sem deslizar entre as opções.
-- A dock fica um pouco mais perto da borda da tela.
-- A marca embaixo do ícone fica um pouco mais longe da borda da dock.
+- A barra de tarefas fica um pouco mais perto da borda da tela.
+- A marca embaixo do ícone fica um pouco mais longe da borda da barra de tarefas.
 
 ## 0.6.0 (2026-12-15)
 
 ### Corrigido
 - Clicar no ícone não trazia a janela para a frente. O clique era apagado antes de ser usado, desde a 0.1.0.
-- O vidro estava um terço mais escuro do que devia: ele enxergava a sombra da própria dock.
+- O vidro estava um terço mais escuro do que devia: ele enxergava a sombra da própria barra de tarefas.
 - Arrastar ícones agora guarda a ordem nova.
 
 ### Mudado
-- A dock se recolhe devagar, com começo macio, e some aos poucos.
+- A barra de tarefas se recolhe devagar, com começo macio, e some aos poucos.
 - O ícone de um app que abre pula duas vezes, mais devagar.
 - A miniatura cresce ao aparecer, encolhe ao sumir e desliza de um ícone para o outro.
 - Menus com um azul só nas ações, cinza no resto e vermelho em Finalizar tarefa. Ícones com a mesma espessura da fonte, que ficou 10% mais grossa.
@@ -41,15 +52,15 @@ Primeira versão completa da dock.
 - Menos trabalho em segundo plano: o programa de cada janela é consultado uma vez só.
 
 ## 0.5.0 (2026-12-15)
-- Vidro ao vivo na dock e nos menus, feito pelo Windows na placa de vídeo.
-- A dock escondida sobe quando um app abre.
+- Vidro ao vivo na barra de tarefas e nos menus, feito pelo Windows na placa de vídeo.
+- A barra de tarefas escondida sobe quando um app abre.
 - Marca embaixo do ícone: aberto, em foco, aviso pulsando e progresso.
 - Miniatura 5% maior, com cantos 7,5% mais redondos.
 
 ## 0.4.0 (2026-12-15)
 - Fixar e desafixar apps.
 - Miniaturas e menus novos, zoom no meio-termo e tema claro.
-- Apps abertos pela dock não herdam mais o administrador.
+- Apps abertos pela barra de tarefas não herdam mais o administrador.
 - Saíram a lixeira, os separadores e o ajuste de tamanho pela lateral.
 
 ## 0.3.0 (2026-12-15)
