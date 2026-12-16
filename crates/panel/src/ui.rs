@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use kraken_core::config::Rgb;
+use kraken_dock::duo::{self, Duo, Glyphs};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
@@ -21,7 +22,12 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::core::{Result, w};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
+
+/// Size of the icons.
+const ICON: f32 = 15.0;
+const WHITE: Ink = Ink::hex(0xFFFFFF, 1.0);
+const BLACK: Ink = Ink::hex(0x000000, 1.0);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -117,10 +123,19 @@ pub struct Palette {
     pub knob: Ink,
     pub accent: Ink,
     pub on_accent: Ink,
+    /// The accent in the icons, always strong enough to be seen.
+    pub mark: Ink,
+    /// Light on the edge of it.
+    pub shine: Ink,
 }
 
 impl Palette {
-    pub fn new(light: bool, accent: Rgb) -> Self {
+    /// Over live glass the veils are thin: the one of the window covers 76% of what is behind
+    /// it and the sheet a bit more. Without it they cover everything.
+    pub fn new(light: bool, accent: Rgb, glass: bool) -> Self {
+        let [b, g, r] = duo::readable(accent.bgr(), light);
+        let mark = Ink(Rgb(r, g, b), 1.0);
+        let veil = |thin: f32| if glass { thin } else { 1.0 };
         let bright = 0.299 * accent.0 as f32 + 0.587 * accent.1 as f32 + 0.114 * accent.2 as f32;
         let on_accent = if bright > 140.0 {
             Ink::hex(0x0B0B0C, 1.0)
@@ -130,32 +145,36 @@ impl Palette {
         if light {
             Palette {
                 light,
-                window: Ink::hex(0xE9E9EB, 0.8),
-                sheet: Ink::hex(0xFFFFFF, 0.92),
+                window: Ink::hex(if glass { 0xF2F2F4 } else { 0xE4E4E7 }, veil(0.62)),
+                sheet: Ink::hex(0xFFFFFF, veil(0.42)),
                 line: Ink::hex(0x000000, 0.09),
                 text: Ink::hex(0x111113, 1.0),
                 dim: Ink::hex(0x000000, 0.58),
                 off: Ink::hex(0x000000, 0.38),
-                control: Ink::hex(0x000000, 0.09),
-                control_hot: Ink::hex(0x000000, 0.15),
+                control: Ink::hex(0x000000, 0.07),
+                control_hot: Ink::hex(0x000000, 0.12),
                 knob: Ink::hex(0xFFFFFF, 1.0),
                 accent: Ink(accent, 1.0),
                 on_accent,
+                mark,
+                shine: Ink::hex(0xFFFFFF, 0.28),
             }
         } else {
             Palette {
                 light,
-                window: Ink::hex(0x171719, 0.84),
-                sheet: Ink::hex(0x000000, 0.93),
-                line: Ink::hex(0xFFFFFF, 0.085),
+                window: Ink::hex(if glass { 0x0B0B0D } else { 0x1B1B1D }, veil(0.76)),
+                sheet: Ink::hex(0x000000, veil(0.42)),
+                line: Ink::hex(0xFFFFFF, 0.1),
                 text: Ink::hex(0xEDEDED, 1.0),
-                dim: Ink::hex(0xFFFFFF, 0.56),
-                off: Ink::hex(0xFFFFFF, 0.36),
-                control: Ink::hex(0xFFFFFF, 0.12),
-                control_hot: Ink::hex(0xFFFFFF, 0.19),
+                dim: Ink::hex(0xFFFFFF, 0.66),
+                off: Ink::hex(0xFFFFFF, 0.42),
+                control: Ink::hex(0xFFFFFF, 0.1),
+                control_hot: Ink::hex(0xFFFFFF, 0.15),
                 knob: Ink::hex(0xEDEDED, 1.0),
                 accent: Ink(accent, 1.0),
                 on_accent,
+                mark,
+                shine: Ink::hex(0xFFFFFF, 0.07),
             }
         }
     }
@@ -167,7 +186,6 @@ pub enum Font {
     Strong,
     Small,
     Title,
-    Icon,
     IconSmall,
 }
 
@@ -202,7 +220,10 @@ pub struct Touch {
 pub struct Ui {
     pub ctx: ID2D1DeviceContext,
     dw: IDWriteFactory,
-    fonts: [IDWriteTextFormat; 6],
+    fonts: [IDWriteTextFormat; 5],
+    glyphs: Glyphs,
+    /// Icons already cut in their two colours.
+    cuts: HashMap<char, Duo>,
     pub pal: Palette,
     pub input: Input,
     anims: HashMap<u64, f32>,
@@ -251,15 +272,16 @@ impl Ui {
             font(text, 600, 13.0)?,
             font(text, 400, 12.0)?,
             font(w!("Segoe UI Variable Display"), 600, 21.0)?,
-            font(icons, 400, 15.0)?,
             font(icons, 400, 11.0)?,
         ];
         unsafe { ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
         Ok(Ui {
+            glyphs: Glyphs::new(&ctx)?,
+            cuts: HashMap::new(),
             ctx,
             dw,
             fonts,
-            pal: Palette::new(false, Rgb(255, 255, 255)),
+            pal: Palette::new(false, Rgb(255, 255, 255), true),
             input: Input::default(),
             anims: HashMap::new(),
             active: None,
@@ -442,9 +464,44 @@ impl Ui {
         }
     }
 
-    pub fn icon(&self, r: Rect, glyph: char, c: Ink) {
-        let mut buf = [0u8; 4];
-        self.text(r, glyph.encode_utf8(&mut buf), Font::Icon, c, Align::Center);
+    /// A Windows icon in two colours, in the middle of `r`.
+    pub fn icon(&mut self, r: Rect, glyph: char, base: Ink, accent: Ink, upside_down: bool) {
+        if !self.cuts.contains_key(&glyph)
+            && let Ok(d) = self.glyphs.cut(glyph, ICON)
+        {
+            self.cuts.insert(glyph, d);
+        }
+        let (Some(d), Ok(base), Ok(accent)) =
+            (self.cuts.get(&glyph), self.brush(base), self.brush(accent))
+        else {
+            return;
+        };
+        let turn = if upside_down { -1.0 } else { 1.0 };
+        let at = Matrix3x2 {
+            m11: turn,
+            m12: 0.0,
+            m21: 0.0,
+            m22: turn,
+            m31: r.x + r.w / 2.0,
+            m32: r.mid(),
+        };
+        unsafe { self.ctx.SetTransform(&at) };
+        d.draw(&self.ctx, &base.into(), &accent.into(), 0.0);
+        unsafe { self.ctx.SetTransform(&Matrix3x2::identity()) };
+    }
+
+    /// The body of everything that can be clicked: the shading is inside, lighter at the top and
+    /// down to the colour itself at the bottom, with a light edge.
+    pub fn raised(&self, r: Rect, radius: f32, c: Ink) {
+        let (top, bottom) = if c.1 > 0.95 {
+            (c.to(WHITE, 0.14), c.to(BLACK, 0.05))
+        } else if self.pal.light {
+            (c.fade(0.6), c.fade(1.25))
+        } else {
+            (c.fade(1.45), c.fade(0.75))
+        };
+        self.gradient(r, radius, false, &[top, bottom]);
+        self.outline(r, radius, self.pal.shine.fade(c.1.min(0.2) * 5.0), 1.0);
     }
 
     pub fn width(&self, s: &str, font: Font) -> f32 {
@@ -534,12 +591,12 @@ impl Ui {
         let k = self.follow(key, *on as u8 as f32, 0.16);
         let p = self.pal;
         let rest = if t.hover { p.control_hot } else { p.control };
-        self.fill(at, 10.0, rest.to(p.accent, k));
+        self.raised(at, 10.0, rest.to(p.accent, k));
         let knob = p.knob.to(p.on_accent, k);
         let stretch = if t.held { 2.0 } else { 0.0 };
         let x = at.x + 2.0 + k * (16.0 - stretch);
         let shape = Rect::new(x, at.y + 2.0, 16.0 + stretch, 16.0);
-        self.fill(shape, 8.0, knob);
+        self.raised(shape, 8.0, knob);
         Rect::new(r.x, r.y, at.x - 12.0 - r.x, r.h)
     }
 
@@ -568,7 +625,10 @@ impl Ui {
             let k = self.follow(key, (*value == *v) as u8 as f32, 0.14);
             let p = self.pal;
             let hover = if t.hover { 0.5 } else { 0.0 };
-            self.fill(b, 6.0, p.control_hot.fade(k.max(hover * (1.0 - k))));
+            let by = k.max(hover * (1.0 - k));
+            if by > 0.0 {
+                self.raised(b, 6.0, p.control_hot.fade(by));
+            }
             self.text(b, label, Font::Body, p.dim.to(p.text, k), Align::Center);
             x += w + 2.0;
         }
@@ -604,7 +664,9 @@ impl Ui {
         self.fill(bar, 2.0, p.control_hot);
         self.fill(Rect::new(bar.x, bar.y, x - bar.x, 4.0), 2.0, p.accent);
         let grown = self.follow(id((key, 1)), (t.hover || t.held) as u8 as f32, 0.12);
-        self.circle((x, r.mid()), 7.5 + grown, p.knob);
+        let size = 7.5 + grown;
+        let knob = Rect::new(x - size, r.mid() - size, 2.0 * size, 2.0 * size);
+        self.raised(knob, size, p.knob);
         if p.light {
             self.ring((x, r.mid()), 7.5 + grown, p.off, 1.0);
         }
@@ -620,7 +682,7 @@ impl Ui {
         let k = self.follow(key, t.hover as u8 as f32, 0.12);
         let p = self.pal;
         let press = if t.held { 0.7 } else { 1.0 };
-        self.fill(at, 6.0, p.control.to(p.control_hot, k).fade(press));
+        self.raised(at, 6.0, p.control.to(p.control_hot, k).fade(press));
         self.text(at, label, Font::Body, p.text, Align::Center);
         (Rect::new(r.x, r.y, at.x - 8.0 - r.x, r.h), t.clicked)
     }
@@ -633,7 +695,7 @@ impl Ui {
         let p = self.pal;
         let white = Ink::hex(0xFFFFFF, 1.0);
         let press = if t.held { 0.8 } else { 1.0 };
-        self.fill(at, 7.0, p.accent.to(white, 0.14 * k).fade(press));
+        self.raised(at, 7.0, p.accent.to(white, 0.14 * k).fade(press));
         self.text(at, label, Font::Strong, p.on_accent, Align::Center);
         t.clicked
     }
@@ -646,7 +708,7 @@ impl Ui {
         let t = self.touch(key, at);
         let k = self.follow(key, t.hover as u8 as f32, 0.12);
         let p = self.pal;
-        self.fill(at, 6.0, p.control.to(p.control_hot, k));
+        self.raised(at, 6.0, p.control.to(p.control_hot, k));
         self.circle((at.x + 17.0, at.mid()), 6.0, Ink(c, 1.0));
         self.ring((at.x + 17.0, at.mid()), 6.0, p.line, 1.0);
         let text = Rect::new(at.x + 31.0, at.y, at.w - 31.0, at.h);

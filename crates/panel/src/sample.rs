@@ -74,7 +74,7 @@ impl Sample {
         };
         ui.gradient(at, 8.0, false, &[Ink::hex(top, 1.0), Ink::hex(bottom, 1.0)]);
         if let Err(e) = self.paint(ui, c, light, accent, scale, at, show) {
-            kraken_core::error!("painel: sem a dock de exemplo ({e})");
+            kraken_core::error!("painel: sem a barra de exemplo ({e})");
         }
     }
 
@@ -111,7 +111,7 @@ impl Sample {
         let width = m.window_width(n) as f32;
         let height = m.window_height() as f32;
         let left = at.x + at.w / 2.0 - width / scale * zoom / 2.0;
-        let place = ui.touch(id("dock de exemplo"), at);
+        let place = ui.touch(id("barra de exemplo"), at);
         if place.hover {
             self.mouse = ui.input.mouse.map(|(x, _)| (x - left) * scale / zoom);
         }

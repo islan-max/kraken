@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use kraken_core::config::{self, Config, Hide, Motion, Rgb, Screens, Shortcut, Side, Size, Theme};
+use kraken_core::config::{
+    self, Config, Hide, Motion, Rgb, Screens, Shortcut, Side, Size, Theme, Tint,
+};
 use kraken_core::win::WideStr;
 use kraken_dock::gpu::{self, Gpu};
 use kraken_dock::icons::{IconCache, Image};
@@ -22,10 +24,14 @@ use crate::ui::{Align, Font, Ink, Palette, Rect, Ui, id};
 use crate::usage::{self, Usage};
 use crate::{color, keys, names};
 
-const SIDEBAR: f32 = 196.0;
 /// Space around the sheet, and inside it.
 const EDGE: f32 = 8.0;
+/// Strip at the top with the title and the window buttons.
+const TOP: f32 = 40.0;
 const PAD: f32 = 26.0;
+pub const SHEET_RADIUS: f32 = 10.0;
+/// Size of one square of the octopus.
+const LOGO: f32 = 5.0;
 const SAMPLE: f32 = 124.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -46,7 +52,7 @@ impl Page {
         (Page::Alerts, "Avisos", '\u{EA8F}'),
         (Page::Keys, "Atalhos", '\u{E765}'),
         (Page::Power, "Desempenho", '\u{EC4A}'),
-        (Page::Dock, "Dock", '\u{E90E}'),
+        (Page::Dock, "Barra de tarefas", '\u{E90E}'),
         (Page::About, "Sobre", '\u{E946}'),
     ];
 
@@ -63,7 +69,7 @@ impl Page {
         match self {
             Page::General => "Como o Kraken abre e guarda as suas escolhas.",
             Page::Look => "Vale para todas as partes do Kraken.",
-            Page::Alerts => "O que cada cor quer dizer na dock.",
+            Page::Alerts => "O que cada cor quer dizer na barra de tarefas.",
             Page::Keys => "Clique em um atalho e aperte as teclas novas.",
             Page::Power => "Quanto o Kraken gasta e onde economizar.",
             Page::Dock => "",
@@ -148,7 +154,10 @@ pub struct App {
     /// The accent colour on its way to Windows.
     painting: Option<std::thread::JoinHandle<()>>,
     pub after: Option<After>,
-    pub maximized: bool,
+    /// The mouse is where the menu can be made wider.
+    pub on_divider: bool,
+    /// Windows gave the window its glass.
+    pub can_glass: bool,
 }
 
 /// Rows from top to bottom.
@@ -243,7 +252,8 @@ impl App {
             notice: None,
             painting: None,
             after: None,
-            maximized: false,
+            on_divider: false,
+            can_glass: true,
         }
     }
 
@@ -399,20 +409,18 @@ impl App {
 
     pub fn draw(&mut self, ui: &mut Ui, gpu: &Gpu, w: f32, h: f32, scale: f32) {
         let light = self.light();
-        ui.pal = Palette::new(light, self.shade(light));
+        ui.pal = Palette::new(light, self.shade(light), self.glass());
         unsafe { ui.ctx.Clear(None) };
         ui.fill(Rect::new(0.0, 0.0, w, h), 0.0, ui.pal.window);
 
         let right = self.now.config.look.panel_side == Side::Right;
-        let sheet = Rect::new(
-            if right { EDGE } else { SIDEBAR },
-            EDGE,
-            w - SIDEBAR - EDGE,
-            h - 2.0 * EDGE,
-        );
-        let side = Rect::new(if right { w - SIDEBAR } else { 0.0 }, 0.0, SIDEBAR, h);
-        ui.fill(sheet, 10.0, ui.pal.sheet);
-        ui.outline(sheet, 10.0, ui.pal.line, 1.0);
+        let (side, sheet) = self.places(w, h);
+        ui.fill(sheet, SHEET_RADIUS, ui.pal.sheet);
+        ui.outline(sheet, SHEET_RADIUS, ui.pal.line, 1.0);
+        self.divider(ui, w, sheet);
+        let title = Rect::new(0.0, 10.0, w, 22.0);
+        let text = "Configurações do Kraken";
+        ui.text(title, text, Font::Strong, ui.pal.text, Align::Center);
         self.sidebar(ui, side, right);
         self.sheet(ui, gpu, sheet, light, scale);
         if self.recording.is_some() && ui.input.pressed {
@@ -431,15 +439,10 @@ impl App {
     }
 
     fn window_buttons(&mut self, ui: &mut Ui, side: Rect, right: bool) {
-        let max = if self.maximized {
-            '\u{E923}'
-        } else {
-            '\u{E922}'
-        };
         let mut all = [
-            (After::Minimize, 0xFFBD3E, '\u{E921}'),
-            (After::Maximize, 0x35C46A, max),
-            (After::Close, 0xFF5F56, '\u{E8BB}'),
+            (After::Minimize, 0xFFBD3E),
+            (After::Maximize, 0x35C46A),
+            (After::Close, 0xFF5F56),
         ];
         if !right {
             // On the left the close button is the one at the corner too.
@@ -450,45 +453,89 @@ impl App {
         } else {
             side.x + 14.0
         };
-        let area = Rect::new(start, 10.0, 66.0, 22.0);
-        let near = ui.input.mouse.is_some_and(|p| area.has(p));
-        let k = ui.follow(id("botoes da janela"), near as u8 as f32, 0.12);
-        for (i, (what, c, glyph)) in all.into_iter().enumerate() {
+        for (i, (what, c)) in all.into_iter().enumerate() {
             let r = Rect::new(start + 22.0 * i as f32, 10.0, 22.0, 22.0);
-            let t = ui.touch(id(("janela", i)), r);
+            let key = id(("janela", i));
+            let t = ui.touch(key, r);
+            let k = ui.follow(key, t.hover as u8 as f32, 0.14);
             let at = (r.x + 11.0, r.mid());
-            let c = Ink::hex(c, if t.held { 0.7 } else { 1.0 });
-            ui.circle(at, 6.5, c);
-            // The small sign shows with the mouse near, like on the Mac.
-            let zoom = windows_numerics::Matrix3x2::scale_around(0.62, 0.62, at.into_vector());
-            unsafe { ui.ctx.SetTransform(&zoom) };
-            let dark = Ink::hex(0x000000, 0.62 * k);
-            ui.text(r, &glyph.to_string(), Font::IconSmall, dark, Align::Center);
-            unsafe {
-                ui.ctx
-                    .SetTransform(&windows_numerics::Matrix3x2::identity())
+            let full = Ink::hex(c, 1.0);
+            // No signs: yellow glows under the mouse, green and red grow.
+            let size = if what == After::Minimize {
+                for step in 1..=8 {
+                    ui.circle(at, 6.5 + step as f32 * 0.7, full.fade(0.075 * k));
+                }
+                6.5
+            } else {
+                6.5 * (1.0 + 0.1 * k)
             };
+            let body = Rect::new(at.0 - size, at.1 - size, 2.0 * size, 2.0 * size);
+            let press = if t.held { 0.25 } else { 0.0 };
+            ui.raised(body, size, full.to(Ink::hex(0x000000, 1.0), press));
             if t.clicked {
                 self.after = Some(what);
             }
         }
     }
 
+    /// The menu and the sheet, for a window of this size.
+    pub fn places(&self, w: f32, h: f32) -> (Rect, Rect) {
+        let look = &self.now.config.look;
+        let (right, menu) = (look.panel_side == Side::Right, look.panel_menu);
+        let sheet = Rect::new(
+            if right { EDGE } else { menu },
+            TOP,
+            w - menu - EDGE,
+            h - TOP - EDGE,
+        );
+        let side = Rect::new(if right { w - menu } else { 0.0 }, 0.0, menu, h);
+        (side, sheet)
+    }
+
+    /// The line between the menu and the sheet, which can be dragged.
+    fn divider(&mut self, ui: &mut Ui, w: f32, sheet: Rect) {
+        let right = self.now.config.look.panel_side == Side::Right;
+        let x = if right { sheet.right() } else { sheet.x };
+        let key = id("divisa");
+        let t = ui.touch(key, Rect::new(x - 4.0, sheet.y, 8.0, sheet.h));
+        self.on_divider = t.hover || t.held;
+        if t.held
+            && let Some((m, _)) = ui.input.mouse
+        {
+            let want = if right { w - m } else { m };
+            let (lo, hi) = config::Look::MENU;
+            self.now.config.look.panel_menu = want.clamp(lo, hi).round();
+        }
+        let k = ui.follow(key, self.on_divider as u8 as f32, 0.14);
+        let line = Rect::new(x - 1.0, sheet.mid() - 22.0, 2.0, 44.0);
+        ui.fill(line, 1.0, ui.pal.mark.fade(k));
+        // Kept at once: it is about this window, there is nothing to apply.
+        let width = self.now.config.look.panel_menu;
+        if !t.held && self.saved.config.look.panel_menu != width {
+            self.saved.config.look.panel_menu = width;
+            if let Err(e) = self.saved.config.save() {
+                kraken_core::error!("painel: não guardou a largura do menu ({e})");
+            }
+        }
+    }
+
+    /// Live glass under the window.
+    pub fn glass(&self) -> bool {
+        self.now.config.power.blur && self.can_glass
+    }
+
     fn sidebar(&mut self, ui: &mut Ui, side: Rect, right: bool) {
         self.window_buttons(ui, side, right);
         let p = ui.pal;
-        octopus(ui, side.x + side.w / 2.0 - 26.0, 50.0, 4.0, p.text);
-        let name = Rect::new(side.x, 109.0, side.w, 20.0);
-        ui.text(
-            name,
-            "Configurações do Kraken",
-            Font::Strong,
+        octopus(
+            ui,
+            (side.x + side.w / 2.0 - 6.5 * LOGO).round(),
+            TOP + 12.0,
+            LOGO,
             p.text,
-            Align::Center,
         );
-
         let (x, w) = (side.x + 22.0, side.w - 40.0);
-        let mut y = 146.0;
+        let mut y = TOP + 98.0;
         let soon = [("Barra superior", '\u{E90E}'), ("Janelas", '\u{E7C4}')];
         for (page, label, glyph) in Page::ALL {
             if matches!(page, Page::Dock | Page::About) {
@@ -507,7 +554,8 @@ impl App {
             let k = ui.follow(key, on as u8 as f32, 0.16);
             let h = ui.follow(id((key, 1)), t.hover as u8 as f32, 0.12);
             let rest = p.dim.to(p.text, h * 0.6);
-            ui.icon(Rect::new(x, y, 18.0, 30.0), glyph, rest.to(p.accent, k));
+            let at = Rect::new(x, y, 18.0, 30.0);
+            ui.icon(at, glyph, rest.to(p.text, k), p.mark, false);
             let font = if on { Font::Strong } else { Font::Body };
             let text = Rect::new(x + 29.0, y, w - 29.0, 30.0);
             ui.text(text, label, font, rest.to(p.text, k), Align::Left);
@@ -516,17 +564,8 @@ impl App {
                 for (i, (label, glyph)) in soon.into_iter().enumerate() {
                     let r = Rect::new(x, y, w, 30.0);
                     let at = Rect::new(x, y, 18.0, 30.0);
-                    if i == 0 {
-                        // The dock's picture upside down: a bar at the top.
-                        let mid = (at.x + 9.0, at.mid()).into_vector();
-                        let turn = windows_numerics::Matrix3x2::rotation_around(180.0, mid);
-                        unsafe { ui.ctx.SetTransform(&turn) };
-                    }
-                    ui.icon(at, glyph, p.off);
-                    unsafe {
-                        ui.ctx
-                            .SetTransform(&windows_numerics::Matrix3x2::identity())
-                    };
+                    // The taskbar's picture upside down: a bar at the top.
+                    ui.icon(at, glyph, p.off, p.mark.fade(0.45), i == 0);
                     let text = Rect::new(x + 29.0, y, w - 29.0, 30.0);
                     ui.text(text, label, Font::Body, p.off, Align::Left);
                     ui.text(r, "breve", Font::Small, p.off, Align::Right);
@@ -593,7 +632,7 @@ impl App {
             let t = ui.touch(id("voltar"), r);
             let k = ui.follow(id("voltar"), t.hover as u8 as f32, 0.12);
             ui.fill(r, 7.0, p.control.fade(k));
-            ui.icon(r, '\u{E72B}', p.text);
+            ui.icon(r, '\u{E72B}', p.text, p.mark, false);
             title = Rect::new(x + 30.0, y, w - 30.0, 30.0);
             if t.clicked {
                 self.sub = None;
@@ -613,8 +652,8 @@ impl App {
         } else {
             let about = match self.sub {
                 None => self.page.about(),
-                Some(Sub::Muted) => "Os marcados não pulam nem pulsam na dock.",
-                Some(Sub::Hidden) => "Os marcados não aparecem na dock, nem abertos.",
+                Some(Sub::Muted) => "Os marcados não pulam nem pulsam na barra de tarefas.",
+                Some(Sub::Hidden) => "Os marcados não aparecem na barra de tarefas, nem abertos.",
                 Some(Sub::Pins) => "Arraste para mudar a ordem.",
                 _ => "",
             };
@@ -838,7 +877,7 @@ impl App {
             (Key::Panel, "Abrir este painel", "", k.panel),
             (
                 Key::Show,
-                "Mostrar a dock",
+                "Mostrar a barra de tarefas",
                 "Ela sobe por uns segundos na tela do mouse",
                 k.show_dock,
             ),
@@ -862,8 +901,8 @@ impl App {
         }
         let r = f.row(
             ui,
-            "Abrir os apps da dock com Win + 1 a 9",
-            "Com Shift, abre mais uma janela",
+            "Abrir os apps com Win + 1 a 9",
+            "Na ordem da barra de tarefas; com Shift, abre mais uma janela",
         );
         ui.switch("numeros", r, &mut self.now.config.keys.numbers);
     }
@@ -872,8 +911,8 @@ impl App {
         let p = &mut self.now.config.power;
         let r = f.row(
             ui,
-            "Desfoque atrás da dock",
-            "Desligado, a dock e os menus ficam com uma cor lisa",
+            "Vidro com desfoque",
+            "Na barra de tarefas, nos menus e neste painel",
         );
         ui.switch("desfoque", r, &mut p.blur);
         let r = f.row(
@@ -933,11 +972,12 @@ impl App {
     }
 
     fn dock(&mut self, ui: &mut Ui, f: &mut Flow) {
+        let accent = self.shade(self.light());
         let d = &mut self.now.config.dock;
         let mut open = None;
         match self.tab {
             0 => {
-                let r = f.row(ui, "Tamanho da dock", "");
+                let r = f.row(ui, "Tamanho da barra", "");
                 ui.slider("altura", r, (42.0, 130.0), 1.0, " px", &mut d.height);
                 if ui.is_active(id(("barra", "altura"))) {
                     // A smaller dock brings the icons along.
@@ -965,9 +1005,9 @@ impl App {
                 let r = f.row(ui, "Pular quando um app abre", "");
                 ui.switch("pulo ao abrir", r, &mut d.hop_on_open);
                 let r = f.row(ui, "Espera para aparecer", "Com o mouse na borda da tela");
-                ui.slider("aparecer", r, (0.0, 1000.0), 20.0, " ms", &mut d.show_delay);
+                ui.slider("aparecer", r, (0.0, 1000.0), 10.0, " ms", &mut d.show_delay);
                 let r = f.row(ui, "Espera para esconder", "Depois que o mouse sai");
-                ui.slider("esconder", r, (0.0, 2000.0), 20.0, " ms", &mut d.hide_delay);
+                ui.slider("esconder", r, (0.0, 1000.0), 10.0, " ms", &mut d.hide_delay);
             }
             2 => {
                 let r = f.row(
@@ -983,37 +1023,46 @@ impl App {
                 let r = f.row(ui, "App em foco", "");
                 let shapes = [(true, "Traço"), (false, "Bolinha")];
                 ui.choice("foco", r, &shapes, &mut d.dash);
-                for (title, auto, c, what) in [
+                let white = Rgb(255, 255, 255);
+                for (title, usual, c, what) in [
                     (
                         "Cor dos apps abertos",
-                        "Do tema",
+                        Tint::Theme,
                         &mut d.dot_color,
                         Paint::Dot,
                     ),
                     (
                         "Cor do app em foco",
-                        "Do Windows",
+                        Tint::Accent,
                         &mut d.front_color,
                         Paint::Front,
                     ),
                 ] {
-                    let mut r = f.row(ui, title, "");
-                    if let Some(now) = *c {
-                        let (rest, clicked) = ui.swatch(title, r, &now.to_string(), now);
-                        if clicked {
+                    let before = c.unwrap_or(usual);
+                    let own = match before {
+                        Tint::Own(c) => c,
+                        Tint::Accent => accent,
+                        Tint::Theme => white,
+                    };
+                    let mut now = before;
+                    let ways = [
+                        (Tint::Theme, "Do tema"),
+                        (Tint::Accent, "Do Windows"),
+                        (Tint::Own(own), "Escolher"),
+                    ];
+                    let r = f.row(ui, title, "");
+                    ui.choice(title, r, &ways, &mut now);
+                    if now != before {
+                        *c = Some(now);
+                        if matches!(now, Tint::Own(_)) {
                             open = Some(Sub::Color(what));
                         }
-                        r = rest;
-                        if ui.button(title, r, auto).1 {
-                            *c = None;
-                        }
-                    } else {
-                        let (rest, clicked) = ui.button(title, r, "Escolher");
-                        if clicked {
-                            *c = Some(Rgb(255, 255, 255));
+                    }
+                    if let Tint::Own(own) = now {
+                        let r = f.row(ui, "Cor escolhida", "");
+                        if ui.swatch(title, r, &own.to_string(), own).1 {
                             open = Some(Sub::Color(what));
                         }
-                        ui.note(rest, auto);
                     }
                 }
             }
@@ -1074,11 +1123,11 @@ impl App {
                 }
             }
             _ => {
-                let r = f.row(ui, "Fixados", "Ficam na dock mesmo fechados");
+                let r = f.row(ui, "Fixados", "Ficam na barra de tarefas mesmo fechados");
                 if ui.button("fixados", r, "Organizar").1 {
                     open = Some(Sub::Pins);
                 }
-                let r = f.row(ui, "Ocultos", "Nunca aparecem na dock");
+                let r = f.row(ui, "Ocultos", "Nunca aparecem na barra de tarefas");
                 if ui.button("ocultos", r, &count(d.hidden.len())).1 {
                     open = Some(Sub::Hidden);
                 }
@@ -1103,7 +1152,7 @@ impl App {
     fn about(&mut self, ui: &mut Ui, f: &mut Flow) {
         let r = f.row(ui, "Kraken", "");
         ui.note(r, kraken_core::VERSION);
-        let r = f.row(ui, "Dock", "");
+        let r = f.row(ui, "Barra de tarefas", "");
         ui.note(r, kraken_dock::VERSION);
         let r = f.row(ui, "Painel", "");
         ui.note(r, env!("CARGO_PKG_VERSION"));
@@ -1146,14 +1195,17 @@ impl App {
 
     fn color(&self, what: Paint) -> Rgb {
         let (a, d) = (&self.now.config.alerts, &self.now.config.dock);
-        let white = Rgb(255, 255, 255);
+        let own = |t: Option<Tint>| match t {
+            Some(Tint::Own(c)) => c,
+            _ => Rgb(255, 255, 255),
+        };
         match what {
             Paint::Message => a.message,
             Paint::Action => a.action,
             Paint::Error => a.error,
             Paint::Progress => a.progress,
-            Paint::Dot => d.dot_color.unwrap_or(white),
-            Paint::Front => d.front_color.unwrap_or(white),
+            Paint::Dot => own(d.dot_color),
+            Paint::Front => own(d.front_color),
             Paint::Accent => self.now.accent.color,
         }
     }
@@ -1165,8 +1217,8 @@ impl App {
             Paint::Action => config.alerts.action = c,
             Paint::Error => config.alerts.error = c,
             Paint::Progress => config.alerts.progress = c,
-            Paint::Dot => config.dock.dot_color = Some(c),
-            Paint::Front => config.dock.front_color = Some(c),
+            Paint::Dot => config.dock.dot_color = Some(Tint::Own(c)),
+            Paint::Front => config.dock.front_color = Some(Tint::Own(c)),
             Paint::Accent => self.now.accent.color = c,
         }
     }
@@ -1291,7 +1343,7 @@ impl App {
     /// Picture and name of a program at the left of a row.
     fn program(&mut self, ui: &Ui, r: Rect, exe: &str) {
         if !self.pictures.contains_key(exe) {
-            let mut img: Image = self.icons.get(exe, 48).clone();
+            let mut img = Image::clone(self.icons.get(exe, 48));
             gpu::premultiply(&mut img);
             if let Ok(b) = gpu::upload(&ui.ctx, img.w, img.h, &img.px) {
                 self.pictures.insert(exe.into(), b);
@@ -1334,7 +1386,8 @@ impl App {
     fn arrange_pins(&mut self, ui: &mut Ui, f: &mut Flow) {
         if self.now.pins.is_empty() {
             let r = f.row(ui, "", "");
-            let text = "Nenhum ainda. Na dock, clique com o botão direito no app e em Fixar.";
+            let text =
+                "Nenhum ainda. Na barra de tarefas, clique com o botão direito no app e em Fixar.";
             ui.text(r, text, Font::Body, ui.pal.dim, Align::Left);
         }
         let mut change = None;
@@ -1381,7 +1434,10 @@ fn count(n: usize) -> String {
 fn news(ui: &Ui, f: &mut Flow) {
     const FILES: [(&str, &str); 3] = [
         ("Kraken", include_str!("../../../CHANGELOG.md")),
-        ("Dock", include_str!("../../../tentacles/dock/CHANGELOG.md")),
+        (
+            "Barra de tarefas",
+            include_str!("../../../tentacles/dock/CHANGELOG.md"),
+        ),
         ("Painel", include_str!("../CHANGELOG.md")),
     ];
     for (name, text) in FILES {
@@ -1443,18 +1499,5 @@ fn octopus(ui: &Ui, x: f32, y: f32, dot: f32, c: Ink) {
             }
         }
         ui.ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    }
-}
-
-trait IntoVector {
-    fn into_vector(self) -> windows_numerics::Vector2;
-}
-
-impl IntoVector for (f32, f32) {
-    fn into_vector(self) -> windows_numerics::Vector2 {
-        windows_numerics::Vector2 {
-            x: self.0,
-            y: self.1,
-        }
     }
 }

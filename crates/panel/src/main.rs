@@ -17,12 +17,12 @@ use std::time::Instant;
 use app::{After, App, Page};
 use kraken_core::error;
 use kraken_core::win::WideStr;
+use kraken_dock::glass::{CALM, Composer, Glass, Inner};
 use kraken_dock::gpu::{self, Gpu, WindowTarget};
 use ui::Ui;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -45,9 +45,17 @@ use windows::Win32::UI::Shell::{FileOpenDialog, FileSaveDialog, IFileDialog, SIG
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
-const CLASS: &str = "KrakenPainel";
-const SIZE: (f32, f32) = (820.0, 580.0);
-const SMALLEST: (f32, f32) = (760.0, 540.0);
+/// The version under test does not get in the way of the panel in use.
+fn class_name() -> WideStr {
+    WideStr::new(if kraken_dock::testing() {
+        "KrakenPainelTeste"
+    } else {
+        "KrakenPainel"
+    })
+}
+
+const SIZE: (f32, f32) = (840.0, 620.0);
+const SMALLEST: (f32, f32) = (780.0, 580.0);
 const TIMER: usize = 1;
 
 struct Window {
@@ -55,6 +63,10 @@ struct Window {
     scale: f32,
     gpu: Gpu,
     target: WindowTarget,
+    /// The window's glass, and the one of the sheet over it.
+    glass: Option<(Glass, Inner)>,
+    /// Keeps the Windows compositor working for this thread.
+    _composer: Option<Composer>,
     ui: Ui,
     app: App,
     last: Option<Instant>,
@@ -70,7 +82,7 @@ fn with<R>(f: impl FnOnce(&mut Window) -> R) -> Option<R> {
 }
 
 fn main() {
-    let class = WideStr::new(CLASS);
+    let class = class_name();
     // Only one panel: opening it again brings it to the front.
     unsafe {
         if let Ok(open) = FindWindowW(class.pcwstr(), None) {
@@ -99,7 +111,7 @@ fn main() {
 }
 
 fn open(page: Page, tab: usize) -> Result<()> {
-    let class = WideStr::new(CLASS);
+    let class = class_name();
     unsafe {
         let me = GetModuleHandleW(None)?;
         let icon = LoadIconW(
@@ -147,26 +159,28 @@ fn open(page: Page, tab: usize) -> Result<()> {
             Some(me.into()),
             None,
         )?;
-        let all = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
+        // Enough for Windows to give it a shadow, without painting anything under the glass.
+        let thin = MARGINS {
+            cyTopHeight: 1,
+            ..Default::default()
         };
-        DwmExtendFrameIntoClientArea(hwnd, &all)?;
-        let acrylic = DWMSBT_TRANSIENTWINDOW.0;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &acrylic as *const _ as *const _,
-            4,
-        );
+        DwmExtendFrameIntoClientArea(hwnd, &thin)?;
         keys::set_window(hwnd);
 
         let gpu = Gpu::new()?;
         let target = WindowTarget::new(&gpu, hwnd, w as u32, h as u32)?;
+        let composer = Composer::new()
+            .inspect_err(|e| error!("painel: sem vidro ({e})"))
+            .ok();
+        let glass = composer.as_ref().and_then(|c| {
+            let made = Glass::with(c, hwnd, CALM).and_then(|g| Ok((g.inner(c)?, g)));
+            made.inspect_err(|e| error!("painel: sem vidro ({e})"))
+                .ok()
+                .map(|(inner, g)| (g, inner))
+        });
         let ui = Ui::new(gpu::context(&gpu)?)?;
         let mut app = App::new(page, tab);
+        app.can_glass = glass.is_some();
         app.tick();
         WINDOW.with(|win| {
             *win.borrow_mut() = Some(Window {
@@ -174,6 +188,8 @@ fn open(page: Page, tab: usize) -> Result<()> {
                 scale,
                 gpu,
                 target,
+                glass,
+                _composer: composer,
                 ui,
                 app,
                 last: None,
@@ -204,7 +220,6 @@ fn frame() {
         let mut r = RECT::default();
         unsafe {
             let _ = GetClientRect(w.hwnd, &mut r);
-            w.app.maximized = IsZoomed(w.hwnd).as_bool();
             let dark = !w.app.light() as i32;
             let _ = DwmSetWindowAttribute(
                 w.hwnd,
@@ -221,6 +236,13 @@ fn frame() {
             now.duration_since(l).as_secs_f32().min(0.05)
         });
         let s = w.scale;
+        if let Some((glass, inner)) = &w.glass {
+            let (_, sheet) = w.app.places(r.right as f32 / s, r.bottom as f32 / s);
+            glass.set_opacity(w.app.glass() as u8 as f32);
+            let _ = glass.place(0.0, 0.0, r.right as f32, r.bottom as f32, 0.0);
+            let radius = app::SHEET_RADIUS * s;
+            let _ = inner.place(sheet.x * s, sheet.y * s, sheet.w * s, sheet.h * s, radius);
+        }
         let Window {
             target,
             ui,
@@ -424,6 +446,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             });
             LRESULT(found.unwrap_or(HTCLIENT) as isize)
         }
+        WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+            let on = with(|w| w.app.on_divider).unwrap_or(false);
+            let shape = if on { IDC_SIZEWE } else { IDC_ARROW };
+            unsafe {
+                SetCursor(LoadCursorW(None, shape).ok());
+            }
+            LRESULT(1)
+        }
         WM_MOUSEMOVE => {
             let p = point(lp);
             with(|w| {
@@ -441,7 +471,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             redraw();
             LRESULT(0)
         }
-        WM_MOUSELEAVE => {
+        WM_MOUSELEAVE if !kraken_dock::testing() => {
             with(|w| {
                 w.tracking = false;
                 if !w.ui.input.down {
