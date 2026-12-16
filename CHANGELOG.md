@@ -5,12 +5,15 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Barra de cima | 0.1.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.2.4 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Barra de tarefas | 1.3.1 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.4 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 
 ## 0.6.0-alpha (2026-12-16)
 - Tentáculo novo: barra de cima 0.1.0, ainda um esboço.
-- Barra de tarefas 1.2.4: divide o vidro, a placa de vídeo e o menu com a barra de cima.
+- Barra de tarefas 1.3.1: divide o vidro, a placa de vídeo e o menu com a barra de cima.
+
+## 0.5.6-alpha (2026-12-16)
+- Barra de tarefas 1.3.0: Reiniciar no menu do app.
 
 ## 0.5.5-alpha (2026-12-16)
 - Painel 0.2.4: borda da janela com cantos de 25 px.

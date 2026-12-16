@@ -80,6 +80,17 @@ pub fn windows_of(exe: &str) -> Vec<HWND> {
         .collect()
 }
 
+/// Processes with a window of the app, on any monitor.
+pub fn pids_of(exe: &str) -> Vec<u32> {
+    let mut pids: Vec<u32> = app_windows()
+        .into_iter()
+        .filter(|w| w.exe.eq_ignore_ascii_case(exe))
+        .map(|w| w.pid)
+        .collect();
+    pids.dedup();
+    pids
+}
+
 fn app_windows() -> Vec<AppWindow> {
     let mut list: Vec<HWND> = Vec::new();
     unsafe {
