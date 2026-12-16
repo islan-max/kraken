@@ -189,7 +189,7 @@ pub fn step() -> bool {
         let mut done = Vec::new();
         let mut i = 0;
         while i < v.len() {
-            let t = now.duration_since(v[i].start).as_secs_f32() / SECS;
+            let t = now.duration_since(v[i].start).as_secs_f32() * crate::settings::speed() / SECS;
             if t >= 1.0 {
                 done.push(v.remove(i));
             } else {

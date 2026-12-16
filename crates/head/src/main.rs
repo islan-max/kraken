@@ -68,7 +68,7 @@ fn main() {
     }
 
     info!(
-        "kraken {} iniciando (dock {})",
+        "kraken {} iniciando (barra de tarefas {})",
         env!("CARGO_PKG_VERSION"),
         kraken_dock::VERSION
     );

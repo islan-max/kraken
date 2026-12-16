@@ -189,7 +189,7 @@ pub struct Painter {
 }
 
 impl Painter {
-    fn new(gpu: &Gpu) -> Result<Self> {
+    pub fn new(gpu: &Gpu) -> Result<Self> {
         Ok(Painter {
             ctx: unsafe {
                 gpu.d2d
@@ -307,7 +307,7 @@ impl Shadow {
 }
 
 /// Makes a rounded rectangle see-through again.
-pub(crate) fn erase(ctx: &ID2D1DeviceContext, r: D2D_RECT_F, radius: f32) -> Result<()> {
+pub fn erase(ctx: &ID2D1DeviceContext, r: D2D_RECT_F, radius: f32) -> Result<()> {
     let shape = D2D1_ROUNDED_RECT {
         rect: r,
         radiusX: radius,
@@ -322,7 +322,7 @@ pub(crate) fn erase(ctx: &ID2D1DeviceContext, r: D2D_RECT_F, radius: f32) -> Res
 }
 
 /// A blurred black rounded rectangle, `spread` pixels inside a w x h picture (premultiplied).
-pub(crate) fn shadow_pixels(w: usize, h: usize, spread: usize, radius: f32) -> Vec<u8> {
+pub fn shadow_pixels(w: usize, h: usize, spread: usize, radius: f32) -> Vec<u8> {
     let sigma = SHADOW_SIGMA * spread as f32 / crate::render::SHADOW;
     let reach = (sigma * 3.0).ceil() as isize;
     let kernel: Vec<f32> = (-reach..=reach)
@@ -392,7 +392,8 @@ pub fn draw_offscreen(gpu: &Gpu, w: u32, h: u32, scene: &Scene) -> Result<Vec<u8
 }
 
 impl Painter {
-    fn frame(&mut self, target: &ID2D1Bitmap1, scene: &Scene) -> Result<()> {
+    /// Draws one scene into a bitmap.
+    pub fn frame(&mut self, target: &ID2D1Bitmap1, scene: &Scene) -> Result<()> {
         unsafe {
             self.ctx.SetTarget(target);
             self.ctx.BeginDraw();
@@ -516,7 +517,7 @@ pub struct Scene<'a> {
     pub glass: bool,
 }
 
-pub(crate) fn bitmap_props(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
+pub fn bitmap_props(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
     D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -530,12 +531,7 @@ pub(crate) fn bitmap_props(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTI
 }
 
 /// Premultiplied BGRA pixels to a GPU bitmap.
-pub(crate) fn upload(
-    ctx: &ID2D1DeviceContext,
-    w: usize,
-    h: usize,
-    px: &[u8],
-) -> Result<ID2D1Bitmap1> {
+pub fn upload(ctx: &ID2D1DeviceContext, w: usize, h: usize, px: &[u8]) -> Result<ID2D1Bitmap1> {
     unsafe {
         ctx.CreateBitmap(
             D2D_SIZE_U {
@@ -549,7 +545,7 @@ pub(crate) fn upload(
     }
 }
 
-pub(crate) fn premultiply(img: &mut Image) {
+pub fn premultiply(img: &mut Image) {
     for p in img.px.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         for c in &mut p[..3] {
@@ -558,7 +554,7 @@ pub(crate) fn premultiply(img: &mut Image) {
     }
 }
 
-pub(crate) fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F {
         left: x,
         top: y,
@@ -568,7 +564,7 @@ pub(crate) fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
 }
 
 /// Our colours are BGR (like the pixels); Direct2D wants RGB.
-pub(crate) fn color(c: [u8; 3], a: f32) -> D2D1_COLOR_F {
+pub fn color(c: [u8; 3], a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: c[2] as f32 / 255.0,
         g: c[1] as f32 / 255.0,
@@ -577,7 +573,7 @@ pub(crate) fn color(c: [u8; 3], a: f32) -> D2D1_COLOR_F {
     }
 }
 
-pub(crate) fn solid(ctx: &ID2D1DeviceContext, c: [u8; 3], a: f32) -> Result<ID2D1SolidColorBrush> {
+pub fn solid(ctx: &ID2D1DeviceContext, c: [u8; 3], a: f32) -> Result<ID2D1SolidColorBrush> {
     unsafe { ctx.CreateSolidColorBrush(&color(c, a), None) }
 }
 
@@ -586,7 +582,7 @@ fn mark(ctx: &ID2D1DeviceContext, k: &Mark, at: (f32, f32), m: &Metrics, t: &The
     if k.width < 0.3 {
         return Ok(());
     }
-    let u = m.icon as f32 / 48.0;
+    let u = m.u;
     let (w, h) = (k.width * u, k.height * u);
     let left = at.0 - w / 2.0;
     let pill = |x: f32, w: f32, grow: f32, c: [u8; 3], a: f32| -> Result<()> {

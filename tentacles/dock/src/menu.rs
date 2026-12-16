@@ -1,7 +1,7 @@
 //! The right-click menu: the same glass, thin line and shadow of the dock, quick actions as a
 //! row of icons on top and the rest as a list, one icon per line. The icons are glyphs of the
 //! font that Windows 11 uses for its own ("Segoe Fluent Icons"), all of the same size and
-//! made as thick as the text: one soft blue for the actions, grey for the rest and red for what
+//! made as thick as the text, in two colours: the text's and the Windows accent; all red for what
 //! can lose work; the app's own tasks get the app's icon. It rises in line by line, and the
 //! highlight fades softly from one line to the next.
 
@@ -9,20 +9,19 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use kraken_core::win::WideStr;
-use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
     D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
-    ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory, ID2D1PathGeometry, ID2D1RenderTarget,
+    ID2D1Bitmap1, ID2D1DeviceContext, ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG_WEIGHT, DWRITE_FONT_AXIS_VALUE,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_GLYPH_OFFSET, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontFace,
-    IDWriteTextFormat, IDWriteTextFormat3, IDWriteTextLayout,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextFormat3, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -32,9 +31,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Interface, Result, w};
+use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::duo::{Duo, Glyphs, readable};
 use crate::glass::{Composer, Glass};
 use crate::gpu::{self, Gpu, WindowTarget, color, premultiply, rect, solid, upload};
 use crate::icons::{self, Image};
@@ -54,15 +54,11 @@ pub mod glyph {
     pub const SETTINGS: char = '\u{E713}';
 }
 
-/// Colours (BGR) of the icons, for the dark theme; the light one gets them darker.
-pub mod tint {
-    pub const BLUE: [u8; 3] = [255, 200, 142];
-    pub const GREY: [u8; 3] = [226, 222, 218];
-    pub const RED: [u8; 3] = [112, 112, 255];
-}
+/// What can lose the user's work (BGR).
+const RED: [u8; 3] = [112, 112, 255];
 
 pub enum Icon {
-    Glyph(char, [u8; 3]),
+    Glyph(char),
     /// The icon of the app the menu is about.
     App,
 }
@@ -90,25 +86,30 @@ struct Look {
     veil_alpha: f32,
     rim_alpha: f32,
     text: [u8; 3],
-    /// How much of an icon's colour is left (the light theme needs darker ones).
-    tint: f32,
+    accent: [u8; 3],
+    danger: [u8; 3],
     line_alpha: f32,
     tile_alpha: f32,
+    /// Times that alpha at the top and at the bottom of a tile.
+    tile_shade: (f32, f32),
     hover_alpha: f32,
 }
 
 impl Look {
-    fn new(light: bool) -> Self {
+    fn new(light: bool, accent: [u8; 3]) -> Self {
+        let (accent, danger) = (readable(accent, light), readable(RED, light));
         if light {
             Look {
                 veil: [238, 238, 238],
                 veil_alpha: 0.72,
                 rim_alpha: 0.35,
                 text: [20, 20, 20],
-                tint: 0.62,
+                accent,
+                danger,
                 line_alpha: 0.1,
                 tile_alpha: 0.05,
-                hover_alpha: 0.13,
+                tile_shade: (0.8, 1.12),
+                hover_alpha: 0.104,
             }
         } else {
             Look {
@@ -116,22 +117,20 @@ impl Look {
                 veil_alpha: 0.6,
                 rim_alpha: 0.115,
                 text: [255, 255, 255],
-                tint: 1.0,
+                accent,
+                danger,
                 line_alpha: 0.1,
                 tile_alpha: 0.06,
-                hover_alpha: 0.18,
+                tile_shade: (1.3, 0.85),
+                hover_alpha: 0.144,
             }
         }
-    }
-
-    fn ink(&self, c: [u8; 3]) -> [u8; 3] {
-        c.map(|v| (v as f32 * self.tint) as u8)
     }
 }
 
 // Sizes in pixels, all times `u` (1 at 100% and 125%, like the dock).
-const ROW: f32 = 34.0;
-const TILE: f32 = 60.0;
+const ROW: f32 = 36.0;
+const TILE: f32 = 64.0;
 const TILE_GAP: f32 = 5.0;
 const SEP: f32 = 13.0;
 /// Space between the quick actions and the list.
@@ -139,15 +138,15 @@ const AFTER_TILES: f32 = 4.0;
 const PAD: f32 = 7.0;
 /// Space from the edge of a line to its icon, and from the icon to the text.
 const INSET: f32 = 11.0;
-const ICON: f32 = 17.0;
-const APP: f32 = 20.0;
+const ICON: f32 = 20.0;
+const APP: f32 = 21.0;
 const ICON_GAP: f32 = 12.0;
 const RADIUS: f32 = 18.0;
-const FONT: f32 = 14.0;
+const FONT: f32 = 15.0;
 /// Text 10% thicker than normal, and what is added to the lines of the icons to match it.
 const WEIGHT: f32 = 440.0;
-const THICKEN: f32 = 0.45;
-const MIN_WIDTH: f32 = 232.0;
+const THICKEN: f32 = 0.68;
+const MIN_WIDTH: f32 = 248.0;
 /// Space between the menu and the dock.
 const ABOVE: f32 = 12.0;
 const SHADOW: f32 = 30.0;
@@ -181,7 +180,7 @@ struct Spot {
 }
 
 enum Picture {
-    Glyph(ID2D1PathGeometry, [u8; 3]),
+    Glyph(Duo),
     App,
 }
 
@@ -216,9 +215,7 @@ struct Fonts {
     dw: IDWriteFactory,
     text: IDWriteTextFormat,
     tile: IDWriteTextFormat,
-    /// Outlines of the icon font, and what makes shapes out of them.
-    face: IDWriteFontFace,
-    factory: ID2D1Factory,
+    glyphs: Glyphs,
 }
 
 impl Fonts {
@@ -248,24 +245,10 @@ impl Fonts {
                 Ok(f)
             };
             let words = "Segoe UI Variable Text";
-            let mut fonts = None;
-            dw.GetSystemFontCollection(&mut fonts, false)?;
-            let fonts = fonts.ok_or(E_FAIL)?;
-            let (mut at, mut found) = (0, false.into());
-            fonts.FindFamilyName(w!("Segoe Fluent Icons"), &mut at, &mut found)?;
-            let face = fonts
-                .GetFontFamily(at)?
-                .GetFirstMatchingFont(
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    DWRITE_FONT_STYLE_NORMAL,
-                )?
-                .CreateFontFace()?;
             Ok(Fonts {
                 text: make(words, FONT, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 tile: make(words, FONT, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-                face,
-                factory: ctx.GetFactory()?,
+                glyphs: Glyphs::new(ctx)?,
                 dw,
             })
         }
@@ -284,33 +267,10 @@ impl Fonts {
 
     /// The icon as a shape centred on (0, 0), so that its lines can be made thicker.
     fn picture(&self, icon: Icon, u: f32) -> Result<Picture> {
-        let Icon::Glyph(c, tint) = icon else {
-            return Ok(Picture::App);
-        };
-        unsafe {
-            let (code, mut index) = (c as u32, 0u16);
-            self.face.GetGlyphIndices(&code, 1, &mut index)?;
-            let outline = self.factory.CreatePathGeometry()?;
-            let sink = outline.Open()?;
-            let size = ICON * u;
-            // The icons fill their em square, standing on the base line.
-            let centre = DWRITE_GLYPH_OFFSET {
-                advanceOffset: -size / 2.0,
-                ascenderOffset: -size / 2.0,
-            };
-            self.face.GetGlyphRunOutline(
-                size,
-                &index,
-                None,
-                Some(&centre),
-                1,
-                false,
-                false,
-                &sink,
-            )?;
-            sink.Close()?;
-            Ok(Picture::Glyph(outline, tint))
-        }
+        Ok(match icon {
+            Icon::Glyph(c) => Picture::Glyph(self.glyphs.cut(c, ICON * u)?),
+            Icon::App => Picture::App,
+        })
     }
 
     fn width(&self, text: &str, format: &IDWriteTextFormat) -> Result<f32> {
@@ -406,7 +366,7 @@ fn arrange(
 pub fn show(
     gpu: &Gpu,
     composer: Option<&Composer>,
-    light: bool,
+    (light, accent): (bool, [u8; 3]),
     u: f32,
     anchor: (i32, i32),
     mon: RECT,
@@ -467,7 +427,7 @@ pub fn show(
             h,
             margin,
             u,
-            look: Look::new(light),
+            look: Look::new(light, accent),
             ctx,
             win,
         })
@@ -682,15 +642,34 @@ fn redraw() {
             for s in spots.iter().filter(|s| s.tile) {
                 let shape = rounded(o + s.x, o + s.y, s.w, s.h, corner);
                 let a = look.tile_alpha * ease(*shown / LINE_TAKES);
-                ctx.FillRoundedRectangle(&shape, &solid(&ctx, look.text, a)?);
+                // Shaded inside, from the top down, and with a lighter edge: it reads as a button.
+                let shade = |by: f32| color(look.text, a * by);
+                let (top, bottom) = look.tile_shade;
+                let stops = [(0.0, shade(top)), (1.0, shade(bottom))]
+                    .map(|(position, color)| D2D1_GRADIENT_STOP { position, color });
+                let stops = ctx
+                    .cast::<ID2D1RenderTarget>()?
+                    .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+                let down = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2 { x: 0.0, y: o + s.y },
+                    endPoint: Vector2 {
+                        x: 0.0,
+                        y: o + s.y + s.h,
+                    },
+                };
+                let body = ctx.CreateLinearGradientBrush(&down, None, &stops)?;
+                ctx.FillRoundedRectangle(&shape, &body);
+                let edge = rounded(o + s.x + 0.5, o + s.y + 0.5, s.w - 1.0, s.h - 1.0, corner);
+                ctx.DrawRoundedRectangle(
+                    &edge,
+                    &solid(&ctx, [255, 255, 255], a * 0.35)?,
+                    1.0,
+                    None,
+                );
             }
             // The highlight stays in its place: one line lights up while the other goes out.
             for s in spots.iter().filter(|s| s.lit > 0.0) {
-                let c = if s.danger {
-                    look.ink(tint::RED)
-                } else {
-                    look.text
-                };
+                let c = if s.danger { look.danger } else { look.text };
                 let shape = rounded(o + s.x, o + s.y, s.w, s.h, corner);
                 ctx.FillRoundedRectangle(&shape, &solid(&ctx, c, look.hover_alpha * s.lit)?);
             }
@@ -715,8 +694,14 @@ fn redraw() {
                 };
                 let grow = 1.0 + GROW * s.lit;
                 match &s.icon {
-                    Picture::Glyph(shape, c) => {
-                        let brush = solid(&ctx, look.ink(*c), here)?;
+                    Picture::Glyph(duo) => {
+                        let (base, accent) = if s.danger {
+                            (look.danger, look.danger)
+                        } else {
+                            (look.text, look.accent)
+                        };
+                        let base = solid(&ctx, base, here)?.into();
+                        let accent = solid(&ctx, accent, here)?.into();
                         ctx.SetTransform(&Matrix3x2 {
                             m11: grow,
                             m12: 0.0,
@@ -725,8 +710,7 @@ fn redraw() {
                             m31: cx,
                             m32: cy,
                         });
-                        ctx.FillGeometry(shape, &brush, None);
-                        ctx.DrawGeometry(shape, &brush, THICKEN * u, None);
+                        duo.draw(&ctx, &base, &accent, THICKEN * u);
                         ctx.SetTransform(&Matrix3x2::identity());
                     }
                     Picture::App => {
@@ -744,11 +728,7 @@ fn redraw() {
                         }
                     }
                 }
-                let words = if s.danger {
-                    look.ink(tint::RED)
-                } else {
-                    look.text
-                };
+                let words = if s.danger { look.danger } else { look.text };
                 if s.tile {
                     draw(x, y + s.h * 0.58, &s.text, words, here)?;
                 } else {
