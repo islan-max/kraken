@@ -2,6 +2,8 @@
 //! only when it changes (the same way MyDockFinder and the Windows acrylic do it). The effect
 //! is ours, so colours and corners are free.
 
+use std::cell::Cell;
+
 use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Graphics::Effects::{
     IGraphicsEffect, IGraphicsEffect_Impl, IGraphicsEffectSource, IGraphicsEffectSource_Impl,
@@ -12,7 +14,7 @@ use windows::UI::Composition::{
     CompositionBrush, CompositionEffectSourceParameter, Compositor, RectangleClip, SpriteVisual,
 };
 use windows::Win32::Foundation::{E_BOUNDS, E_NOTIMPL, HWND};
-use windows::Win32::Graphics::Direct2D::CLSID_D2D1Saturation;
+use windows::Win32::Graphics::Direct2D::{CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::Graphics::Direct2D::{
@@ -24,7 +26,12 @@ use windows::Win32::System::WinRT::{
 use windows_core::{GUID, HSTRING, Interface, PCWSTR, Result, h, implement};
 use windows_numerics::{Vector2, Vector3};
 
-const SATURATION: f32 = 1.8;
+/// How strong the colours behind the glass get: the taskbar is small and can be vivid, a whole
+/// window is calmer.
+const VIVID: f32 = 1.8;
+pub const CALM: f32 = 1.25;
+/// How much the second layer blurs what the first one already did.
+const DEEPER: f32 = 24.0;
 
 /// What the effect reads. The compositor keeps its address without holding it, so it has to
 /// live as long as the effect.
@@ -34,9 +41,16 @@ struct Source(IGraphicsEffectSource);
 unsafe impl Send for Source {}
 unsafe impl Sync for Source {}
 
-/// The saturation effect, described the way the compositor asks for it.
+#[derive(Clone, Copy)]
+enum Kind {
+    Saturation(f32),
+    Blur,
+}
+
+/// An effect, described the way the compositor asks for it.
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
 struct Effect {
+    kind: Kind,
     source: Source,
 }
 
@@ -55,7 +69,10 @@ impl IGraphicsEffect_Impl for Effect_Impl {
 
 impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
     fn GetEffectId(&self) -> Result<GUID> {
-        Ok(CLSID_D2D1Saturation)
+        Ok(match self.kind {
+            Kind::Saturation(_) => CLSID_D2D1Saturation,
+            Kind::Blur => CLSID_D2D1GaussianBlur,
+        })
     }
     fn GetNamedPropertyMapping(
         &self,
@@ -66,13 +83,19 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
         Err(E_NOTIMPL.into())
     }
     fn GetPropertyCount(&self) -> Result<u32> {
-        Ok(1)
+        Ok(match self.kind {
+            Kind::Saturation(_) => 1,
+            Kind::Blur => 3,
+        })
     }
     fn GetProperty(&self, i: u32) -> Result<IPropertyValue> {
-        if i > 0 {
-            return Err(E_BOUNDS.into());
+        match (self.kind, i) {
+            (Kind::Saturation(v), 0) => PropertyValue::CreateSingle(v)?.cast(),
+            (Kind::Blur, 0) => PropertyValue::CreateSingle(DEEPER)?.cast(),
+            // Balanced quality, and nothing dark coming in from outside the edges.
+            (Kind::Blur, 1 | 2) => PropertyValue::CreateUInt32(1)?.cast(),
+            _ => Err(E_BOUNDS.into()),
         }
-        PropertyValue::CreateSingle(SATURATION)?.cast()
     }
     fn GetSource(&self, _: u32) -> Result<IGraphicsEffectSource> {
         Ok(self.source.0.clone())
@@ -105,12 +128,20 @@ impl Composer {
     }
     /// What is behind the window, already blurred by Windows, with stronger colours. Fitted to
     /// MyDockFinder over the same screen (2.8% off); the veil over it is in render.rs.
-    fn brush(&self) -> Result<CompositionBrush> {
+    fn brush(&self, saturation: f32, deeper: bool) -> Result<CompositionBrush> {
         let source = CompositionEffectSourceParameter::Create(SOURCE)?.cast()?;
-        let effect: IGraphicsEffect = Effect {
+        let mut effect: IGraphicsEffect = Effect {
+            kind: Kind::Saturation(saturation),
             source: Source(source),
         }
         .into();
+        if deeper {
+            effect = Effect {
+                kind: Kind::Blur,
+                source: Source(effect.cast()?),
+            }
+            .into();
+        }
         let brush = self
             .compositor
             .CreateEffectFactory(&effect)?
@@ -125,10 +156,46 @@ pub struct Glass {
     _target: DesktopWindowTarget,
     panel: SpriteVisual,
     clip: RectangleClip,
+    /// Where it was last put.
+    at: Cell<[f32; 5]>,
+}
+
+/// A second piece of glass over the first, blurred once more.
+pub struct Inner {
+    panel: SpriteVisual,
+    clip: RectangleClip,
+}
+
+impl Inner {
+    /// In pixels of the window.
+    pub fn place(&self, x: f32, y: f32, w: f32, h: f32, r: f32) -> Result<()> {
+        place(&self.panel, &self.clip, (x, y, w, h), r)
+    }
+}
+
+fn place(
+    panel: &SpriteVisual,
+    clip: &RectangleClip,
+    (x, y, w, h): (f32, f32, f32, f32),
+    r: f32,
+) -> Result<()> {
+    panel.SetOffset(Vector3 { x, y, z: 0.0 })?;
+    panel.SetSize(Vector2 { x: w, y: h })?;
+    clip.SetRight(w)?;
+    clip.SetBottom(h)?;
+    let r = Vector2 { x: r, y: r };
+    clip.SetTopLeftRadius(r)?;
+    clip.SetTopRightRadius(r)?;
+    clip.SetBottomLeftRadius(r)?;
+    clip.SetBottomRightRadius(r)
 }
 
 impl Glass {
     pub fn new(c: &Composer, hwnd: HWND) -> Result<Self> {
+        Glass::with(c, hwnd, VIVID)
+    }
+
+    pub fn with(c: &Composer, hwnd: HWND, saturation: f32) -> Result<Self> {
         unsafe {
             let on = 1i32;
             DwmSetWindowAttribute(
@@ -140,7 +207,7 @@ impl Glass {
             let interop: ICompositorDesktopInterop = c.compositor.cast()?;
             let target = interop.CreateDesktopWindowTarget(hwnd, false)?;
             let panel = c.compositor.CreateSpriteVisual()?;
-            panel.SetBrush(&c.brush()?)?;
+            panel.SetBrush(&c.brush(saturation, false)?)?;
             let clip = c.compositor.CreateRectangleClip()?;
             panel.SetClip(&clip)?;
             target.SetRoot(&panel)?;
@@ -148,20 +215,27 @@ impl Glass {
                 _target: target,
                 panel,
                 clip,
+                at: Cell::default(),
             })
         }
     }
     /// Rounded rectangle of the window covered by glass.
     pub fn place(&self, x: f32, y: f32, w: f32, h: f32, r: f32) -> Result<()> {
-        self.panel.SetOffset(Vector3 { x, y, z: 0.0 })?;
-        self.panel.SetSize(Vector2 { x: w, y: h })?;
-        self.clip.SetRight(w)?;
-        self.clip.SetBottom(h)?;
-        let r = Vector2 { x: r, y: r };
-        self.clip.SetTopLeftRadius(r)?;
-        self.clip.SetTopRightRadius(r)?;
-        self.clip.SetBottomLeftRadius(r)?;
-        self.clip.SetBottomRightRadius(r)
+        let at = [x, y, w, h, r];
+        if self.at.replace(at) == at {
+            return Ok(());
+        }
+        place(&self.panel, &self.clip, (x, y, w, h), r)
+    }
+
+    /// Glass over this glass, for a whole window.
+    pub fn inner(&self, c: &Composer) -> Result<Inner> {
+        let panel = c.compositor.CreateSpriteVisual()?;
+        panel.SetBrush(&c.brush(CALM, true)?)?;
+        let clip = c.compositor.CreateRectangleClip()?;
+        panel.SetClip(&clip)?;
+        self.panel.Children()?.InsertAtTop(&panel)?;
+        Ok(Inner { panel, clip })
     }
 
     /// 0 = invisible, 1 = whole.
