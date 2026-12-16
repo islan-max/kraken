@@ -81,6 +81,8 @@ const TIMER_PAUSED: usize = 10;
 /// While something grows or fades, and while only the bars of the sound move.
 const FRAME_MS: u32 = 10;
 const LIVE_MS: u32 = 33;
+/// How often the line of the music walks.
+const LINE_MS: u64 = 250;
 /// The mouse has to stay this long: passing by does not open it.
 const HOVER_MS: u32 = 160;
 const LEAVE_MS: u32 = 240;
@@ -172,6 +174,7 @@ pub enum Scene {
 pub enum Bubble {
     Cover,
     Recording,
+    Camera,
 }
 
 /// What matters the most now, and what goes to the bubble.
@@ -194,6 +197,8 @@ fn choose(
     let busy = matches!(scene, Scene::Alert(_) | Scene::Call);
     let bubble = if uses.screen.is_some() {
         Some(Bubble::Recording)
+    } else if uses.camera.is_some() {
+        Some(Bubble::Camera)
     } else {
         (music && busy).then_some(Bubble::Cover)
     };
@@ -223,6 +228,8 @@ struct State {
     region: Option<Shape>,
     frame: Instant,
     ticking: Option<u32>,
+    /// Only the bars of the music move; the rest was drawn at this time and is still right.
+    dancing: Option<Instant>,
     started: Instant,
 
     // What is going on.
@@ -330,6 +337,7 @@ impl Tentacle for Island {
             region: None,
             frame: now,
             ticking: None,
+            dancing: None,
             started: now,
             time: status::clock().1,
             media: None,
@@ -607,12 +615,23 @@ fn refresh() {
 
 /// Starts the frames.
 fn wake(st: &mut State) {
+    stop_dancing(st);
     if st.ticking != Some(FRAME_MS) {
         if st.ticking.is_none() {
             st.frame = Instant::now();
         }
         st.ticking = Some(FRAME_MS);
         unsafe { SetTimer(Some(st.hwnd), TIMER_FRAME, FRAME_MS, None) };
+    }
+}
+
+/// The island draws its own bars again.
+fn stop_dancing(st: &mut State) {
+    if st.dancing.take().is_some() {
+        paint(st);
+        if let Some(c) = &mut st.canvas {
+            c.stop_dancing();
+        }
     }
 }
 
@@ -655,7 +674,6 @@ fn tick(st: &mut State) {
         let now = st.lit.entry(h.act).or_insert(0.0);
         walk(now, (st.hover == Some(h.act)) as u8 as f32, 0.12);
     }
-    paint(st);
 
     let playing = st.media.as_ref().is_some_and(|m| m.playing);
     let live = st.visible
@@ -664,6 +682,21 @@ fn tick(st: &mut State) {
             Scene::Call => true,
             _ => st.bubble_shown > 0.0 && st.bubble == Some(Bubble::Recording),
         };
+    // Nothing but the music: Windows moves the bars, and the rest is drawn only for the time.
+    let music = matches!(st.scene, Scene::Music | Scene::Open(Page::Music));
+    let blinks = st.bubble_shown > 0.0 && st.bubble == Some(Bubble::Recording);
+    if music && live && !moving && !blinks {
+        let old = st.scene == Scene::Open(Page::Music);
+        let late = |t: Instant| old && t.elapsed() > Duration::from_millis(LINE_MS);
+        let again = st.dancing.is_none_or(late);
+        if again {
+            st.dancing = Some(Instant::now());
+        }
+        show(st, again);
+    } else {
+        stop_dancing(st);
+        paint(st);
+    }
     let next = if moving {
         Some(FRAME_MS)
     } else {
@@ -719,6 +752,11 @@ fn fit(st: &mut State, s: Shape) {
 }
 
 fn paint(st: &mut State) {
+    show(st, true);
+}
+
+/// Moves the bars, if they dance by themselves, and draws the island if `all`.
+fn show(st: &mut State, all: bool) {
     if !st.visible {
         return;
     }
@@ -751,6 +789,7 @@ fn paint(st: &mut State) {
         media: st.media.as_ref(),
         app: &st.app,
         bars: wave::levels(),
+        dancing: st.dancing.is_some(),
         load: st.load,
         voices: voices.map_or((0.0, 0.0), Voices::levels),
         muted: voices.is_some_and(Voices::muted),
@@ -772,11 +811,19 @@ fn paint(st: &mut State) {
         opacity: 1.0,
     };
     let Some(c) = st.canvas.as_mut() else { return };
-    match c.draw(&frame, &view) {
-        Ok(hits) => st.hits = hits,
+    let drawn = (|| {
+        // Before the island leaves their place empty, or they would blink.
+        if view.dancing {
+            c.dance(&st.scene, &view)?;
+        }
+        all.then(|| c.draw(&frame, &view)).transpose()
+    })();
+    match drawn {
+        Ok(hits) => st.hits = hits.unwrap_or(std::mem::take(&mut st.hits)),
         Err(e) => {
             info!("ilha: placa de vídeo reiniciada ({e})");
             st.canvas = None;
+            st.dancing = None;
             Gpu::forget();
         }
     }
@@ -899,7 +946,7 @@ fn alert_button() {
     match alert {
         // Through explorer, so that the browser never inherits the powers of kraken.
         Alert::Copied(Copied::Link(l)) if !l.contains('"') => {
-            actions::run_as_user("explorer.exe", &format!("\"{l}\""), "");
+            actions::ask_explorer(&format!("\"{l}\""));
         }
         Alert::Copied(Copied::Picture(_)) => {
             if let Some(path) = senses::save_picture(hwnd) {
@@ -912,8 +959,7 @@ fn alert_button() {
         }
         Alert::Saved(_) => {
             if let Some(p) = saved {
-                let args = format!("/select,\"{}\"", p.display());
-                actions::run_as_user("explorer.exe", &args, "");
+                actions::ask_explorer(&format!("/select,\"{}\"", p.display()));
             }
         }
         _ => {}
@@ -947,7 +993,7 @@ fn open_player() {
         Some(w) => actions::focus(w),
         // Hidden next to the clock, like Spotify: opening it again shows it.
         None => {
-            actions::run_as_user("explorer.exe", &format!(r"shell:AppsFolder\{id}"), "");
+            actions::ask_explorer(&format!(r"shell:AppsFolder\{id}"));
         }
     }
     close();
@@ -1321,6 +1367,7 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
         (Scene::Idle, None),
         (Scene::Music, None),
         (Scene::Music, Some(Bubble::Recording)),
+        (Scene::Idle, Some(Bubble::Camera)),
         (Scene::Call, Some(Bubble::Cover)),
         (Scene::Alert(device(true, Some(50))), Some(Bubble::Cover)),
         (Scene::Alert(device(false, None)), None),
@@ -1371,6 +1418,7 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
         media: Some(&media),
         app: "Spotify",
         bars: [0.9, 0.5, 1.0, 0.65, 0.35],
+        dancing: false,
         load: Load {
             cpu: 0.06,
             ram: 0.78,
@@ -1405,6 +1453,87 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
 mod tests {
     use super::*;
 
+    /// Processor time of this program, in milliseconds.
+    fn spent() -> f64 {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let [mut made, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+        let me = unsafe { GetCurrentProcess() };
+        unsafe { GetProcessTimes(me, &mut made, &mut ended, &mut kernel, &mut user) }.unwrap();
+        let ms = |t: FILETIME| (((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64) as f64;
+        (ms(kernel) + ms(user)) / 1e4
+    }
+
+    /// What a second of music costs: hearing it and drawing it, in a window nobody sees.
+    #[test]
+    #[ignore = "mede o tempo de verdade"]
+    fn what_music_costs() {
+        let before = spent();
+        wave::listen(true);
+        std::thread::sleep(Duration::from_secs(5));
+        wave::listen(false);
+        println!("ouvir: {:.1} ms por segundo", (spent() - before) / 5.0);
+        std::thread::sleep(Duration::from_millis(200));
+        let name = WideStr::new("STATIC");
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP,
+                name.pcwstr(),
+                name.pcwstr(),
+                WS_POPUP,
+                0,
+                0,
+                525,
+                250,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let mut canvas = Canvas::new(&Gpu::shared().unwrap(), Some(hwnd), 1.25).unwrap();
+        let media = media::sample();
+        for scene in [Scene::Music, Scene::Open(Page::Music)] {
+            let mut view = draw::View {
+                time: "12:00",
+                date: (3, 16, 12, 2026),
+                weather: None,
+                media: Some(&media),
+                app: "Spotify",
+                bars: [0.5; wave::BARS],
+                dancing: true,
+                load: Load::default(),
+                voices: (0.0, 0.0),
+                muted: false,
+                accent: [165, 203, 214],
+                pulse: 0.5,
+                lit: &HashMap::new(),
+            };
+            let frame = Frame {
+                shape: draw::shape(&scene),
+                scenes: [(&Scene::Idle, 0.0), (&scene, 1.0)],
+                bubble: None,
+                lifted: 0.0,
+                opacity: 1.0,
+            };
+            canvas.draw(&frame, &view).unwrap();
+            let before = spent();
+            for i in 0..150 {
+                view.bars = std::array::from_fn(|b| ((i * (b + 3)) % 10) as f32 / 10.0);
+                canvas.dance(&scene, &view).unwrap();
+                // The page also moves its line, less often.
+                if scene != Scene::Music && i % 8 == 0 {
+                    canvas.draw(&frame, &view).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(LIVE_MS as u64));
+            }
+            let each = (spent() - before) / 150.0;
+            let second = each * 1000.0 / LIVE_MS as f64;
+            println!("{scene:?}: {each:.2} ms por quadro, {second:.1} ms por segundo");
+        }
+    }
+
     fn mic() -> Uses {
         Uses {
             mic: Some("Chrome".into()),
@@ -1422,6 +1551,12 @@ mod tests {
         // The music becomes the bubble while something else is shown, and then comes back.
         let cover = Some(Bubble::Cover);
         assert_eq!(choose(None, None, &mic(), true), (Scene::Call, cover));
+        let camera = Uses {
+            camera: Some("Chrome".into()),
+            ..Default::default()
+        };
+        let (scene, bubble) = choose(None, None, &camera, false);
+        assert_eq!((scene, bubble), (Scene::Idle, Some(Bubble::Camera)));
         let over = choose(None, Some(&caps), &mic(), true);
         assert_eq!(over, (Scene::Alert(caps.clone()), cover));
         let opened = choose(Some(Page::Weather), Some(&caps), &quiet, true);

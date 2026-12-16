@@ -163,6 +163,19 @@ impl Drop for Heard {
     }
 }
 
+/// Where the line was clicked. Players take a while to say that they are there already.
+struct Jump {
+    to: f64,
+    /// Same clock as the times that the players give.
+    at: i64,
+    music: String,
+}
+
+fn clock() -> i64 {
+    let ft = unsafe { GetSystemTimeAsFileTime() };
+    ((ft.dwHighDateTime as i64) << 32) | ft.dwLowDateTime as i64
+}
+
 /// The last music whose cover was looked for, and how many times.
 type Known = Option<(String, Option<Arc<Cover>>, u8)>;
 
@@ -177,6 +190,7 @@ fn follow(tell: isize, again: &Sender<Order>, hear: &Receiver<Order>) -> Result<
     }))?;
     let mut all: Vec<Heard> = Vec::new();
     let mut known: Known = None;
+    let mut jump: Option<Jump> = None;
     let _ = again.send(Order::Look);
     'life: loop {
         let mut wait = Duration::from_secs(3600);
@@ -186,7 +200,15 @@ fn follow(tell: isize, again: &Sender<Order>, hear: &Receiver<Order>) -> Result<
                 Ok(Order::Quit) | Err(RecvTimeoutError::Disconnected) => break 'life,
                 Ok(o) => {
                     if let Some(h) = chosen(&all) {
-                        obey(&h.session, o);
+                        let to = match o {
+                            Order::Seek(to) => Some(to),
+                            _ => None,
+                        };
+                        let obeyed = obey(&h.session, o);
+                        if let (Some(to), true, Some((music, ..))) = (to, obeyed, &known) {
+                            let (at, music) = (clock(), music.clone());
+                            jump = Some(Jump { to, at, music });
+                        }
                     }
                     look = true;
                 }
@@ -203,7 +225,7 @@ fn follow(tell: isize, again: &Sender<Order>, hear: &Receiver<Order>) -> Result<
                 all.extend(list.into_iter().map(|s| Heard::new(s, again)));
             }
         }
-        set(chosen(&all).and_then(|h| read(&h.session, &mut known, again).ok()));
+        set(chosen(&all).and_then(|h| read(&h.session, &mut known, &jump, again).ok()));
         post(tell, WM_MEDIA, 0);
     }
     let _ = manager.RemoveSessionsChanged(token);
@@ -218,7 +240,8 @@ fn chosen(all: &[Heard]) -> Option<&Heard> {
     all.iter().find(playing).or(all.first())
 }
 
-fn obey(s: &Session, o: Order) {
+/// Whether the player did it.
+fn obey(s: &Session, o: Order) -> bool {
     let done = match o {
         Order::Toggle => s.TryTogglePlayPauseAsync(),
         Order::Next => s.TrySkipNextAsync(),
@@ -232,14 +255,19 @@ fn obey(s: &Session, o: Order) {
                 .unwrap_or(false);
             s.TryChangeShuffleActiveAsync(!on)
         }
-        Order::Look | Order::Quit => return,
+        Order::Look | Order::Quit => return false,
     };
-    if let Err(e) = done.and_then(|d| d.join()) {
-        info!("ilha: o player não obedeceu ({e})");
-    }
+    done.and_then(|d| d.join())
+        .inspect_err(|e| info!("ilha: o player não obedeceu ({e})"))
+        .unwrap_or(false)
 }
 
-fn read(s: &Session, known: &mut Known, again: &Sender<Order>) -> Result<Media> {
+fn read(
+    s: &Session,
+    known: &mut Known,
+    jump: &Option<Jump>,
+    again: &Sender<Order>,
+) -> Result<Media> {
     let p = s.TryGetMediaPropertiesAsync()?.join()?;
     let info = s.GetPlaybackInfo()?;
     let time = s.GetTimelineProperties()?;
@@ -255,14 +283,17 @@ fn read(s: &Session, known: &mut Known, again: &Sender<Order>) -> Result<Media> 
     let length = (time.EndTime()?.duration - start) as f64 / SECOND;
     let mut position = (time.Position()?.duration - start) as f64 / SECOND;
     // Most apps only say where they are now and then.
-    let said = time.LastUpdatedTime()?.universal_time;
-    let ft = unsafe { GetSystemTimeAsFileTime() };
-    let clock = ((ft.dwHighDateTime as i64) << 32) | ft.dwLowDateTime as i64;
-    if playing && said > 0 && clock > said {
-        position += (clock - said) as f64 / SECOND;
+    let mut said = time.LastUpdatedTime()?.universal_time;
+    let key = format!("{app}\n{title}\n{artist}");
+    // Until the player speaks again, what counts is the click.
+    if let Some(j) = jump.as_ref().filter(|j| j.music == key && j.at > said) {
+        (position, said) = (j.to, j.at);
+    }
+    let now = clock();
+    if playing && said > 0 && now > said {
+        position += (now - said) as f64 / SECOND;
     }
 
-    let key = format!("{app}\n{title}\n{artist}");
     let (mut cover, mut tries) = match known {
         Some((k, c, tries)) if *k == key => (c.clone(), *tries),
         _ => (None, 0),
