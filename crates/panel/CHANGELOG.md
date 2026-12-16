@@ -2,6 +2,11 @@
 
 O painel de configurações tem versão própria, separada da do Kraken.
 
+## 0.2.3 (2026-12-16)
+
+### Mudado
+- O traço dos ícones ficou no meio-termo entre o fino e o grosso.
+
 ## 0.2.2 (2026-12-16)
 
 ### Mudado

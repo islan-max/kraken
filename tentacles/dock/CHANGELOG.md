@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.2.2 (2026-12-16)
+
+### Mudado
+- O traço dos ícones ficou no meio-termo entre o fino e o grosso.
+
 ## 1.2.1 (2026-12-16)
 
 ### Mudado
