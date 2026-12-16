@@ -8,6 +8,7 @@ mod color;
 mod keys;
 mod names;
 mod sample;
+mod shadow;
 mod ui;
 mod usage;
 
@@ -19,23 +20,25 @@ use kraken_core::error;
 use kraken_core::win::WideStr;
 use kraken_dock::glass::{CALM, Composer, Glass, Inner};
 use kraken_dock::gpu::{self, Gpu, WindowTarget};
+use shadow::Shadow;
 use ui::Ui;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-    ScreenToClient, ValidateRect,
+    MonitorFromRect, ScreenToClient, ValidateRect,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetSystemMetricsForDpi,
-    MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+    SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
@@ -57,6 +60,9 @@ fn class_name() -> WideStr {
 const SIZE: (f32, f32) = (860.0, 650.0);
 const SMALLEST: (f32, f32) = (780.0, 600.0);
 const TIMER: usize = 1;
+/// The shadow comes once Windows finished its animation of the window.
+const SHADOW_TIMER: usize = 2;
+const SHADOW_WAIT: u32 = 220;
 
 struct Window {
     hwnd: HWND,
@@ -69,6 +75,9 @@ struct Window {
     _composer: Option<Composer>,
     ui: Ui,
     app: App,
+    shadow: Option<Shadow>,
+    /// The shadow is on screen.
+    shaded: bool,
     last: Option<Instant>,
     tracking: bool,
 }
@@ -143,8 +152,9 @@ fn open(page: Page, tab: usize) -> Result<()> {
         let _ = GetMonitorInfoW(monitor, &mut mi);
         let (w, h) = ((SIZE.0 * scale) as i32, (SIZE.1 * scale) as i32);
         let r = mi.rcWork;
-        // Without WS_SYSMENU Windows does not draw its own buttons over ours.
-        let style = WS_POPUP | WS_THICKFRAME | WS_CAPTION | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+        // Without WS_SYSMENU Windows does not draw its own buttons over ours, and with
+        // WS_CAPTION it paints a background that would show at the corners.
+        let style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
             class.pcwstr(),
@@ -159,12 +169,13 @@ fn open(page: Page, tab: usize) -> Result<()> {
             Some(me.into()),
             None,
         )?;
-        // Enough for Windows to give it a shadow, without painting anything under the glass.
-        let thin = MARGINS {
-            cyTopHeight: 1,
-            ..Default::default()
-        };
-        DwmExtendFrameIntoClientArea(hwnd, &thin)?;
+        // Corners, edge and shadow are ours: the ones of Windows stop at 8 px.
+        for (what, value) in [
+            (DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0),
+            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0),
+        ] {
+            let _ = DwmSetWindowAttribute(hwnd, what, &value as *const _ as *const _, 4);
+        }
         keys::set_window(hwnd);
 
         let gpu = Gpu::new()?;
@@ -178,6 +189,9 @@ fn open(page: Page, tab: usize) -> Result<()> {
                 .ok()
                 .map(|(inner, g)| (g, inner))
         });
+        let shadow = Shadow::new(&gpu)
+            .inspect_err(|e| error!("painel: sem sombra ({e})"))
+            .ok();
         let ui = Ui::new(gpu::context(&gpu)?)?;
         let mut app = App::new(page, tab);
         app.can_glass = glass.is_some();
@@ -192,6 +206,8 @@ fn open(page: Page, tab: usize) -> Result<()> {
                 _composer: composer,
                 ui,
                 app,
+                shadow,
+                shaded: false,
                 last: None,
                 tracking: false,
             })
@@ -236,10 +252,11 @@ fn frame() {
             now.duration_since(l).as_secs_f32().min(0.05)
         });
         let s = w.scale;
+        let corner = w.corner();
         if let Some((glass, inner)) = &w.glass {
             let (_, sheet) = w.app.places(r.right as f32 / s, r.bottom as f32 / s);
             glass.set_opacity(w.app.glass() as u8 as f32);
-            let _ = glass.place(0.0, 0.0, r.right as f32, r.bottom as f32, 0.0);
+            let _ = glass.place(0.0, 0.0, r.right as f32, r.bottom as f32, corner * s);
             let radius = app::SHEET_RADIUS * s;
             let _ = inner.place(sheet.x * s, sheet.y * s, sheet.w * s, sheet.h * s, radius);
         }
@@ -254,7 +271,8 @@ fn frame() {
         let ctx = ui.ctx.clone();
         let drawn = target.frame(&ctx, r.right as u32, r.bottom as u32, || {
             unsafe { ctx.SetDpi(96.0 * s, 96.0 * s) };
-            app.draw(ui, gpu, r.right as f32 / s, r.bottom as f32 / s, s);
+            let size = (r.right as f32 / s, r.bottom as f32 / s);
+            app.draw(ui, gpu, size, corner, s);
             Ok(())
         });
         ui.end();
@@ -278,6 +296,41 @@ fn frame() {
 }
 
 impl Window {
+    /// Radius of the corners: none when it fills the screen.
+    fn corner(&self) -> f32 {
+        if unsafe { IsZoomed(self.hwnd) }.as_bool() {
+            0.0
+        } else {
+            app::WINDOW_RADIUS
+        }
+    }
+
+    /// Keeps the shadow behind the window, or takes it away. `now` = without waiting for the
+    /// animation of a window that is just appearing.
+    fn shade(&mut self, now: bool) {
+        let (hwnd, scale) = (self.hwnd, self.scale);
+        let Some(shadow) = &mut self.shadow else {
+            return;
+        };
+        let wanted = unsafe {
+            IsWindowVisible(hwnd).as_bool()
+                && !IsIconic(hwnd).as_bool()
+                && !IsZoomed(hwnd).as_bool()
+        };
+        if !wanted {
+            if std::mem::take(&mut self.shaded) {
+                shadow.hide();
+            }
+        } else if self.shaded || now {
+            self.shaded = true;
+            if let Err(e) = shadow.follow(hwnd, scale, app::WINDOW_RADIUS) {
+                error!("painel: sombra perdida ({e})");
+            }
+        } else {
+            unsafe { SetTimer(Some(hwnd), SHADOW_TIMER, SHADOW_WAIT, None) };
+        }
+    }
+
     /// Starts over on the graphics card (driver update, reset...).
     fn revive(&mut self) {
         let mut r = RECT::default();
@@ -293,6 +346,12 @@ impl Window {
         if let Ok((gpu, target, ui)) = made {
             (self.gpu, self.target, self.ui) = (gpu, target, ui);
             self.app.forget_pictures();
+            if let Some(old) = self.shadow.take() {
+                let hwnd = old.hwnd;
+                drop(old);
+                self.shadow = Shadow::over(&self.gpu, hwnd).ok();
+                self.shade(false);
+            }
         }
     }
 }
@@ -381,6 +440,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_TIMER if wp.0 == SHADOW_TIMER => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), SHADOW_TIMER);
+            }
+            with(|w| w.shade(true));
+            LRESULT(0)
+        }
+        WM_WINDOWPOSCHANGED => {
+            let done = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+            with(|w| w.shade(false));
+            done
+        }
         WM_TIMER => {
             let live = with(|w| {
                 let live = w.app.is_live();
@@ -395,16 +466,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         // The whole window is ours; maximized, Windows makes it bigger than the screen.
         WM_NCCALCSIZE if wp.0 == 1 => {
             if unsafe { IsZoomed(hwnd) }.as_bool() {
-                let dpi = with(|w| w.scale * 96.0).unwrap_or(96.0) as u32;
                 let r = unsafe { &mut (*(lp.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0] };
-                let edge = unsafe {
-                    GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
-                        + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
                 };
-                r.left += edge;
-                r.top += edge;
-                r.right -= edge;
-                r.bottom -= edge;
+                let found = unsafe {
+                    GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mut mi)
+                };
+                if found.as_bool() {
+                    *r = mi.rcWork;
+                }
             }
             LRESULT(0)
         }
@@ -421,6 +493,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let e = (6.0 * w.scale) as i32;
                 let (l, t) = (pt.x < e, pt.y < e);
                 let (ri, b) = (pt.x >= r.right - e, pt.y >= r.bottom - e);
+                // Round corners leave less to hold: there it reaches further in.
+                let c = (14.0 * w.scale) as i32;
+                let near_x = pt.x < c || pt.x >= r.right - c;
+                let near_y = pt.y < c || pt.y >= r.bottom - c;
+                let (l, t, ri, b) = if near_x && near_y {
+                    (pt.x < c, pt.y < c, pt.x >= c, pt.y >= c)
+                } else {
+                    (l, t, ri, b)
+                };
                 if !unsafe { IsZoomed(hwnd) }.as_bool() {
                     let edge = match (l, t, ri, b) {
                         (true, true, _, _) => HTTOPLEFT,
@@ -574,6 +655,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let window = WINDOW.with(|w| w.try_borrow_mut().ok().and_then(|mut w| w.take()));
             if let Some(mut w) = window {
                 w.app.finish();
+                if let Some(shadow) = w.shadow.take() {
+                    let behind = shadow.hwnd;
+                    drop(shadow);
+                    unsafe {
+                        let _ = DestroyWindow(behind);
+                    }
+                }
             }
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
