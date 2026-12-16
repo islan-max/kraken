@@ -1,7 +1,11 @@
 //! Shared pieces for every tentacle: the tentacle contract, logging and small Win32 helpers.
 
+pub mod config;
 pub mod log;
 pub mod win;
+
+/// Version of kraken as a whole.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Contract every tentacle follows.
 ///
