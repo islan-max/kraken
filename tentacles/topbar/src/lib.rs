@@ -1,0 +1,798 @@
+//! The bar at the top of every screen: kraken's menu and the app in front on the left; network,
+//! sound, battery and clock on the right. It takes its own strip of the screen, so maximized
+//! windows start below it, and it only draws when something it shows changes.
+
+mod draw;
+mod status;
+
+use std::cell::{Cell, RefCell};
+
+use draw::{Canvas, HEIGHT, Part, Spot, View};
+use kraken_core::config::{self, Config};
+use kraken_core::win::{WideStr, from_wide};
+use kraken_core::{Tentacle, info, names};
+use kraken_dock::glass::{Composer, Glass};
+use kraken_dock::gpu::Gpu;
+use kraken_dock::menu::{self, Action, Entry, Icon, glyph};
+use kraken_dock::render::Theme;
+use kraken_dock::{actions, apps, monitors, progress};
+use status::{Audio, Battery, Network, NetworkWatch, Volume};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::SetSuspendState;
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Shell::{
+    ABE_TOP, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABN_POSCHANGED, APPBARDATA, SHAppBarMessage,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const CLASS: &str = "KrakenTopBar";
+/// Looks for games in full screen.
+const TIMER_WATCH: usize = 1;
+const WATCH_MS: u32 = 400;
+const TIMER_MINUTE: usize = 2;
+/// The signal of the Wi-Fi changes without warning.
+const TIMER_SIGNAL: usize = 3;
+const SIGNAL_MS: u32 = 30_000;
+const TIMER_HOVER: usize = 4;
+const HOVER_MS: u32 = 15;
+/// How much of the highlight each step brings.
+const HOVER_STEP: f32 = 0.2;
+const WHEEL_STEP: f32 = 0.02;
+
+/// Explorer speaks about the strip.
+const WM_STRIP: u32 = WM_APP + 10;
+
+const CMD_SETTINGS: usize = 1;
+const CMD_SLEEP: usize = 2;
+const CMD_RESTART: usize = 3;
+const CMD_SHUTDOWN: usize = 4;
+const CMD_TASKMGR: usize = 5;
+
+struct Bar {
+    hwnd: HWND,
+    monitor: HMONITOR,
+    rect: RECT,
+    scale: f32,
+    canvas: Option<Canvas>,
+    glass: Option<Glass>,
+    spots: Vec<Spot>,
+    hover: Option<Part>,
+    shown: bool,
+}
+
+impl Bar {
+    fn size(&self) -> (i32, i32) {
+        (self.rect.right - self.rect.left, height(self.scale))
+    }
+}
+
+struct State {
+    bars: Vec<Bar>,
+    config: Config,
+    theme: Theme,
+    composer: Option<Composer>,
+    app: String,
+    network: Network,
+    volume: Option<Volume>,
+    battery: Option<Battery>,
+    day: String,
+    time: String,
+    audio: Option<Audio>,
+    _network_watch: Option<NetworkWatch>,
+    focus_hook: HWINEVENTHOOK,
+    config_changed: u32,
+    /// Explorer started again and forgot who had a strip.
+    explorer_back: u32,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// None while the bar is off, or busy further up in this same thread.
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    STATE.with(|s| s.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+fn height(scale: f32) -> i32 {
+    (HEIGHT * scale).round() as i32
+}
+
+pub struct TopBar;
+
+impl Tentacle for TopBar {
+    fn name(&self) -> &'static str {
+        "barra de cima"
+    }
+
+    fn enable(&mut self) -> windows::core::Result<()> {
+        register_class()?;
+        let config = Config::load();
+        let (day, time, _) = status::clock();
+        let state = State {
+            bars: Vec::new(),
+            theme: kraken_dock::theme_for(&config),
+            config,
+            composer: Composer::new()
+                .inspect_err(|e| info!("barra de cima: sem vidro ({e})"))
+                .ok(),
+            app: front_app(unsafe { GetForegroundWindow() }).unwrap_or_default(),
+            network: Network::Off,
+            volume: None,
+            battery: status::battery(),
+            day,
+            time,
+            audio: Audio::new()
+                .inspect_err(|e| info!("barra de cima: sem som ({e})"))
+                .ok(),
+            _network_watch: NetworkWatch::new(),
+            focus_hook: unsafe {
+                SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    None,
+                    Some(on_focus),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                )
+            },
+            config_changed: unsafe {
+                RegisterWindowMessageW(WideStr::new(config::CHANGED).pcwstr())
+            },
+            explorer_back: unsafe {
+                RegisterWindowMessageW(WideStr::new("TaskbarCreated").pcwstr())
+            },
+        };
+        STATE.with(|s| *s.borrow_mut() = Some(state));
+        with_state(|st| st.volume = st.audio.as_ref().and_then(Audio::read));
+        rebuild();
+        status::read_network();
+        info!("barra de cima ligada");
+        Ok(())
+    }
+
+    fn disable(&mut self) {
+        status::listen(HWND::default());
+        let Some(st) = STATE.with(|s| s.borrow_mut().take()) else {
+            return;
+        };
+        unsafe {
+            let _ = UnhookWinEvent(st.focus_hook);
+        }
+        st.bars.iter().for_each(release);
+        if !explorer_runs() {
+            restore_work_area();
+        }
+        info!("barra de cima desligada");
+    }
+}
+
+/// Gives the strip of every screen back to the windows. Also for after a crash.
+pub fn restore_work_area() {
+    for m in monitors::list() {
+        set_work_top(m.handle, 0);
+    }
+}
+
+/// Tells the running bar to close.
+pub fn ask_running_to_quit() {
+    unsafe {
+        if let Ok(h) = FindWindowW(WideStr::new(CLASS).pcwstr(), None) {
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn monitor_info(m: HMONITOR) -> MONITORINFO {
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = GetMonitorInfoW(m, &mut mi);
+    }
+    mi
+}
+
+fn scale_of(m: HMONITOR) -> f32 {
+    let (mut x, mut y) = (96, 96);
+    unsafe {
+        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    }
+    x as f32 / 96.0
+}
+
+/// Asks for the strip at the top of the screen, so that maximized windows start below it. While
+/// explorer runs it is the one that shares the screen out, and it takes back whatever it did not
+/// give; without it, Windows is told directly.
+fn reserve(b: &Bar) {
+    let (_, h) = b.size();
+    let mut abd = APPBARDATA {
+        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+        hWnd: b.hwnd,
+        uCallbackMessage: WM_STRIP,
+        uEdge: ABE_TOP,
+        rc: RECT {
+            bottom: b.rect.top + h,
+            ..b.rect
+        },
+        ..Default::default()
+    };
+    progress::step_aside(|| unsafe {
+        // Says no when it is already registered, and that is fine.
+        SHAppBarMessage(ABM_NEW, &mut abd);
+        SHAppBarMessage(ABM_SETPOS, &mut abd);
+    });
+    if monitor_info(b.monitor).rcWork.top != b.rect.top + h && !explorer_runs() {
+        set_work_top(b.monitor, h);
+    }
+}
+
+fn release(b: &Bar) {
+    let mut abd = APPBARDATA {
+        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+        hWnd: b.hwnd,
+        ..Default::default()
+    };
+    progress::step_aside(|| unsafe { SHAppBarMessage(ABM_REMOVE, &mut abd) });
+    unsafe {
+        let _ = DestroyWindow(b.hwnd);
+    }
+}
+
+/// The shell window only exists while explorer is the shell.
+fn explorer_runs() -> bool {
+    !unsafe { GetShellWindow() }.is_invalid()
+}
+
+fn set_work_top(m: HMONITOR, h: i32) {
+    let mi = monitor_info(m);
+    let mut area = mi.rcWork;
+    area.top = mi.rcMonitor.top + h;
+    if area.top == mi.rcWork.top {
+        return;
+    }
+    let set = unsafe {
+        SystemParametersInfoW(
+            SPI_SETWORKAREA,
+            0,
+            Some(&mut area as *mut _ as *mut _),
+            SPIF_SENDCHANGE,
+        )
+    };
+    if let Err(e) = set {
+        info!("barra de cima: não deu para reservar o espaço ({e})");
+    }
+}
+
+fn register_class() -> windows::core::Result<()> {
+    let class = WideStr::new(CLASS);
+    unsafe {
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: GetModuleHandleW(None)?.into(),
+            lpszClassName: class.pcwstr(),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        };
+        // Fails harmlessly when it is already registered.
+        RegisterClassW(&wc);
+    }
+    Ok(())
+}
+
+/// One bar for each screen there is now.
+fn rebuild() {
+    let old = with_state(|st| std::mem::take(&mut st.bars)).unwrap_or_default();
+    old.iter().for_each(release);
+    drop(old);
+    let (changed, explorer_back) =
+        with_state(|st| (st.config_changed, st.explorer_back)).unwrap_or_default();
+    let mut bars = Vec::new();
+    for m in monitors::list() {
+        let rect = monitor_info(m.handle).rcMonitor;
+        let scale = scale_of(m.handle);
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                WideStr::new(CLASS).pcwstr(),
+                WideStr::new("kraken barra de cima").pcwstr(),
+                WS_POPUP,
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                height(scale),
+                None,
+                None,
+                GetModuleHandleW(None).ok().map(|h| h.into()),
+                None,
+            )
+        };
+        let Ok(hwnd) = hwnd else { continue };
+        unsafe {
+            // kraken runs as admin; the panel and `--sair` do not.
+            let _ = ChangeWindowMessageFilterEx(hwnd, changed, MSGFLT_ALLOW, None);
+            let _ = ChangeWindowMessageFilterEx(hwnd, explorer_back, MSGFLT_ALLOW, None);
+            let _ = ChangeWindowMessageFilterEx(hwnd, WM_STRIP, MSGFLT_ALLOW, None);
+            let _ = ChangeWindowMessageFilterEx(hwnd, WM_CLOSE, MSGFLT_ALLOW, None);
+        }
+        bars.push(Bar {
+            hwnd,
+            monitor: m.handle,
+            rect,
+            scale,
+            canvas: None,
+            glass: None,
+            spots: Vec::new(),
+            hover: None,
+            shown: false,
+        });
+    }
+    let Some(first) = bars.first().map(|b| b.hwnd) else {
+        return;
+    };
+    // Outside the state: explorer answers by calling the windows back.
+    bars.iter().for_each(reserve);
+    with_state(|st| st.bars = bars);
+    status::listen(first);
+    unsafe {
+        SetTimer(Some(first), TIMER_WATCH, WATCH_MS, None);
+        SetTimer(Some(first), TIMER_SIGNAL, SIGNAL_MS, None);
+        SetTimer(Some(first), TIMER_MINUTE, status::clock().2, None);
+    }
+    paint_all();
+    watch();
+}
+
+fn paint_all() {
+    with_state(|st| {
+        for i in 0..st.bars.len() {
+            paint(st, i);
+        }
+    });
+}
+
+fn paint(st: &mut State, i: usize) {
+    let b = &mut st.bars[i];
+    let (w, h) = b.size();
+    if b.canvas.is_none() {
+        let made =
+            Gpu::shared().and_then(|g| Canvas::new(&g, b.hwnd, (w as u32, h as u32), b.scale));
+        match made {
+            Ok(c) => b.canvas = Some(c),
+            Err(e) => {
+                info!("barra de cima: não deu para desenhar ({e})");
+                Gpu::forget();
+                return;
+            }
+        }
+    }
+    let saving = st.config.power.save_on_battery && st.battery.is_some_and(|b| !b.plugged);
+    if !st.config.power.blur || saving {
+        b.glass = None;
+    } else if b.glass.is_none()
+        && let Some(c) = &st.composer
+    {
+        b.glass = Glass::new(c, b.hwnd)
+            .inspect_err(|e| info!("barra de cima: sem vidro ({e})"))
+            .ok();
+    }
+    if let Some(g) = &b.glass {
+        let _ = g.place(0.0, 0.0, w as f32, h as f32, 0.0);
+    }
+    let view = View {
+        app: &st.app,
+        network: st.network,
+        volume: st.volume,
+        battery: st.battery,
+        day: &st.day,
+        time: &st.time,
+    };
+    let Some(c) = b.canvas.as_mut() else { return };
+    match c.draw(
+        (w as f32, h as f32),
+        &view,
+        &st.theme,
+        b.glass.is_some(),
+        &b.spots,
+    ) {
+        Ok(spots) => b.spots = spots,
+        Err(e) => {
+            // The card was reset (new driver, for example): start over at the next change.
+            info!("barra de cima: placa de vídeo reiniciada ({e})");
+            b.canvas = None;
+            Gpu::forget();
+        }
+    }
+}
+
+/// Hides under games and videos in full screen.
+fn watch() {
+    let bars: Vec<(HWND, HMONITOR, RECT, bool)> = with_state(|st| {
+        let all = st.bars.iter();
+        all.map(|b| (b.hwnd, b.monitor, b.rect, b.shown)).collect()
+    })
+    .unwrap_or_default();
+    for (hwnd, monitor, rect, shown) in bars {
+        let show = !kraken_dock::fullscreen(monitor, &rect);
+        if show == shown {
+            continue;
+        }
+        with_state(|st| {
+            if let Some(b) = st.bars.iter_mut().find(|b| b.hwnd == hwnd) {
+                b.shown = show;
+            }
+        });
+        unsafe {
+            let _ = ShowWindow(hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+    }
+}
+
+/// The name of the program in front. None for windows that are not an app (kraken's own, the
+/// Windows ones that come and go): the bar keeps the last one.
+fn front_app(hwnd: HWND) -> Option<String> {
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let class = apps::class_name(hwnd);
+    if matches!(class.as_str(), "Progman" | "WorkerW") {
+        return Some("Área de trabalho".into());
+    }
+    if class.starts_with("Kraken")
+        || matches!(
+            class.as_str(),
+            "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "ForegroundStaging"
+                | "XamlExplorerHostIslandWindow"
+        )
+    {
+        return None;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    let exe = apps::process_path(pid)?;
+    // Store apps live in a window of Windows itself: the title is what people know.
+    if exe.to_lowercase().ends_with(r"\applicationframehost.exe") {
+        let mut title = [0u16; 128];
+        unsafe { GetWindowTextW(hwnd, &mut title) };
+        return Some(from_wide(&title)).filter(|t| !t.is_empty());
+    }
+    Some(names::of(&exe))
+}
+
+unsafe extern "system" fn on_focus(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if let Some(app) = front_app(hwnd) {
+        update(|st| std::mem::replace(&mut st.app, app.clone()) != app);
+    }
+    watch();
+}
+
+/// Draws again only if `change` says that something is different.
+fn update(change: impl FnOnce(&mut State) -> bool) {
+    if with_state(change) == Some(true) {
+        paint_all();
+    }
+}
+
+fn part_at(hwnd: HWND, x: i32) -> Option<Part> {
+    with_state(|st| {
+        let b = st.bars.iter().find(|b| b.hwnd == hwnd)?;
+        let x = x as f32;
+        let mut on = b.spots.iter().filter(|s| x >= s.x && x < s.x + s.w);
+        // The corners of the screen belong to the pieces next to them.
+        let at = on.next().map(|s| s.part);
+        at.or_else(|| (x < b.size().0 as f32 / 2.0 && x < 40.0).then_some(Part::Kraken))
+    })
+    .flatten()
+}
+
+fn set_hover(hwnd: HWND, part: Option<Part>) {
+    let moved = with_state(|st| {
+        let b = st.bars.iter_mut().find(|b| b.hwnd == hwnd)?;
+        let part = part.filter(|p| p.clickable());
+        Some(std::mem::replace(&mut b.hover, part) != part)
+    });
+    if moved.flatten() == Some(true) {
+        unsafe { SetTimer(Some(hwnd), TIMER_HOVER, HOVER_MS, None) };
+    }
+}
+
+/// One step of the highlight; stops the timer when it arrives.
+fn hover_step(hwnd: HWND) {
+    let moving = with_state(|st| {
+        let i = st.bars.iter().position(|b| b.hwnd == hwnd)?;
+        let b = &mut st.bars[i];
+        let mut moving = false;
+        for s in &mut b.spots {
+            let goal = if b.hover == Some(s.part) { 1.0 } else { 0.0 };
+            if s.lit != goal {
+                let step = (goal - s.lit).clamp(-HOVER_STEP, HOVER_STEP);
+                s.lit = (s.lit + step).clamp(0.0, 1.0);
+                moving = true;
+            }
+        }
+        if moving {
+            paint(st, i);
+        }
+        Some(moving)
+    });
+    if moving.flatten() != Some(true) {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_HOVER);
+        }
+    }
+}
+
+fn click(hwnd: HWND, part: Part) {
+    match part {
+        Part::Kraken => kraken_menu(hwnd),
+        // Pages of Windows until kraken has its own.
+        Part::Network => actions::open_uri("ms-availablenetworks:"),
+        Part::Volume => actions::open_uri("ms-settings:sound"),
+        Part::Battery => actions::open_uri("ms-settings:powersleep"),
+        Part::App | Part::Clock => {}
+    }
+}
+
+fn kraken_menu(hwnd: HWND) {
+    if MENU_OPEN.replace(true) {
+        return;
+    }
+    let item = |id, glyph, text: &str, danger| {
+        Entry::Item(Action {
+            id,
+            icon: Icon::Glyph(glyph),
+            text: text.into(),
+            danger,
+        })
+    };
+    let place = with_state(|st| {
+        let b = st.bars.iter().find(|b| b.hwnd == hwnd)?;
+        let s = b.spots.iter().find(|s| s.part == Part::Kraken)?;
+        Some((
+            (
+                b.rect.left + (s.x + s.w / 2.0) as i32,
+                b.rect.top + height(b.scale),
+            ),
+            b.rect,
+            (b.scale / 1.25).max(1.0),
+            (st.theme.light, st.theme.accent),
+            st.composer.clone().filter(|_| b.glass.is_some()),
+        ))
+    });
+    if let (Some(Some((anchor, mon, u, colours, composer))), Ok(gpu)) = (place, Gpu::shared()) {
+        let chosen = menu::show(
+            &gpu,
+            composer.as_ref(),
+            colours,
+            u,
+            anchor,
+            menu::Side::Below,
+            mon,
+            None,
+            vec![
+                item(
+                    CMD_SETTINGS,
+                    glyph::SETTINGS,
+                    "Configurações do Kraken",
+                    false,
+                ),
+                item(CMD_TASKMGR, glyph::MONITOR, "Gerenciador de Tarefas", false),
+                Entry::Separator,
+                item(CMD_SLEEP, glyph::SLEEP, "Suspender", false),
+                item(CMD_RESTART, glyph::RESTART, "Reiniciar", false),
+                item(CMD_SHUTDOWN, glyph::SHUTDOWN, "Desligar", true),
+            ],
+        );
+        match chosen {
+            Some(CMD_SETTINGS) => actions::open_settings(),
+            Some(CMD_TASKMGR) => actions::open_task_manager(),
+            Some(CMD_SLEEP) => {
+                // Off this thread: it only comes back when the PC wakes up.
+                std::thread::spawn(|| unsafe { SetSuspendState(0, 0, 0) });
+            }
+            Some(CMD_RESTART) if sure("Reiniciar o PC agora?") => power("/r"),
+            Some(CMD_SHUTDOWN) if sure("Desligar o PC agora?") => power("/s"),
+            _ => {}
+        }
+    }
+    MENU_OPEN.set(false);
+}
+
+fn sure(question: &str) -> bool {
+    unsafe {
+        MessageBoxW(
+            None,
+            WideStr::new(question).pcwstr(),
+            WideStr::new("Kraken").pcwstr(),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND,
+        ) == IDYES
+    }
+}
+
+/// Without forcing: an app with unsaved work can still hold it.
+fn power(how: &str) {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let started = std::process::Command::new("shutdown.exe")
+        .args([how, "/t", "0"])
+        .creation_flags(NO_WINDOW)
+        .spawn();
+    if let Err(e) = started {
+        info!("barra de cima: shutdown falhou ({e})");
+    }
+}
+
+fn low(l: LPARAM) -> i32 {
+    (l.0 & 0xFFFF) as i16 as i32
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            let mut t = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut t);
+            }
+            set_hover(hwnd, part_at(hwnd, low(lp)));
+            return LRESULT(0);
+        }
+        WM_MOUSELEAVE => {
+            set_hover(hwnd, None);
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            if let Some(p) = part_at(hwnd, low(lp)) {
+                click(hwnd, p);
+            }
+            return LRESULT(0);
+        }
+        WM_MBUTTONUP => {
+            if part_at(hwnd, low(lp)) == Some(Part::Volume) {
+                with_state(|st| st.audio.as_ref().map(Audio::toggle_mute));
+            }
+            return LRESULT(0);
+        }
+        WM_MOUSEWHEEL => {
+            // The wheel comes in screen coordinates.
+            let mut r = RECT::default();
+            let _ = unsafe { GetWindowRect(hwnd, &mut r) };
+            let p = POINT {
+                x: low(lp) - r.left,
+                y: 0,
+            };
+            if part_at(hwnd, p.x) == Some(Part::Volume) {
+                let turns = ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / WHEEL_DELTA as f32;
+                with_state(|st| st.audio.as_ref().map(|a| a.nudge(turns * WHEEL_STEP)));
+            }
+            return LRESULT(0);
+        }
+        WM_TIMER => {
+            match wp.0 {
+                TIMER_WATCH => watch(),
+                TIMER_SIGNAL => status::read_network(),
+                TIMER_HOVER => hover_step(hwnd),
+                TIMER_MINUTE => minute(hwnd),
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+        WM_TIMECHANGE => minute(hwnd),
+        WM_POWERBROADCAST => {
+            let now = status::battery();
+            update(|st| std::mem::replace(&mut st.battery, now) != now);
+            // Waking up: the time and the network are old.
+            minute(hwnd);
+            status::read_network();
+            return LRESULT(1);
+        }
+        status::WM_DEVICE | status::WM_VOLUME => {
+            update(|st| {
+                if msg == status::WM_DEVICE
+                    && let Some(a) = &mut st.audio
+                {
+                    a.reconnect();
+                }
+                let now = st.audio.as_ref().and_then(Audio::read);
+                std::mem::replace(&mut st.volume, now) != now
+            });
+            return LRESULT(0);
+        }
+        status::WM_NETWORK => {
+            status::read_network();
+            return LRESULT(0);
+        }
+        status::WM_NETWORK_READ => {
+            let now = Network::unpack(wp.0);
+            update(|st| std::mem::replace(&mut st.network, now) != now);
+            return LRESULT(0);
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED => {
+            rebuild();
+            return LRESULT(0);
+        }
+        WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
+            with_state(|st| st.theme = kraken_dock::theme_for(&st.config));
+            paint_all();
+        }
+        // Another bar came or left: ask for the same strip again.
+        WM_STRIP => {
+            if wp.0 == ABN_POSCHANGED as usize {
+                strip_again(hwnd);
+            }
+            return LRESULT(0);
+        }
+        WM_CLOSE => {
+            unsafe { PostQuitMessage(0) };
+            return LRESULT(0);
+        }
+        _ if msg != 0 && with_state(|st| st.config_changed) == Some(msg) => {
+            with_state(|st| {
+                st.config = Config::load();
+                st.theme = kraken_dock::theme_for(&st.config);
+            });
+            paint_all();
+            return LRESULT(0);
+        }
+        _ if msg != 0 && with_state(|st| st.explorer_back) == Some(msg) => strip_again(hwnd),
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// Only when the strip was really lost, or two bars would answer each other for ever.
+fn strip_again(hwnd: HWND) {
+    let bar = with_state(|st| {
+        let b = st.bars.iter().find(|b| b.hwnd == hwnd)?;
+        let lost = monitor_info(b.monitor).rcWork.top < b.rect.top + height(b.scale);
+        lost.then(|| Bar {
+            canvas: None,
+            glass: None,
+            spots: Vec::new(),
+            ..*b
+        })
+    });
+    if let Some(Some(b)) = bar {
+        reserve(&b);
+    }
+}
+
+/// Shows the new minute and waits for the next one.
+fn minute(hwnd: HWND) {
+    let (day, time, next) = status::clock();
+    // Only the first bar keeps the clock.
+    if with_state(|st| st.bars.first().map(|b| b.hwnd)).flatten() != Some(hwnd) {
+        return;
+    }
+    unsafe { SetTimer(Some(hwnd), TIMER_MINUTE, next, None) };
+    update(|st| {
+        let changed = (&st.day, &st.time) != (&day, &time);
+        (st.day, st.time) = (day, time);
+        changed
+    });
+}
