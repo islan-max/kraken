@@ -3,6 +3,9 @@
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 
+use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
+use windows::Devices::Enumeration::DeviceInformation;
+use windows::Devices::Radios::{Radio, RadioKind, RadioState};
 use windows::Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler};
 use windows::Win32::Foundation::{HWND, LPARAM, PROPERTYKEY, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::{
@@ -29,6 +32,11 @@ pub const WM_DEVICE: u32 = WM_APP + 2;
 pub const WM_NETWORK: u32 = WM_APP + 3;
 /// The network was read; wParam is [`Network::pack`].
 pub const WM_NETWORK_READ: u32 = WM_APP + 4;
+
+/// How light the bar is behind the text; see strip.rs.
+pub const WM_INK: u32 = WM_APP + 5;
+/// The Bluetooth was read; wParam is the [`Bluetooth`] as a number.
+pub const WM_BLUETOOTH_READ: u32 = WM_APP + 6;
 
 /// The window that hears about changes, from any thread.
 static LISTENER: AtomicIsize = AtomicIsize::new(0);
@@ -86,6 +94,64 @@ pub fn read_network() {
             Ok(Network::Wifi(bars.min(4)))
         })();
         tell(WM_NETWORK_READ, now.unwrap_or_default().pack());
+        if started {
+            CoUninitialize();
+        }
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Bluetooth {
+    /// This PC has none.
+    #[default]
+    Missing,
+    Off,
+    On,
+    /// Some device is connected.
+    Connected,
+}
+
+impl Bluetooth {
+    pub fn unpack(v: usize) -> Self {
+        use Bluetooth::*;
+        [Missing, Off, On, Connected][v.min(3)]
+    }
+}
+
+/// Like [`read_network`].
+pub fn read_bluetooth() {
+    std::thread::spawn(|| unsafe {
+        let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let now = (|| -> Result<Bluetooth> {
+            let mut state = Bluetooth::Missing;
+            for r in Radio::GetRadiosAsync()?.join()? {
+                if r.Kind()? == RadioKind::Bluetooth {
+                    state = if r.State()? == RadioState::On {
+                        Bluetooth::On
+                    } else {
+                        Bluetooth::Off
+                    };
+                }
+            }
+            if state != Bluetooth::On {
+                return Ok(state);
+            }
+            for filter in [
+                BluetoothDevice::GetDeviceSelectorFromConnectionStatus(
+                    BluetoothConnectionStatus::Connected,
+                )?,
+                BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(
+                    BluetoothConnectionStatus::Connected,
+                )?,
+            ] {
+                let found = DeviceInformation::FindAllAsyncAqsFilter(&filter)?.join()?;
+                if found.Size()? > 0 {
+                    return Ok(Bluetooth::Connected);
+                }
+            }
+            Ok(state)
+        })();
+        tell(WM_BLUETOOTH_READ, now.unwrap_or_default() as usize);
         if started {
             CoUninitialize();
         }

@@ -1,22 +1,24 @@
-//! The bar at the top of every screen: kraken's menu and the app in front on the left; network,
-//! sound, battery and clock on the right. It takes its own strip of the screen, so maximized
+//! The bar at the top of every screen: the Windows symbol and the app in front on the left;
+//! Bluetooth, network, sound, screen, battery and clock on the right. It takes its own strip of the screen, so maximized
 //! windows start below it, and it only draws when something it shows changes.
 
 mod draw;
 mod status;
+mod strip;
 
 use std::cell::{Cell, RefCell};
 
-use draw::{Canvas, HEIGHT, Part, Spot, View};
+use draw::{Canvas, Ground, HEIGHT, Part, Spot, View};
 use kraken_core::config::{self, Config};
 use kraken_core::win::{WideStr, from_wide};
 use kraken_core::{Tentacle, info, names};
-use kraken_dock::glass::{Composer, Glass};
+use kraken_dock::glass::Composer;
 use kraken_dock::gpu::Gpu;
 use kraken_dock::menu::{self, Action, Entry, Icon, glyph};
 use kraken_dock::render::Theme;
 use kraken_dock::{actions, apps, monitors, progress};
-use status::{Audio, Battery, Network, NetworkWatch, Volume};
+use status::{Audio, Battery, Bluetooth, Network, NetworkWatch, Volume};
+use strip::Strip;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -45,6 +47,11 @@ const HOVER_MS: u32 = 15;
 /// How much of the highlight each step brings.
 const HOVER_STEP: f32 = 0.2;
 const WHEEL_STEP: f32 = 0.02;
+const TIMER_INK: usize = 5;
+const INK_STEP: f32 = 0.2;
+/// Lighter than this behind it and the text turns dark; darker than that and it turns white.
+const INK_DARK: u8 = 150;
+const INK_WHITE: u8 = 120;
 
 /// Explorer speaks about the strip.
 const WM_STRIP: u32 = WM_APP + 10;
@@ -61,7 +68,11 @@ struct Bar {
     rect: RECT,
     scale: f32,
     canvas: Option<Canvas>,
-    glass: Option<Glass>,
+    /// The colours of the windows under the bar.
+    strip: Option<Strip>,
+    /// Colour of the text on each side, 0 (white) to 1 (dark): now, and where it is going.
+    ink: [f32; 2],
+    ink_goal: [f32; 2],
     spots: Vec<Spot>,
     hover: Option<Part>,
     shown: bool,
@@ -79,6 +90,7 @@ struct State {
     theme: Theme,
     composer: Option<Composer>,
     app: String,
+    bluetooth: Bluetooth,
     network: Network,
     volume: Option<Volume>,
     battery: Option<Battery>,
@@ -87,6 +99,10 @@ struct State {
     audio: Option<Audio>,
     _network_watch: Option<NetworkWatch>,
     focus_hook: HWINEVENTHOOK,
+    /// Windows going away without another one coming to the front.
+    minimize_hook: HWINEVENTHOOK,
+    /// The window in front moving or growing.
+    move_hook: HWINEVENTHOOK,
     config_changed: u32,
     /// Explorer started again and forgot who had a strip.
     explorer_back: u32,
@@ -125,6 +141,7 @@ impl Tentacle for TopBar {
                 .inspect_err(|e| info!("barra de cima: sem vidro ({e})"))
                 .ok(),
             app: front_app(unsafe { GetForegroundWindow() }).unwrap_or_default(),
+            bluetooth: Bluetooth::Missing,
             network: Network::Off,
             volume: None,
             battery: status::battery(),
@@ -145,6 +162,18 @@ impl Tentacle for TopBar {
                     WINEVENT_OUTOFCONTEXT,
                 )
             },
+            minimize_hook: unsafe {
+                SetWinEventHook(
+                    EVENT_SYSTEM_MINIMIZESTART,
+                    EVENT_SYSTEM_MINIMIZEEND,
+                    None,
+                    Some(on_move),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                )
+            },
+            move_hook: watch_moves(unsafe { GetForegroundWindow() }),
             config_changed: unsafe {
                 RegisterWindowMessageW(WideStr::new(config::CHANGED).pcwstr())
             },
@@ -156,17 +185,21 @@ impl Tentacle for TopBar {
         with_state(|st| st.volume = st.audio.as_ref().and_then(Audio::read));
         rebuild();
         status::read_network();
+        status::read_bluetooth();
         info!("barra de cima ligada");
         Ok(())
     }
 
     fn disable(&mut self) {
         status::listen(HWND::default());
+        strip::stop();
         let Some(st) = STATE.with(|s| s.borrow_mut().take()) else {
             return;
         };
         unsafe {
-            let _ = UnhookWinEvent(st.focus_hook);
+            for h in [st.focus_hook, st.minimize_hook, st.move_hook] {
+                let _ = UnhookWinEvent(h);
+            }
         }
         st.bars.iter().for_each(release);
         if !explorer_runs() {
@@ -331,7 +364,11 @@ fn rebuild() {
             rect,
             scale,
             canvas: None,
-            glass: None,
+            strip: Strip::new(&rect, height(scale))
+                .inspect_err(|e| info!("barra de cima: sem a cor das janelas ({e})"))
+                .ok(),
+            ink: [0.0; 2],
+            ink_goal: [0.0; 2],
             spots: Vec::new(),
             hover: None,
             shown: false,
@@ -376,21 +413,9 @@ fn paint(st: &mut State, i: usize) {
             }
         }
     }
-    let saving = st.config.power.save_on_battery && st.battery.is_some_and(|b| !b.plugged);
-    if !st.config.power.blur || saving {
-        b.glass = None;
-    } else if b.glass.is_none()
-        && let Some(c) = &st.composer
-    {
-        b.glass = Glass::new(c, b.hwnd)
-            .inspect_err(|e| info!("barra de cima: sem vidro ({e})"))
-            .ok();
-    }
-    if let Some(g) = &b.glass {
-        let _ = g.place(0.0, 0.0, w as f32, h as f32, 0.0);
-    }
     let view = View {
         app: &st.app,
+        bluetooth: st.bluetooth,
         network: st.network,
         volume: st.volume,
         battery: st.battery,
@@ -401,8 +426,11 @@ fn paint(st: &mut State, i: usize) {
     match c.draw(
         (w as f32, h as f32),
         &view,
-        &st.theme,
-        b.glass.is_some(),
+        Ground {
+            ink: b.ink,
+            wallpaper: b.strip.as_ref().is_none_or(|s| s.covers().is_empty()),
+        },
+        st.theme.accent,
         &b.spots,
     ) {
         Ok(spots) => b.spots = spots,
@@ -432,9 +460,143 @@ fn watch() {
                 b.shown = show;
             }
         });
+        let strip = with_state(|st| {
+            let b = st.bars.iter().find(|b| b.hwnd == hwnd)?;
+            b.strip.as_ref().map(|s| s.hwnd)
+        });
         unsafe {
-            let _ = ShowWindow(hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            let how = if show { SW_SHOWNOACTIVATE } else { SW_HIDE };
+            let _ = ShowWindow(hwnd, how);
+            if let Some(Some(s)) = strip {
+                let _ = ShowWindow(s, how);
+                let _ = SetWindowPos(
+                    s,
+                    Some(hwnd),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
         }
+        measure();
+    }
+    follow();
+}
+
+/// Takes the colours of the windows that touch each bar now.
+fn follow() {
+    let changed = with_state(|st| {
+        let mut any = false;
+        for i in 0..st.bars.len() {
+            let b = &mut st.bars[i];
+            let h = height(b.scale);
+            let Some(s) = b.strip.as_mut().filter(|_| b.shown) else {
+                continue;
+            };
+            let was = s.covers().is_empty();
+            if s.follow(strip::touching(&b.rect, h), h) {
+                any = true;
+                if was != s.covers().is_empty() {
+                    paint(st, i);
+                }
+            }
+        }
+        any
+    });
+    if changed == Some(true) {
+        measure();
+    }
+}
+
+/// Asks how light the bars on screen are.
+fn measure() {
+    let spots = with_state(|st| {
+        let on = st.bars.iter().filter(|b| b.shown);
+        on.map(|b| strip::Spot {
+            hwnd: b.hwnd.0 as isize,
+            x: b.rect.left,
+            y: b.rect.top,
+            w: b.size().0,
+        })
+        .collect::<Vec<_>>()
+    });
+    strip::measure(spots.unwrap_or_default());
+}
+
+/// The text turns dark over light colours, and back, each side on its own.
+fn ink(hwnd: HWND, light: [u8; 2]) {
+    let turning = with_state(|st| {
+        let b = st.bars.iter_mut().find(|b| b.hwnd == hwnd)?;
+        for (goal, light) in b.ink_goal.iter_mut().zip(light) {
+            if light >= INK_DARK {
+                *goal = 1.0;
+            } else if light <= INK_WHITE {
+                *goal = 0.0;
+            }
+        }
+        Some(b.ink != b.ink_goal)
+    });
+    if turning.flatten() == Some(true) {
+        unsafe { SetTimer(Some(hwnd), TIMER_INK, HOVER_MS, None) };
+    }
+}
+
+fn ink_step(hwnd: HWND) {
+    let turning = with_state(|st| {
+        let i = st.bars.iter().position(|b| b.hwnd == hwnd)?;
+        let b = &mut st.bars[i];
+        for (now, goal) in b.ink.iter_mut().zip(b.ink_goal) {
+            *now += (goal - *now).clamp(-INK_STEP, INK_STEP);
+            if (*now - goal).abs() < 0.01 {
+                *now = goal;
+            }
+        }
+        let turning = b.ink != b.ink_goal;
+        paint(st, i);
+        Some(turning)
+    });
+    if turning.flatten() != Some(true) {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_INK);
+        }
+    }
+}
+
+/// Hears the window in front move. Only its thread: the mouse also counts as something moving,
+/// and hearing every thread would wake the bar at each step of it.
+fn watch_moves(hwnd: HWND) -> HWINEVENTHOOK {
+    let mut pid = 0;
+    unsafe {
+        let thread = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if thread == 0 {
+            return HWINEVENTHOOK::default();
+        }
+        SetWinEventHook(
+            EVENT_OBJECT_LOCATIONCHANGE,
+            EVENT_OBJECT_LOCATIONCHANGE,
+            None,
+            Some(on_move),
+            pid,
+            thread,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    }
+}
+
+unsafe extern "system" fn on_move(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: HWND,
+    object: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
+    let whole = object == OBJID_WINDOW.0 && child == 0;
+    if whole && unsafe { GetAncestor(hwnd, GA_ROOT) } == hwnd {
+        follow();
     }
 }
 
@@ -483,6 +645,12 @@ unsafe extern "system" fn on_focus(
     if let Some(app) = front_app(hwnd) {
         update(|st| std::mem::replace(&mut st.app, app.clone()) != app);
     }
+    let old = with_state(|st| std::mem::replace(&mut st.move_hook, watch_moves(hwnd)));
+    if let Some(old) = old {
+        unsafe {
+            let _ = UnhookWinEvent(old);
+        }
+    }
     watch();
 }
 
@@ -500,7 +668,7 @@ fn part_at(hwnd: HWND, x: i32) -> Option<Part> {
         let mut on = b.spots.iter().filter(|s| x >= s.x && x < s.x + s.w);
         // The corners of the screen belong to the pieces next to them.
         let at = on.next().map(|s| s.part);
-        at.or_else(|| (x < b.size().0 as f32 / 2.0 && x < 40.0).then_some(Part::Kraken))
+        at.or_else(|| (x < b.size().0 as f32 / 2.0 && x < 40.0).then_some(Part::Symbol))
     })
     .flatten()
 }
@@ -544,10 +712,12 @@ fn hover_step(hwnd: HWND) {
 
 fn click(hwnd: HWND, part: Part) {
     match part {
-        Part::Kraken => kraken_menu(hwnd),
+        Part::Symbol => kraken_menu(hwnd),
         // Pages of Windows until kraken has its own.
         Part::Network => actions::open_uri("ms-availablenetworks:"),
         Part::Volume => actions::open_uri("ms-settings:sound"),
+        Part::Bluetooth => actions::open_uri("ms-settings:bluetooth"),
+        Part::Screen => actions::open_uri("ms-settings:display"),
         Part::Battery => actions::open_uri("ms-settings:powersleep"),
         Part::App | Part::Clock => {}
     }
@@ -567,7 +737,7 @@ fn kraken_menu(hwnd: HWND) {
     };
     let place = with_state(|st| {
         let b = st.bars.iter().find(|b| b.hwnd == hwnd)?;
-        let s = b.spots.iter().find(|s| s.part == Part::Kraken)?;
+        let s = b.spots.iter().find(|s| s.part == Part::Symbol)?;
         Some((
             (
                 b.rect.left + (s.x + s.w / 2.0) as i32,
@@ -576,7 +746,7 @@ fn kraken_menu(hwnd: HWND) {
             b.rect,
             (b.scale / 1.25).max(1.0),
             (st.theme.light, st.theme.accent),
-            st.composer.clone().filter(|_| b.glass.is_some()),
+            st.composer.clone().filter(|_| st.config.power.blur),
         ))
     });
     if let (Some(Some((anchor, mon, u, colours, composer))), Ok(gpu)) = (place, Gpu::shared()) {
@@ -695,7 +865,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER => {
             match wp.0 {
                 TIMER_WATCH => watch(),
-                TIMER_SIGNAL => status::read_network(),
+                TIMER_SIGNAL => {
+                    status::read_network();
+                    status::read_bluetooth();
+                }
+                TIMER_INK => ink_step(hwnd),
                 TIMER_HOVER => hover_step(hwnd),
                 TIMER_MINUTE => minute(hwnd),
                 _ => {}
@@ -731,6 +905,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let now = Network::unpack(wp.0);
             update(|st| std::mem::replace(&mut st.network, now) != now);
             return LRESULT(0);
+        }
+        status::WM_BLUETOOTH_READ => {
+            let now = Bluetooth::unpack(wp.0);
+            update(|st| std::mem::replace(&mut st.bluetooth, now) != now);
+            return LRESULT(0);
+        }
+        status::WM_INK => {
+            ink(hwnd, [wp.0 as u8, lp.0 as u8]);
+            return LRESULT(0);
+        }
+        // Something was plugged or connected; every bar hears it, one asks.
+        WM_DEVICECHANGE => {
+            if with_state(|st| st.bars.first().map(|b| b.hwnd)).flatten() == Some(hwnd) {
+                status::read_bluetooth();
+            }
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             rebuild();
@@ -772,7 +961,7 @@ fn strip_again(hwnd: HWND) {
         let lost = monitor_info(b.monitor).rcWork.top < b.rect.top + height(b.scale);
         lost.then(|| Bar {
             canvas: None,
-            glass: None,
+            strip: None,
             spots: Vec::new(),
             ..*b
         })

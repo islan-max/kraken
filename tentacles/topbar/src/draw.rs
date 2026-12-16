@@ -1,12 +1,13 @@
-//! Draws the bar: the octopus and the app in front on the left, the status on the right.
+//! Draws the bar: the Windows symbol and the app in front on the left, the status on the right.
 
 use kraken_core::win::WideStr;
-use kraken_dock::duo::{Duo, Glyphs};
+use kraken_dock::duo::{Duo, Glyphs, readable};
 use kraken_dock::gpu::{self, Gpu, WindowTarget, color, rect, solid};
-use kraken_dock::render::Theme;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext,
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext, ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -17,26 +18,41 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::status::{Battery, Network, Volume};
+use crate::status::{Battery, Bluetooth, Network, Volume};
+
+/// Colour of the text on each side, 0 (white) to 1 (dark), and whether there are windows under
+/// the whole bar or the wallpaper shows.
+#[derive(Clone, Copy)]
+pub struct Ground {
+    pub ink: [f32; 2],
+    pub wallpaper: bool,
+}
 
 /// Sizes at 100%.
-pub const HEIGHT: f32 = 26.0;
-const TEXT: f32 = 12.5;
-const ICON: f32 = 15.0;
+pub const HEIGHT: f32 = 30.0;
+const TEXT: f32 = 13.0;
+const ICON: f32 = 16.0;
 /// Space inside a piece, on each side, and between the icon and its text.
 const INSET: f32 = 8.0;
 const GAP: f32 = 5.0;
 /// From the edge of the screen to the first piece.
 const EDGE: f32 = 6.0;
-const HOVER_RADIUS: f32 = 5.0;
+const HOVER_RADIUS: f32 = 6.0;
+/// One square of the Windows symbol and the space between them.
+const PANE: f32 = 7.0;
+const PANE_GAP: f32 = 1.0;
+/// Over the bare wallpaper: just enough shade for the text, gone at the bottom.
+const SHADE: f32 = 0.3;
 
 /// The pieces of the bar.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
-    Kraken,
+    Symbol,
     App,
+    Bluetooth,
     Network,
     Volume,
+    Screen,
     Battery,
     Clock,
 }
@@ -59,6 +75,7 @@ pub struct Spot {
 /// What to show now.
 pub struct View<'a> {
     pub app: &'a str,
+    pub bluetooth: Bluetooth,
     pub network: Network,
     pub volume: Option<Volume>,
     pub battery: Option<Battery>,
@@ -170,8 +187,8 @@ impl Canvas {
         &mut self,
         (w, h): (f32, f32),
         v: &View,
-        theme: &Theme,
-        glass: bool,
+        ground: Ground,
+        accent: [u8; 3],
         old: &[Spot],
     ) -> Result<Vec<Spot>> {
         let u = self.scale;
@@ -180,16 +197,20 @@ impl Canvas {
         let mut right: Vec<(Part, Option<Glyph>, Option<String>)> =
             vec![(Part::Clock, None, Some(format!("{}   {}", v.day, v.time)))];
         if let Some(b) = v.battery {
-            right.push((
-                Part::Battery,
-                Some((None, battery_icon(b))),
-                Some(format!("{}%", b.percent)),
-            ));
+            right.push((Part::Battery, Some((None, battery_icon(b))), None));
         }
+        right.push((Part::Screen, Some((None, '\u{E706}')), None));
         if let Some(vol) = v.volume {
             right.push((Part::Volume, Some(volume_icon(vol)), None));
         }
         right.push((Part::Network, Some(network_icon(v.network)), None));
+        const BLUETOOTH: char = '\u{E702}';
+        match v.bluetooth {
+            Bluetooth::Missing => {}
+            // Off: only its faint shape.
+            Bluetooth::Off => right.push((Part::Bluetooth, Some((Some(BLUETOOTH), ' ')), None)),
+            _ => right.push((Part::Bluetooth, Some((None, BLUETOOTH)), None)),
+        }
 
         struct Piece {
             icon: Option<(Option<Duo>, Duo)>,
@@ -222,19 +243,20 @@ impl Canvas {
                 text: text.map(|t| t.0),
             });
         }
-        // The octopus is made of squares: whole pixels or it blurs.
-        let dot = (16.0 * u / 13.0).floor().max(1.0);
-        let art = 13.0 * dot;
-        let kraken = Spot {
-            part: Part::Kraken,
+        // Whole pixels, or its straight edges blur.
+        let pane = (PANE * u).round();
+        let between = (PANE_GAP * u).round().max(1.0);
+        let art = 2.0 * pane + between;
+        let symbol = Spot {
+            part: Part::Symbol,
             x: EDGE * u,
             w: art + 2.0 * INSET * u,
-            lit: lit(Part::Kraken),
+            lit: lit(Part::Symbol),
         };
         let name = self.text(v.app, true, h)?;
         let app = Spot {
             part: Part::App,
-            x: kraken.x + kraken.w,
+            x: symbol.x + symbol.w,
             w: name.1 + 2.0 * INSET * u,
             lit: 0.0,
         };
@@ -242,26 +264,42 @@ impl Canvas {
         let ctx = self.ctx.clone();
         self.win.frame(&ctx, w as u32, h as u32, || unsafe {
             ctx.Clear(Some(&color([0, 0, 0], 0.0)));
-            let (fill, alpha) = if glass {
-                (theme.veil, theme.veil_alpha)
-            } else {
-                (theme.solid, 1.0)
-            };
-            ctx.FillRectangle(&rect(0.0, 0.0, w, h), &solid(&ctx, fill, alpha)?);
-            let line = u.round().max(1.0);
-            ctx.FillRectangle(
-                &rect(0.0, h - line, w, line),
-                &solid(&ctx, theme.rim, theme.rim_alpha)?,
-            );
-            let ink = if theme.light { [20u8; 3] } else { [255; 3] };
-            let main = solid(&ctx, ink, 0.95)?;
-            let faint = solid(&ctx, ink, 0.3)?;
-            for s in spots.iter().chain([&kraken]).filter(|s| s.lit > 0.0) {
+            let colour = |dark: f32| [(255.0 + (20.0 - 255.0) * dark) as u8; 3];
+            let [left, right] = ground.ink.map(colour);
+            if ground.wallpaper {
+                let mean = (ground.ink[0] + ground.ink[1]) / 2.0;
+                let shade = [if mean > 0.5 { 255u8 } else { 0 }; 3];
+                let stops = [(0.0, SHADE), (1.0, 0.0)].map(|(position, a)| D2D1_GRADIENT_STOP {
+                    position,
+                    color: color(shade, a),
+                });
+                let target: &ID2D1RenderTarget = &ctx;
+                let stops = target.CreateGradientStopCollection(
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                let down = ctx.CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: Vector2 { x: 0.0, y: 0.0 },
+                        endPoint: Vector2 { x: 0.0, y: h },
+                    },
+                    None,
+                    &stops,
+                )?;
+                ctx.FillRectangle(&rect(0.0, 0.0, w, h), &down);
+            }
+            let main = solid(&ctx, right, 0.95)?;
+            let faint = solid(&ctx, right, 0.3)?;
+            let main_left = solid(&ctx, left, 0.95)?;
+            let dot = solid(&ctx, readable(accent, ground.ink[1] > 0.5), 1.0)?;
+            for s in spots.iter().chain([&symbol]).filter(|s| s.lit > 0.0) {
                 let r = D2D1_ROUNDED_RECT {
                     rect: rect(s.x, 2.0 * u, s.w, h - 4.0 * u),
                     radiusX: HOVER_RADIUS * u,
                     radiusY: HOVER_RADIUS * u,
                 };
+                let ink = if s.part == Part::Symbol { left } else { right };
                 ctx.FillRoundedRectangle(&r, &solid(&ctx, ink, 0.13 * s.lit)?);
             }
             for (s, p) in spots.iter().zip(&pieces) {
@@ -276,6 +314,19 @@ impl Canvas {
                         b.draw(&ctx, &faint, &faint, 0.0);
                     }
                     icon.draw(&ctx, &main, &main, 0.25 * u);
+                    if s.part == Part::Bluetooth && v.bluetooth == Bluetooth::Connected {
+                        let at = Vector2 {
+                            x: ICON * u * 0.42,
+                            y: ICON * u * 0.36,
+                        };
+                        let r = 1.7 * u;
+                        let e = D2D1_ELLIPSE {
+                            point: at,
+                            radiusX: r,
+                            radiusY: r,
+                        };
+                        ctx.FillEllipse(&e, &dot);
+                    }
                     ctx.SetTransform(&Matrix3x2::identity());
                     x += (ICON + GAP) * u;
                 }
@@ -291,23 +342,20 @@ impl Canvas {
                 x: (app.x + INSET * u).round(),
                 y: 0.0,
             };
-            ctx.DrawTextLayout(at, &name.0, &main, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            ctx.DrawTextLayout(at, &name.0, &main_left, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
             ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-            let (ox, oy) = ((kraken.x + INSET * u).round(), ((h - art) / 2.0).round());
-            for (j, row) in kraken_core::OCTOPUS.iter().enumerate() {
-                for (i, c) in row.bytes().enumerate() {
-                    if c == b'#' {
-                        let r = rect(ox + i as f32 * dot, oy + j as f32 * dot, dot, dot);
-                        ctx.FillRectangle(&r, &main);
-                    }
-                }
+            let x = (symbol.x + INSET * u).round();
+            let y = ((h - art) / 2.0).round();
+            let step = pane + between;
+            for (i, j) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                ctx.FillRectangle(&rect(x + i * step, y + j * step, pane, pane), &main_left);
             }
             ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             Ok(())
         })?;
         spots.push(app);
-        spots.push(kraken);
+        spots.push(symbol);
         Ok(spots)
     }
 }
