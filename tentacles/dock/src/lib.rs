@@ -48,6 +48,8 @@ use icons::IconCache;
 use render::{IconView, Metrics, Theme};
 use taskbar::NativeTaskbar;
 
+pub use actions::focus;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const CLASS: &str = "KrakenDock";

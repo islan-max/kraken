@@ -74,10 +74,7 @@ fn main() {
     // Only one panel: opening it again brings it to the front.
     unsafe {
         if let Ok(open) = FindWindowW(class.pcwstr(), None) {
-            if IsIconic(open).as_bool() {
-                let _ = ShowWindow(open, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(open);
+            kraken_dock::focus(open);
             return;
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -195,7 +192,7 @@ fn open(page: Page, tab: usize) -> Result<()> {
         );
         frame();
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
+        kraken_dock::focus(hwnd);
         SetTimer(Some(hwnd), TIMER, 1000, None);
     }
     Ok(())
