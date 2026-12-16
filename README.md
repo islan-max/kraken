@@ -16,6 +16,8 @@ Precisa do Rust (`rustup`) e das ferramentas de C++ do Visual Studio. Num PowerS
 
 Ele abre como administrador em todo logon. Para remover: `.\scripts\desinstalar.ps1`.
 
+As configurações abrem com **Win + Shift + I**, ou com o botão direito num espaço vazio da dock.
+
 | Comando | O que faz |
 | --- | --- |
 | `kraken --sair` | Fecha o kraken e devolve a barra do Windows |

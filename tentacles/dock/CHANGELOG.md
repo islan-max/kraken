@@ -2,6 +2,19 @@
 
 A dock tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.1.0 (2026-12-15)
+
+### Adicionado
+- A dock lê as escolhas do painel e muda na hora, sem reiniciar.
+- Tamanho da dock separado do tamanho dos ícones, espaço entre os apps, cantos, distância da borda e transparência.
+- Zoom, alcance do zoom, pulo e tempos de aparecer e esconder ajustáveis.
+- Marcas com tamanho, distância, formato e cores à escolha.
+- Esconder sempre, nunca ou só quando uma janela encosta.
+- Escolha de monitores pela identidade de cada um, que não muda com a troca de cabo ou de ordem.
+- Apps ocultos e apps silenciados.
+- Atalho para mostrar a dock. Win + Shift + I abre o painel.
+- Economia na bateria, desligada por padrão.
+
 ## 1.0.0 (2026-12-15)
 
 Primeira versão completa da dock.
