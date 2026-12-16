@@ -2,6 +2,11 @@
 
 O painel de configurações tem versão própria, separada da do Kraken.
 
+## 0.2.2 (2026-12-16)
+
+### Mudado
+- A folha de dentro deixa passar mais do desfoque.
+
 ## 0.2.1 (2026-12-16)
 
 ### Adicionado

@@ -5,7 +5,10 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Barra de tarefas | 1.2.1 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
-| Painel | 0.2.1 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+| Painel | 0.2.2 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+
+## 0.5.2-alpha (2026-12-16)
+- Painel 0.2.2: a folha de dentro deixa passar mais do desfoque.
 
 ## 0.5.1-alpha (2026-12-16)
 - Painel 0.2.1 e barra de tarefas 1.2.1, com acabamento dos ícones, botões e brilhos.
