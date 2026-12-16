@@ -108,7 +108,7 @@ impl Look {
                 danger,
                 line_alpha: 0.1,
                 tile_alpha: 0.05,
-                tile_shade: (0.6, 1.25),
+                tile_shade: (0.8, 1.12),
                 hover_alpha: 0.104,
             }
         } else {
@@ -121,7 +121,7 @@ impl Look {
                 danger,
                 line_alpha: 0.1,
                 tile_alpha: 0.06,
-                tile_shade: (1.6, 0.7),
+                tile_shade: (1.3, 0.85),
                 hover_alpha: 0.144,
             }
         }
@@ -129,8 +129,8 @@ impl Look {
 }
 
 // Sizes in pixels, all times `u` (1 at 100% and 125%, like the dock).
-const ROW: f32 = 34.0;
-const TILE: f32 = 60.0;
+const ROW: f32 = 36.0;
+const TILE: f32 = 64.0;
 const TILE_GAP: f32 = 5.0;
 const SEP: f32 = 13.0;
 /// Space between the quick actions and the list.
@@ -138,15 +138,15 @@ const AFTER_TILES: f32 = 4.0;
 const PAD: f32 = 7.0;
 /// Space from the edge of a line to its icon, and from the icon to the text.
 const INSET: f32 = 11.0;
-const ICON: f32 = 17.0;
-const APP: f32 = 20.0;
+const ICON: f32 = 20.0;
+const APP: f32 = 21.0;
 const ICON_GAP: f32 = 12.0;
 const RADIUS: f32 = 18.0;
-const FONT: f32 = 14.0;
+const FONT: f32 = 15.0;
 /// Text 10% thicker than normal, and what is added to the lines of the icons to match it.
 const WEIGHT: f32 = 440.0;
-const THICKEN: f32 = 0.45;
-const MIN_WIDTH: f32 = 232.0;
+const THICKEN: f32 = 0.9;
+const MIN_WIDTH: f32 = 248.0;
 /// Space between the menu and the dock.
 const ABOVE: f32 = 12.0;
 const SHADOW: f32 = 30.0;
@@ -660,7 +660,12 @@ fn redraw() {
                 let body = ctx.CreateLinearGradientBrush(&down, None, &stops)?;
                 ctx.FillRoundedRectangle(&shape, &body);
                 let edge = rounded(o + s.x + 0.5, o + s.y + 0.5, s.w - 1.0, s.h - 1.0, corner);
-                ctx.DrawRoundedRectangle(&edge, &solid(&ctx, [255, 255, 255], a * 0.7)?, 1.0, None);
+                ctx.DrawRoundedRectangle(
+                    &edge,
+                    &solid(&ctx, [255, 255, 255], a * 0.35)?,
+                    1.0,
+                    None,
+                );
             }
             // The highlight stays in its place: one line lights up while the other goes out.
             for s in spots.iter().filter(|s| s.lit > 0.0) {

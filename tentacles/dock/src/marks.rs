@@ -181,7 +181,7 @@ impl State {
                 let b = beat(t, period);
                 m.width = live.width * (0.85 + 0.3 * b);
                 m.height = m.width;
-                (m.color, m.alpha, m.halo) = (color, 0.6 + 0.4 * b, b);
+                (m.color, m.alpha, m.halo) = (color, 0.6 + 0.4 * b, 0.5 * b);
             }
             State::Progress(state, _) => {
                 m.height = 4.0;
@@ -189,7 +189,7 @@ impl State {
                 match state {
                     progress::ERROR => {
                         (m.color, m.alpha) = (s.error, 0.4 + 0.6 * beat(t, 0.6));
-                        m.halo = beat(t, 0.6) * 0.5;
+                        m.halo = beat(t, 0.6) * 0.25;
                     }
                     progress::PAUSED => (m.color, m.alpha) = (s.action, 0.45 + 0.55 * beat(t, 2.4)),
                     progress::INDETERMINATE => {
