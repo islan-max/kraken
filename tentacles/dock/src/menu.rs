@@ -48,6 +48,7 @@ pub mod glyph {
     pub const FOLDER: char = '\u{E838}';
     pub const SHIELD: char = '\u{EA18}';
     pub const OPEN: char = '\u{E8A7}';
+    pub const RESTART: char = '\u{E72C}';
     pub const CLOSE: char = '\u{E711}';
     pub const END: char = '\u{E7E8}';
     pub const MONITOR: char = '\u{E9D9}';
