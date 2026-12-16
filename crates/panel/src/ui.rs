@@ -133,7 +133,7 @@ pub struct Palette {
 
 impl Palette {
     /// Over live glass the veils are thin: the one of the window covers 82% of what is behind
-    /// it, and with the sheet it gets to 93%. Without it they cover everything.
+    /// it, and with the sheet it gets to 88%. Without it they cover everything.
     pub fn new(light: bool, accent: Rgb, glass: bool) -> Self {
         let [b, g, r] = duo::readable(accent.bgr(), light);
         let mark = Ink(Rgb(r, g, b), 1.0);
@@ -165,7 +165,7 @@ impl Palette {
             Palette {
                 light,
                 window: Ink::hex(if glass { 0x0B0B0D } else { 0x1B1B1D }, veil(0.82)),
-                sheet: Ink::hex(0x000000, veil(0.6)),
+                sheet: Ink::hex(0x000000, veil(0.32)),
                 line: Ink::hex(0xFFFFFF, 0.1),
                 text: Ink::hex(0xEDEDED, 1.0),
                 dim: Ink::hex(0xFFFFFF, 0.66),
