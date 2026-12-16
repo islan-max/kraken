@@ -2,6 +2,12 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.3.1 (2026-12-16)
+
+### Corrigido
+- Com o mouse sobre os ícones, a hora espera para entrar ou sair. Antes, girar a roda no volume tirava o ícone de baixo do mouse.
+- Painéis do Windows, como a lista de Wi-Fi, não trocam mais o nome do app em foco.
+
 ## 0.3.0 (2026-12-16)
 
 ### Novo
