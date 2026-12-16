@@ -599,7 +599,7 @@ fn kraken_menu(hwnd: HWND) {
                 item(CMD_TASKMGR, glyph::MONITOR, "Gerenciador de Tarefas", false),
                 Entry::Separator,
                 item(CMD_SLEEP, glyph::SLEEP, "Suspender", false),
-                item(CMD_RESTART, glyph::RESTART, "Reiniciar", false),
+                item(CMD_RESTART, glyph::REBOOT, "Reiniciar", false),
                 item(CMD_SHUTDOWN, glyph::SHUTDOWN, "Desligar", true),
             ],
         );

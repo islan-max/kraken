@@ -53,7 +53,7 @@ pub mod glyph {
     pub const MONITOR: char = '\u{E9D9}';
     pub const SETTINGS: char = '\u{E713}';
     pub const SLEEP: char = '\u{E708}';
-    pub const RESTART: char = '\u{E777}';
+    pub const REBOOT: char = '\u{E777}';
     pub const SHUTDOWN: char = END;
 }
 
