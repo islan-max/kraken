@@ -2,6 +2,11 @@
 
 O painel de configurações tem versão própria, separada da do Kraken.
 
+## 0.2.4 (2026-12-16)
+
+### Mudado
+- A borda da janela tem cantos de 25 px, com sombra própria. Maximizada, continua reta.
+
 ## 0.2.3 (2026-12-16)
 
 ### Mudado

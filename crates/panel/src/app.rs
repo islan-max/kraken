@@ -32,6 +32,8 @@ const MENU: f32 = 188.0;
 const TOP: f32 = 40.0;
 const PAD: f32 = 26.0;
 pub const SHEET_RADIUS: f32 = 10.0;
+/// Corners of the window itself.
+pub const WINDOW_RADIUS: f32 = 25.0;
 /// Size of one square of the octopus.
 const LOGO: f32 = 5.0;
 const SAMPLE: f32 = 124.0;
@@ -406,11 +408,15 @@ impl App {
 
     // ---- drawing
 
-    pub fn draw(&mut self, ui: &mut Ui, gpu: &Gpu, w: f32, h: f32, scale: f32) {
+    pub fn draw(&mut self, ui: &mut Ui, gpu: &Gpu, (w, h): (f32, f32), radius: f32, scale: f32) {
         let light = self.light();
         ui.pal = Palette::new(light, self.shade(light), self.glass());
         unsafe { ui.ctx.Clear(None) };
-        ui.fill(Rect::new(0.0, 0.0, w, h), 0.0, ui.pal.window);
+        let whole = Rect::new(0.0, 0.0, w, h);
+        ui.fill(whole, radius, ui.pal.window);
+        if radius > 0.0 {
+            ui.outline(whole, radius - 0.5, ui.pal.line, 1.0);
+        }
 
         let right = self.now.config.look.panel_side == Side::Right;
         let (side, sheet) = self.places(w, h);
