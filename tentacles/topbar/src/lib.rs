@@ -79,6 +79,8 @@ struct Bar {
     /// How much of the clock is in the corner, 0–1; see [`clock_elsewhere`].
     clock: f32,
     hover: Option<Part>,
+    /// The mouse is on the half with the icons: they stay where they are until it leaves.
+    held: bool,
     shown: bool,
 }
 
@@ -235,6 +237,19 @@ pub fn clock_elsewhere(on: Option<HMONITOR>) {
     }
 }
 
+/// Says whether the mouse is on the icons of this bar. The clock never pushes them away from
+/// under it, or turning the volume would lose the volume.
+fn hold(hwnd: HWND, on: bool) {
+    let first = with_state(|st| {
+        let b = st.bars.iter_mut().find(|b| b.hwnd == hwnd)?;
+        let let_go = std::mem::replace(&mut b.held, on) && !on;
+        st.bars.first().filter(|_| let_go).map(|b| b.hwnd)
+    });
+    if let Some(Some(h)) = first {
+        unsafe { SetTimer(Some(h), TIMER_CLOCK, HOVER_MS, None) };
+    }
+}
+
 fn clock_step(hwnd: HWND) {
     let moving = with_state(|st| {
         let mut moving = false;
@@ -245,7 +260,7 @@ fn clock_step(hwnd: HWND) {
             } else {
                 1.0
             };
-            if b.clock != goal {
+            if b.clock != goal && !b.held {
                 b.clock += (goal - b.clock).clamp(-CLOCK_STEP, CLOCK_STEP);
                 moving = true;
                 paint(st, i);
@@ -416,6 +431,7 @@ fn rebuild() {
             spots: Vec::new(),
             clock: 1.0,
             hover: None,
+            held: false,
             shown: false,
         });
     }
@@ -650,6 +666,13 @@ unsafe extern "system" fn on_move(
 
 /// The name of the program in front. None for windows that are not an app (kraken's own, the
 /// Windows ones that come and go): the bar keeps the last one.
+const PANELS: [&str; 4] = [
+    "shellhost.exe",
+    "shellexperiencehost.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+];
+
 fn front_app(hwnd: HWND) -> Option<String> {
     if hwnd.is_invalid() {
         return None;
@@ -672,6 +695,11 @@ fn front_app(hwnd: HWND) -> Option<String> {
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     let exe = apps::process_path(pid)?;
+    // Panels of Windows (networks, search, Start) come and go over the app in use.
+    let file = exe.rsplit('\\').next().unwrap_or(&exe).to_lowercase();
+    if PANELS.contains(&file.as_str()) {
+        return None;
+    }
     // Store apps live in a window of Windows itself: the title is what people know.
     if exe.to_lowercase().ends_with(r"\applicationframehost.exe") {
         let mut title = [0u16; 128];
@@ -877,10 +905,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             unsafe {
                 let _ = TrackMouseEvent(&mut t);
             }
+            let half = with_state(|st| {
+                let b = st.bars.iter().find(|b| b.hwnd == hwnd)?;
+                Some(b.size().0 / 2)
+            });
+            hold(hwnd, half.flatten().is_some_and(|h| low(lp) > h));
             set_hover(hwnd, part_at(hwnd, low(lp)));
             return LRESULT(0);
         }
         WM_MOUSELEAVE => {
+            hold(hwnd, false);
             set_hover(hwnd, None);
             return LRESULT(0);
         }
