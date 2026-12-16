@@ -27,7 +27,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 /// Size of the icons.
 const ICON: f32 = 18.0;
 /// Added to their lines, so that the colour has somewhere to show.
-const THICKEN: f32 = 0.7;
+const THICKEN: f32 = 0.35;
 const WHITE: Ink = Ink::hex(0xFFFFFF, 1.0);
 const BLACK: Ink = Ink::hex(0x000000, 1.0);
 

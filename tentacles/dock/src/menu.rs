@@ -145,7 +145,7 @@ const RADIUS: f32 = 18.0;
 const FONT: f32 = 15.0;
 /// Text 10% thicker than normal, and what is added to the lines of the icons to match it.
 const WEIGHT: f32 = 440.0;
-const THICKEN: f32 = 0.9;
+const THICKEN: f32 = 0.68;
 const MIN_WIDTH: f32 = 248.0;
 /// Space between the menu and the dock.
 const ABOVE: f32 = 12.0;
