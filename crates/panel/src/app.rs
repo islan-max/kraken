@@ -26,6 +26,8 @@ use crate::{color, keys, names};
 
 /// Space around the sheet, and inside it.
 const EDGE: f32 = 8.0;
+/// Width of the menu.
+const MENU: f32 = 188.0;
 /// Strip at the top with the title and the window buttons.
 const TOP: f32 = 40.0;
 const PAD: f32 = 26.0;
@@ -154,8 +156,6 @@ pub struct App {
     /// The accent colour on its way to Windows.
     painting: Option<std::thread::JoinHandle<()>>,
     pub after: Option<After>,
-    /// The mouse is where the menu can be made wider.
-    pub on_divider: bool,
     /// Windows gave the window its glass.
     pub can_glass: bool,
 }
@@ -170,7 +170,7 @@ struct Flow {
 
 impl Flow {
     fn row(&mut self, ui: &Ui, title: &str, about: &str) -> Rect {
-        let h = if about.is_empty() { 44.0 } else { 52.0 };
+        let h = if about.is_empty() { 44.0 } else { 54.0 };
         let r = Rect::new(self.x, self.y, self.w, h);
         if !std::mem::take(&mut self.first) {
             ui.fill(Rect::new(r.x, r.y, r.w, 1.0), 0.0, ui.pal.line);
@@ -178,8 +178,8 @@ impl Flow {
         if about.is_empty() {
             ui.text(r, title, Font::Body, ui.pal.text, Align::Left);
         } else {
-            let top = Rect::new(r.x, r.y + 8.0, r.w, 18.0);
-            let low = Rect::new(r.x, r.y + 26.0, r.w, 17.0);
+            let top = Rect::new(r.x, r.y + 7.0, r.w, 20.0);
+            let low = Rect::new(r.x, r.y + 27.0, r.w, 18.0);
             ui.text(top, title, Font::Body, ui.pal.text, Align::Left);
             ui.text(low, about, Font::Small, ui.pal.dim, Align::Left);
         }
@@ -252,7 +252,6 @@ impl App {
             notice: None,
             painting: None,
             after: None,
-            on_divider: false,
             can_glass: true,
         }
     }
@@ -417,7 +416,6 @@ impl App {
         let (side, sheet) = self.places(w, h);
         ui.fill(sheet, SHEET_RADIUS, ui.pal.sheet);
         ui.outline(sheet, SHEET_RADIUS, ui.pal.line, 1.0);
-        self.divider(ui, w, sheet);
         let title = Rect::new(0.0, 10.0, w, 22.0);
         let text = "Configurações do Kraken";
         ui.text(title, text, Font::Strong, ui.pal.text, Align::Center);
@@ -460,15 +458,11 @@ impl App {
             let k = ui.follow(key, t.hover as u8 as f32, 0.14);
             let at = (r.x + 11.0, r.mid());
             let full = Ink::hex(c, 1.0);
-            // No signs: yellow glows under the mouse, green and red grow.
-            let size = if what == After::Minimize {
-                for step in 1..=8 {
-                    ui.circle(at, 6.5 + step as f32 * 0.7, full.fade(0.075 * k));
-                }
-                6.5
-            } else {
-                6.5 * (1.0 + 0.1 * k)
-            };
+            // No signs: the one under the mouse grows, with a faint light around it.
+            let size = 6.5 * (1.0 + 0.2 * k);
+            for step in 1..=5 {
+                ui.circle(at, size + step as f32 * 0.7, full.fade(0.03 * k));
+            }
             let body = Rect::new(at.0 - size, at.1 - size, 2.0 * size, 2.0 * size);
             let press = if t.held { 0.25 } else { 0.0 };
             ui.raised(body, size, full.to(Ink::hex(0x000000, 1.0), press));
@@ -480,8 +474,7 @@ impl App {
 
     /// The menu and the sheet, for a window of this size.
     pub fn places(&self, w: f32, h: f32) -> (Rect, Rect) {
-        let look = &self.now.config.look;
-        let (right, menu) = (look.panel_side == Side::Right, look.panel_menu);
+        let (right, menu) = (self.now.config.look.panel_side == Side::Right, MENU);
         let sheet = Rect::new(
             if right { EDGE } else { menu },
             TOP,
@@ -490,33 +483,6 @@ impl App {
         );
         let side = Rect::new(if right { w - menu } else { 0.0 }, 0.0, menu, h);
         (side, sheet)
-    }
-
-    /// The line between the menu and the sheet, which can be dragged.
-    fn divider(&mut self, ui: &mut Ui, w: f32, sheet: Rect) {
-        let right = self.now.config.look.panel_side == Side::Right;
-        let x = if right { sheet.right() } else { sheet.x };
-        let key = id("divisa");
-        let t = ui.touch(key, Rect::new(x - 4.0, sheet.y, 8.0, sheet.h));
-        self.on_divider = t.hover || t.held;
-        if t.held
-            && let Some((m, _)) = ui.input.mouse
-        {
-            let want = if right { w - m } else { m };
-            let (lo, hi) = config::Look::MENU;
-            self.now.config.look.panel_menu = want.clamp(lo, hi).round();
-        }
-        let k = ui.follow(key, self.on_divider as u8 as f32, 0.14);
-        let line = Rect::new(x - 1.0, sheet.mid() - 22.0, 2.0, 44.0);
-        ui.fill(line, 1.0, ui.pal.mark.fade(k));
-        // Kept at once: it is about this window, there is nothing to apply.
-        let width = self.now.config.look.panel_menu;
-        if !t.held && self.saved.config.look.panel_menu != width {
-            self.saved.config.look.panel_menu = width;
-            if let Err(e) = self.saved.config.save() {
-                kraken_core::error!("painel: não guardou a largura do menu ({e})");
-            }
-        }
     }
 
     /// Live glass under the window.
@@ -534,7 +500,7 @@ impl App {
             LOGO,
             p.text,
         );
-        let (x, w) = (side.x + 22.0, side.w - 40.0);
+        let (x, w) = (side.x + 18.0, side.w - 34.0);
         let mut y = TOP + 98.0;
         let soon = [("Barra superior", '\u{E90E}'), ("Janelas", '\u{E7C4}')];
         for (page, label, glyph) in Page::ALL {
@@ -542,7 +508,7 @@ impl App {
                 ui.fill(Rect::new(x, y + 8.0, w, 1.0), 0.0, p.line);
                 y += 17.0;
             }
-            let r = Rect::new(x, y, w, 30.0);
+            let r = Rect::new(side.x + 8.0, y, side.w - 16.0, 30.0);
             let key = id(("menu", label));
             let t = ui.touch(key, r);
             let on = self.page == page;
@@ -554,10 +520,14 @@ impl App {
             let k = ui.follow(key, on as u8 as f32, 0.16);
             let h = ui.follow(id((key, 1)), t.hover as u8 as f32, 0.12);
             let rest = p.dim.to(p.text, h * 0.6);
+            // Where the mouse is, and fainter, where we are.
+            let under = p.text.fade((0.07 * h).max(0.04 * k));
+            let bubble = Rect::new(side.x + 8.0, y + 1.0, side.w - 16.0, 28.0);
+            ui.fill(bubble, 7.0, under);
             let at = Rect::new(x, y, 18.0, 30.0);
             ui.icon(at, glyph, rest.to(p.text, k), p.mark, false);
             let font = if on { Font::Strong } else { Font::Body };
-            let text = Rect::new(x + 29.0, y, w - 29.0, 30.0);
+            let text = Rect::new(x + 28.0, y, w - 28.0, 30.0);
             ui.text(text, label, font, rest.to(p.text, k), Align::Left);
             y += 30.0;
             if page == Page::Dock {
@@ -566,7 +536,7 @@ impl App {
                     let at = Rect::new(x, y, 18.0, 30.0);
                     // The taskbar's picture upside down: a bar at the top.
                     ui.icon(at, glyph, p.off, p.mark.fade(0.45), i == 0);
-                    let text = Rect::new(x + 29.0, y, w - 29.0, 30.0);
+                    let text = Rect::new(x + 28.0, y, w - 28.0, 30.0);
                     ui.text(text, label, Font::Body, p.off, Align::Left);
                     ui.text(r, "breve", Font::Small, p.off, Align::Right);
                     y += 30.0;
@@ -945,7 +915,10 @@ impl App {
                 self.go(ui);
             }
             let k = ui.follow(key, on as u8 as f32, 0.16);
+            let h = ui.follow(id((key, 1)), t.hover as u8 as f32, 0.12);
             let p = ui.pal;
+            let under = Rect::new(at - 8.0, y + 1.0, w + 16.0, 23.0);
+            ui.fill(under, 6.0, p.text.fade(0.07 * h));
             let font = if on { Font::Strong } else { Font::Body };
             let c = if t.hover { p.text } else { p.dim.to(p.text, k) };
             ui.text(r, label, font, c, Align::Center);

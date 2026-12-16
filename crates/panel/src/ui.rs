@@ -25,7 +25,9 @@ use windows::core::{Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 /// Size of the icons.
-const ICON: f32 = 15.0;
+const ICON: f32 = 18.0;
+/// Added to their lines, so that the colour has somewhere to show.
+const THICKEN: f32 = 0.7;
 const WHITE: Ink = Ink::hex(0xFFFFFF, 1.0);
 const BLACK: Ink = Ink::hex(0x000000, 1.0);
 
@@ -130,8 +132,8 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// Over live glass the veils are thin: the one of the window covers 76% of what is behind
-    /// it and the sheet a bit more. Without it they cover everything.
+    /// Over live glass the veils are thin: the one of the window covers 82% of what is behind
+    /// it, and with the sheet it gets to 93%. Without it they cover everything.
     pub fn new(light: bool, accent: Rgb, glass: bool) -> Self {
         let [b, g, r] = duo::readable(accent.bgr(), light);
         let mark = Ink(Rgb(r, g, b), 1.0);
@@ -157,13 +159,13 @@ impl Palette {
                 accent: Ink(accent, 1.0),
                 on_accent,
                 mark,
-                shine: Ink::hex(0xFFFFFF, 0.28),
+                shine: Ink::hex(0xFFFFFF, 0.14),
             }
         } else {
             Palette {
                 light,
-                window: Ink::hex(if glass { 0x0B0B0D } else { 0x1B1B1D }, veil(0.76)),
-                sheet: Ink::hex(0x000000, veil(0.42)),
+                window: Ink::hex(if glass { 0x0B0B0D } else { 0x1B1B1D }, veil(0.82)),
+                sheet: Ink::hex(0x000000, veil(0.6)),
                 line: Ink::hex(0xFFFFFF, 0.1),
                 text: Ink::hex(0xEDEDED, 1.0),
                 dim: Ink::hex(0xFFFFFF, 0.66),
@@ -174,7 +176,7 @@ impl Palette {
                 accent: Ink(accent, 1.0),
                 on_accent,
                 mark,
-                shine: Ink::hex(0xFFFFFF, 0.07),
+                shine: Ink::hex(0xFFFFFF, 0.035),
             }
         }
     }
@@ -268,10 +270,10 @@ impl Ui {
         };
         let (text, icons) = (w!("Segoe UI Variable Text"), w!("Segoe Fluent Icons"));
         let fonts = [
-            font(text, 400, 13.0)?,
-            font(text, 600, 13.0)?,
-            font(text, 400, 12.0)?,
-            font(w!("Segoe UI Variable Display"), 600, 21.0)?,
+            font(text, 400, 14.0)?,
+            font(text, 600, 14.0)?,
+            font(text, 400, 12.5)?,
+            font(w!("Segoe UI Variable Display"), 600, 22.0)?,
             font(icons, 400, 11.0)?,
         ];
         unsafe { ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
@@ -486,7 +488,7 @@ impl Ui {
             m32: r.mid(),
         };
         unsafe { self.ctx.SetTransform(&at) };
-        d.draw(&self.ctx, &base.into(), &accent.into(), 0.0);
+        d.draw(&self.ctx, &base.into(), &accent.into(), THICKEN);
         unsafe { self.ctx.SetTransform(&Matrix3x2::identity()) };
     }
 
@@ -494,11 +496,11 @@ impl Ui {
     /// down to the colour itself at the bottom, with a light edge.
     pub fn raised(&self, r: Rect, radius: f32, c: Ink) {
         let (top, bottom) = if c.1 > 0.95 {
-            (c.to(WHITE, 0.14), c.to(BLACK, 0.05))
+            (c.to(WHITE, 0.07), c.to(BLACK, 0.025))
         } else if self.pal.light {
-            (c.fade(0.6), c.fade(1.25))
+            (c.fade(0.8), c.fade(1.12))
         } else {
-            (c.fade(1.45), c.fade(0.75))
+            (c.fade(1.22), c.fade(0.88))
         };
         self.gradient(r, radius, false, &[top, bottom]);
         self.outline(r, radius, self.pal.shine.fade(c.1.min(0.2) * 5.0), 1.0);

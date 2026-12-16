@@ -54,8 +54,8 @@ fn class_name() -> WideStr {
     })
 }
 
-const SIZE: (f32, f32) = (840.0, 620.0);
-const SMALLEST: (f32, f32) = (780.0, 580.0);
+const SIZE: (f32, f32) = (860.0, 650.0);
+const SMALLEST: (f32, f32) = (780.0, 600.0);
 const TIMER: usize = 1;
 
 struct Window {
@@ -445,14 +445,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             });
             LRESULT(found.unwrap_or(HTCLIENT) as isize)
-        }
-        WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
-            let on = with(|w| w.app.on_divider).unwrap_or(false);
-            let shape = if on { IDC_SIZEWE } else { IDC_ARROW };
-            unsafe {
-                SetCursor(LoadCursorW(None, shape).ok());
-            }
-            LRESULT(1)
         }
         WM_MOUSEMOVE => {
             let p = point(lp);

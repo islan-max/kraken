@@ -125,30 +125,13 @@ pub enum Side {
     Left,
 }
 
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
     pub theme: Theme,
     pub motion: Motion,
     /// Where the menu and the window buttons of the settings panel are.
     pub panel_side: Side,
-    /// How wide that menu is.
-    pub panel_menu: f32,
-}
-
-impl Look {
-    pub const MENU: (f32, f32) = (188.0, 300.0);
-}
-
-impl Default for Look {
-    fn default() -> Self {
-        Look {
-            theme: Theme::default(),
-            motion: Motion::default(),
-            panel_side: Side::default(),
-            panel_menu: 208.0,
-        }
-    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -392,12 +375,6 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self, serde_json::Error> {
         let mut c: Config = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
         c.dock.fix();
-        let menu = &mut c.look.panel_menu;
-        *menu = if menu.is_finite() {
-            menu.clamp(Look::MENU.0, Look::MENU.1)
-        } else {
-            Look::default().panel_menu
-        };
         Ok(c)
     }
 
