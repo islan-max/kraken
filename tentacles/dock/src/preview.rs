@@ -225,7 +225,7 @@ pub fn show(
         Ok(None) => leave(old),
         Err(e) => {
             leave(old);
-            info!("dock: sem miniatura ({e})");
+            info!("barra de tarefas: sem miniatura ({e})");
         }
     }
 }

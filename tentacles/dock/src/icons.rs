@@ -1,6 +1,7 @@
 //! Loads the original app icon of an executable as a BGRA bitmap, cached per path and size.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use kraken_core::win::WideStr;
 use windows::Win32::Graphics::Gdi::{
@@ -25,16 +26,16 @@ pub struct Image {
 
 #[derive(Default)]
 pub struct IconCache {
-    map: HashMap<(String, usize), Image>,
+    map: HashMap<(String, usize), Rc<Image>>,
 }
 
 impl IconCache {
     /// Icon of `exe` resized to `size` pixels.
-    pub fn get(&mut self, exe: &str, size: usize) -> &Image {
+    pub fn get(&mut self, exe: &str, size: usize) -> &Rc<Image> {
         let key = (exe.to_ascii_lowercase(), size);
         self.map
             .entry(key)
-            .or_insert_with(|| load(exe, size).unwrap_or_else(|| placeholder(size)))
+            .or_insert_with(|| Rc::new(load(exe, size).unwrap_or_else(|| placeholder(size))))
     }
 }
 

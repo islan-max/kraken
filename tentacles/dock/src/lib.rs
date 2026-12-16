@@ -1,9 +1,10 @@
-//! Dock tentacle: replaces the Windows taskbar with a dock at the bottom of every monitor.
+//! Dock tentacle: replaces the Windows taskbar with one at the bottom of every monitor.
 
 mod actions;
 pub mod apps;
 mod audio;
-mod glass;
+pub mod duo;
+pub mod glass;
 pub mod gpu;
 pub mod icons;
 mod jumplist;
@@ -20,6 +21,7 @@ mod taskbar;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
@@ -93,6 +95,7 @@ const KEY_PANEL: usize = 100;
 const KEY_SHOW: usize = 101;
 
 static ANIMATING: AtomicBool = AtomicBool::new(false);
+static CALM: AtomicBool = AtomicBool::new(false);
 static FRAME_PENDING: AtomicBool = AtomicBool::new(false);
 static FRAME_HWND: AtomicIsize = AtomicIsize::new(0);
 static PACER: OnceLock<std::thread::Thread> = OnceLock::new();
@@ -175,6 +178,17 @@ struct DockWin {
     peek: Option<Instant>,
     /// The apps were read at least once (what was already open is not news).
     ready: bool,
+    /// It changed while nobody could see it.
+    stale: bool,
+    /// Where the shadow's window was last put.
+    shadow_at: Option<(i32, i32, (i32, i32))>,
+}
+
+impl DockWin {
+    /// Hidden, and not about to come back.
+    fn resting(&self) -> bool {
+        self.hidden_target && self.slide == 1.0
+    }
 }
 
 /// An icon hopping since `start`, for `hops` jumps.
@@ -291,7 +305,7 @@ impl Tentacle for Dock {
                 theme: read_theme(),
                 gpu: None,
                 composer: glass::Composer::new()
-                    .inspect_err(|e| info!("dock: sem vidro ({e})"))
+                    .inspect_err(|e| info!("barra de tarefas: sem vidro ({e})"))
                     .ok(),
             })
         });
@@ -300,7 +314,7 @@ impl Tentacle for Dock {
         with_state(|st| st.taskbar.hide());
         minimize::take_over();
         progress::start(marks_changed);
-        info!("dock ligada");
+        info!("barra de tarefas ligada");
         Ok(())
     }
 
@@ -333,7 +347,7 @@ impl Tentacle for Dock {
         }
         minimize::give_back();
         STATE.with(|s| *s.borrow_mut() = None);
-        info!("dock desligada, barra do Windows de volta");
+        info!("barra de tarefas desligada, a do Windows de volta");
     }
 }
 
@@ -602,6 +616,8 @@ fn rebuild_docks() {
                 glow: HashMap::new(),
                 menu_on: None,
                 win_size: (0, 0),
+                stale: false,
+                shadow_at: None,
                 region: Vec::new(),
                 dirty: false,
                 volume_hint: None,
@@ -764,6 +780,11 @@ fn paint(i: usize) {
             ..
         } = st;
         let d = &mut docks[i];
+        // Nobody sees it: it is drawn when it comes back, not before.
+        if d.resting() && d.surface.is_some() {
+            d.stale = true;
+            return;
+        }
         if d.groups.is_empty() {
             if d.shown {
                 unsafe {
@@ -777,7 +798,7 @@ fn paint(i: usize) {
             return;
         }
         let now = Instant::now();
-        let imgs: Vec<icons::Image> = d
+        let imgs: Vec<Rc<icons::Image>> = d
             .groups
             .iter()
             .map(|g| icons.get(&g.exe, d.metrics.hover_icon).clone())
@@ -845,6 +866,7 @@ fn paint(i: usize) {
                 );
             }
             d.win_size = (w, h);
+            d.shadow_at = None;
         }
         let reshaped = set_region(d.hwnd, &d.metrics, &mut d.region, &layout, &views);
 
@@ -852,7 +874,7 @@ fn paint(i: usize) {
             match gpu::Gpu::new() {
                 Ok(g) => *gpu = Some(g),
                 Err(e) => {
-                    info!("dock: sem placa de vídeo para desenhar ({e})");
+                    info!("barra de tarefas: sem placa de vídeo para desenhar ({e})");
                     return;
                 }
             }
@@ -862,7 +884,7 @@ fn paint(i: usize) {
             match gpu::Surface::new(g, d.hwnd, w as u32, h as u32) {
                 Ok(sf) => d.surface = Some(sf),
                 Err(e) => {
-                    info!("dock: não deu para criar a superfície ({e})");
+                    info!("barra de tarefas: não deu para criar a superfície ({e})");
                     return;
                 }
             }
@@ -872,7 +894,7 @@ fn paint(i: usize) {
             && let Some(c) = composer
         {
             d.glass = glass::Glass::new(c, d.hwnd)
-                .inspect_err(|e| info!("dock: sem vidro ({e})"))
+                .inspect_err(|e| info!("barra de tarefas: sem vidro ({e})"))
                 .ok();
             if d.glass.is_none() {
                 *composer = None;
@@ -905,7 +927,7 @@ fn paint(i: usize) {
         }
         if let Some(Err(e)) = drawn {
             // Device lost (driver update, GPU reset...): start over at the next frame.
-            info!("dock: placa de vídeo reiniciada ({e})");
+            info!("barra de tarefas: placa de vídeo reiniciada ({e})");
             d.surface = None;
             d.shadow = None;
             *gpu = None;
@@ -987,6 +1009,7 @@ fn set_visible(d: &mut DockWin) {
 
 /// Moves dock `i` according to its slide value without redrawing it.
 fn place(d: &mut DockWin) {
+    d.shadow_at = None;
     let offset = (d.slide * (d.size.1 + 2) as f32).round() as i32;
     unsafe {
         let _ = SetWindowPos(
@@ -1015,7 +1038,11 @@ fn place(d: &mut DockWin) {
 }
 
 /// Keeps the shadow's window right behind the dock's, with the same place and size.
-fn place_shadow(d: &DockWin, offset: i32) {
+fn place_shadow(d: &mut DockWin, offset: i32) {
+    let at = (d.pos.0, d.pos.1 + offset, d.size);
+    if d.shadow_at.replace(at) == Some(at) {
+        return;
+    }
     unsafe {
         let _ = SetWindowPos(
             d.shadow_hwnd,
@@ -1094,7 +1121,7 @@ fn fullscreen_on(d: &DockWin) -> bool {
 
 /// KRAKEN_SEMPRE_VISIVEL=1 (só na versão de teste): a dock não se esconde e o mouse "não sai"
 /// dela, para testar com mensagens, sem mexer no mouse de verdade.
-fn testing() -> bool {
+pub fn testing() -> bool {
     cfg!(debug_assertions) && std::env::var_os("KRAKEN_SEMPRE_VISIVEL").is_some()
 }
 
@@ -1195,6 +1222,7 @@ fn tick() {
             let hidden = !testing() && (full || (overlap && !d.revealed && !keep && !peek));
             if hidden != d.hidden_target {
                 d.hidden_target = hidden;
+                d.dirty |= !hidden && std::mem::take(&mut d.stale);
             }
             if (d.slide - if d.hidden_target { 1.0 } else { 0.0 }).abs() > f32::EPSILON {
                 animate = true;
@@ -1322,6 +1350,7 @@ fn start_anim() {
 /// Waits for each screen refresh (DwmFlush) and tells the dock to draw the next frame.
 /// Sleeps while nothing is moving.
 fn pacer() {
+    let mut sent = Instant::now();
     loop {
         if !ANIMATING.load(Ordering::Acquire) {
             std::thread::park();
@@ -1330,6 +1359,11 @@ fn pacer() {
         if unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_err() {
             std::thread::sleep(Duration::from_millis(16));
         }
+        // Hops and marks are small and slow: on fast screens they get one frame in two.
+        if CALM.load(Ordering::Relaxed) && sent.elapsed() < Duration::from_millis(11) {
+            continue;
+        }
+        sent = Instant::now();
         if !FRAME_PENDING.swap(true, Ordering::AcqRel) {
             let h = HWND(FRAME_HWND.load(Ordering::Relaxed) as *mut _);
             unsafe {
@@ -1415,11 +1449,20 @@ fn animate() {
         * settings::speed();
     let style = marks::Style::new(&settings::get());
     let mut busy = false;
+    // Something follows the mouse or slides: those get every frame the screen can show.
+    let mut quick = false;
     let zstep = dt / ZOOM_SECS;
     let mut repaint = Vec::new();
     with_state(|st| {
         st.hops.retain(|_, h| h.height().is_some());
         for (i, d) in st.docks.iter_mut().enumerate() {
+            if d.resting() {
+                d.zoom = 0.0;
+                d.glow.clear();
+                d.stale |= std::mem::take(&mut d.dirty);
+                continue;
+            }
+            quick |= d.dirty;
             let mut moving = !st.hops.is_empty();
             let groups = &d.groups;
             d.marks
@@ -1459,7 +1502,7 @@ fn animate() {
                 if !repaint.contains(&i) {
                     repaint.push(i);
                 }
-                busy = true;
+                (busy, quick) = (true, true);
             }
             let wave = (d.tracking || d.menu_on.is_some()) && !d.dragging && d.slide < 0.05;
             let zt = if wave { 1.0 } else { 0.0 };
@@ -1472,7 +1515,7 @@ fn animate() {
                 if !repaint.contains(&i) {
                     repaint.push(i);
                 }
-                busy = true;
+                (busy, quick) = (true, true);
             }
         }
     });
@@ -1504,14 +1547,15 @@ fn animate() {
                 d.hover = None;
             }
             place(d);
-            busy = true;
+            (busy, quick) = (true, true);
         }
     });
     if busy && with_state(|st| st.docks.iter().any(|d| d.slide > 0.0)).unwrap_or(false) {
         preview::hide();
     }
-    busy |= minimize::step();
-    busy |= preview::step(dt);
+    let others = minimize::step() | preview::step(dt);
+    busy |= others;
+    CALM.store(!(quick || others), Ordering::Relaxed);
     let dirty = with_state(|st| st.docks.iter().any(|d| d.dirty)).unwrap_or(false);
     if !busy && !dirty {
         ANIMATING.store(false, Ordering::Release);
@@ -1955,7 +1999,7 @@ fn apply_settings() {
     if start != started {
         actions::start_with_windows(start);
     }
-    info!("dock: configurações novas aplicadas");
+    info!("barra de tarefas: configurações novas aplicadas");
 }
 
 /// Low-level keyboard hook: catches our shortcuts before Windows does.
@@ -2057,44 +2101,52 @@ fn popup(hwnd: HWND, app: Option<icons::Image>, entries: Vec<menu::Entry>) -> us
                 (x, top),
                 d.mon_rect,
                 (d.scale / 1.25).max(1.0),
-                st.theme.light,
+                (st.theme.light, st.theme.accent),
                 st.gpu.clone(),
                 st.composer.clone().filter(|_| settings::blur()),
             ))
         })
         .flatten();
-        let Some((anchor, mon, u, light, Some(gpu), composer)) = place else {
+        let Some((anchor, mon, u, colours, Some(gpu), composer)) = place else {
             return 0;
         };
         preview::hide();
-        menu::show(&gpu, composer.as_ref(), light, u, anchor, mon, app, entries).unwrap_or(0)
+        menu::show(
+            &gpu,
+            composer.as_ref(),
+            colours,
+            u,
+            anchor,
+            mon,
+            app,
+            entries,
+        )
+        .unwrap_or(0)
     }
 }
 
 fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
-    use menu::{Action, Entry, Icon, glyph, tint};
-    let action = |id: usize, glyph: char, colour: [u8; 3], text: &str| Action {
+    use menu::{Action, Entry, Icon, glyph};
+    let action = |id: usize, glyph: char, text: &str| Action {
         id,
-        icon: Icon::Glyph(glyph, colour),
+        icon: Icon::Glyph(glyph),
         text: text.to_string(),
         danger: false,
     };
-    let item = |id: usize, glyph: char, colour: [u8; 3], text: &str| {
-        Entry::Item(action(id, glyph, colour, text))
-    };
+    let item = |id: usize, glyph: char, text: &str| Entry::Item(action(id, glyph, text));
     let mut entries = Vec::new();
     let tasks = group.as_ref().map(jumplist::tasks).unwrap_or_default();
     match &group {
         Some(g) => {
             let pin = if pins::is_pinned(&g.exe) {
-                action(CMD_PIN, glyph::UNPIN, tint::BLUE, "Desafixar")
+                action(CMD_PIN, glyph::UNPIN, "Desafixar")
             } else {
-                action(CMD_PIN, glyph::PIN, tint::BLUE, "Fixar")
+                action(CMD_PIN, glyph::PIN, "Fixar")
             };
             entries.push(Entry::Tiles(vec![
                 pin,
-                action(CMD_LOCATION, glyph::FOLDER, tint::BLUE, "Local"),
-                action(CMD_ADMIN, glyph::SHIELD, tint::BLUE, "Admin"),
+                action(CMD_LOCATION, glyph::FOLDER, "Local"),
+                action(CMD_ADMIN, glyph::SHIELD, "Admin"),
             ]));
             for (i, t) in tasks.iter().enumerate() {
                 if t.separator {
@@ -2109,7 +2161,7 @@ fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
                 }));
             }
             if g.windows.is_empty() {
-                entries.push(item(CMD_OPEN, glyph::OPEN, tint::BLUE, "Abrir"));
+                entries.push(item(CMD_OPEN, glyph::OPEN, "Abrir"));
             } else {
                 if !tasks.is_empty() {
                     entries.push(Entry::Separator);
@@ -2119,39 +2171,28 @@ fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
                 } else {
                     "Fechar a janela"
                 };
-                entries.push(item(CMD_CLOSE, glyph::CLOSE, tint::GREY, close));
+                entries.push(item(CMD_CLOSE, glyph::CLOSE, close));
                 entries.push(Entry::Item(Action {
                     danger: true,
-                    ..action(CMD_KILL, glyph::END, tint::RED, "Finalizar tarefa")
+                    ..action(CMD_KILL, glyph::END, "Finalizar tarefa")
                 }));
             }
         }
         None => {
-            entries.push(item(
-                CMD_TASKMGR,
-                glyph::MONITOR,
-                tint::BLUE,
-                "Gerenciador de Tarefas",
-            ));
+            entries.push(item(CMD_TASKMGR, glyph::MONITOR, "Gerenciador de Tarefas"));
             entries.push(item(
                 CMD_SETTINGS,
                 glyph::SETTINGS,
-                tint::GREY,
                 "Configurações do kraken",
             ));
             if cfg!(debug_assertions) {
-                entries.push(item(
-                    CMD_QUIT,
-                    glyph::CLOSE,
-                    tint::GREY,
-                    "Sair do kraken (teste)",
-                ));
+                entries.push(item(CMD_QUIT, glyph::CLOSE, "Sair do kraken (teste)"));
             }
         }
     }
     let app = group
         .as_ref()
-        .and_then(|g| with_state(|st| st.icons.get(&g.exe, 48).clone()));
+        .and_then(|g| with_state(|st| icons::Image::clone(st.icons.get(&g.exe, 48))));
     match (popup(hwnd, app, entries), &group) {
         (CMD_PIN, Some(g)) => {
             if pins::is_pinned(&g.exe) {

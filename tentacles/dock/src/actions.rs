@@ -71,7 +71,7 @@ pub fn focus(hwnd: HWND) {
         };
         SendInput(&[nothing], std::mem::size_of::<INPUT>() as i32);
         if !SetForegroundWindow(hwnd).as_bool() {
-            info!("dock: o Windows não deixou trazer a janela para a frente");
+            info!("barra de tarefas: o Windows não deixou trazer a janela para a frente");
         }
     }
 }
