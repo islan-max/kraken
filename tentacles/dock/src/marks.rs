@@ -3,13 +3,41 @@
 //! progress. Every state has its own beat, so it can be told apart without reading the colour:
 //! the more urgent, the faster.
 
+use kraken_core::config::Config;
+
 use crate::progress;
 
-// Colours are BGR.
-const BLUE: [u8; 3] = [255, 165, 64];
-const AMBER: [u8; 3] = [36, 184, 255];
-const RED: [u8; 3] = [72, 72, 255];
-const GREEN: [u8; 3] = [112, 214, 76];
+/// What the user chose about the marks. Colours are BGR.
+#[derive(Clone, Copy)]
+pub struct Style {
+    message: [u8; 3],
+    action: [u8; 3],
+    error: [u8; 3],
+    progress: [u8; 3],
+    /// None follows the theme.
+    open: Option<[u8; 3]>,
+    front: Option<[u8; 3]>,
+    /// Apps that are just open get a dot.
+    dots: bool,
+    dot: f32,
+    dash: bool,
+}
+
+impl Style {
+    pub fn new(c: &Config) -> Self {
+        Style {
+            message: c.alerts.message.bgr(),
+            action: c.alerts.action.bgr(),
+            error: c.alerts.error.bgr(),
+            progress: c.alerts.progress.bgr(),
+            open: c.dock.dot_color.map(|c| c.bgr()),
+            front: c.dock.front_color.map(|c| c.bgr()),
+            dots: c.dock.dots,
+            dot: c.dock.dot,
+            dash: c.dock.dash,
+        }
+    }
+}
 
 /// Why an app wants attention.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -30,7 +58,7 @@ pub enum State {
     Progress(u32, f32),
 }
 
-/// What to draw, in pixels of a 60 px place.
+/// What to draw, in pixels of the settings.
 #[derive(Clone, Copy)]
 pub struct Mark {
     pub width: f32,
@@ -54,9 +82,9 @@ pub struct Live {
     fill: f32,
 }
 
-const DOT: f32 = 5.0;
-const DASH: f32 = 15.0;
-const ALERT: f32 = 7.0;
+/// Times the size of a dot.
+const DASH: f32 = 3.0;
+const ALERT: f32 = 1.4;
 const BAR: f32 = 40.0;
 /// Seconds to change shape, and for the bar to reach a new value.
 const SHAPE_SECS: f32 = 0.07;
@@ -102,23 +130,31 @@ impl State {
         matches!(self, State::Alert(_) | State::Progress(..))
     }
 
-    fn width(&self) -> f32 {
+    fn width(&self, s: &Style) -> f32 {
         match self {
             State::Closed => 0.0,
-            State::Open => DOT,
-            State::Focused => DASH,
-            State::Alert(_) => ALERT,
+            State::Open | State::Focused if !s.dots => 0.0,
+            State::Focused if s.dash => s.dot * DASH,
+            State::Open | State::Focused => s.dot,
+            State::Alert(_) => s.dot * ALERT,
             State::Progress(..) => BAR,
         }
     }
 
     /// How it looks `t` seconds into its life. `idle` and `accent` come from the theme.
-    pub fn mark(&self, live: Live, t: f32, idle: ([u8; 3], f32), accent: [u8; 3]) -> Mark {
+    pub fn mark(
+        &self,
+        live: Live,
+        t: f32,
+        s: &Style,
+        idle: ([u8; 3], f32),
+        accent: [u8; 3],
+    ) -> Mark {
         let mut m = Mark {
             width: live.width,
-            height: DOT.min(live.width),
-            color: idle.0,
-            alpha: idle.1,
+            height: s.dot.min(live.width),
+            color: s.open.unwrap_or(idle.0),
+            alpha: if s.open.is_some() { 1.0 } else { idle.1 },
             halo: 0.0,
             fill: None,
             glide: None,
@@ -127,13 +163,15 @@ impl State {
         match *self {
             State::Closed | State::Open => {}
             State::Focused => {
-                m.height = 4.0;
-                (m.color, m.alpha) = (accent, 1.0);
+                if s.dash {
+                    m.height = (s.dot * 0.8).min(live.width);
+                }
+                (m.color, m.alpha) = (s.front.unwrap_or(accent), 1.0);
             }
             State::Alert(a) => {
                 let (color, period) = match a {
-                    Alert::Message => (BLUE, 2.4),
-                    Alert::Action => (AMBER, 1.1),
+                    Alert::Message => (s.message, 2.4),
+                    Alert::Action => (s.action, 1.1),
                 };
                 let b = beat(t, period);
                 m.width = live.width * (0.85 + 0.3 * b);
@@ -145,16 +183,16 @@ impl State {
                 m.fill = Some(live.fill);
                 match state {
                     progress::ERROR => {
-                        (m.color, m.alpha) = (RED, 0.4 + 0.6 * beat(t, 0.6));
+                        (m.color, m.alpha) = (s.error, 0.4 + 0.6 * beat(t, 0.6));
                         m.halo = beat(t, 0.6) * 0.5;
                     }
-                    progress::PAUSED => (m.color, m.alpha) = (AMBER, 0.45 + 0.55 * beat(t, 2.4)),
+                    progress::PAUSED => (m.color, m.alpha) = (s.action, 0.45 + 0.55 * beat(t, 2.4)),
                     progress::INDETERMINATE => {
                         (m.color, m.alpha, m.busy) = (accent, 1.0, true);
                         m.glide = Some(beat(t, 1.5));
                     }
                     _ => {
-                        (m.color, m.alpha) = (GREEN, 1.0);
+                        (m.color, m.alpha) = (s.progress, 1.0);
                         m.glide = Some((t / 1.4).fract());
                     }
                 }
@@ -166,15 +204,15 @@ impl State {
 
 impl Live {
     /// Starts already in its final shape.
-    pub fn at(state: &State) -> Self {
+    pub fn at(state: &State, s: &Style) -> Self {
         Live {
-            width: state.width(),
+            width: state.width(s),
             fill: 0.0,
         }
     }
 
     /// Follows the state for `dt` seconds; true while it has not arrived.
-    pub fn step(&mut self, state: &State, dt: f32) -> bool {
+    pub fn step(&mut self, state: &State, s: &Style, dt: f32) -> bool {
         let mut moving = false;
         let mut go = |v: &mut f32, goal: f32, secs: f32, near: f32| {
             if *v == goal {
@@ -186,7 +224,7 @@ impl Live {
             }
             moving = true;
         };
-        go(&mut self.width, state.width(), SHAPE_SECS, 0.1);
+        go(&mut self.width, state.width(s), SHAPE_SECS, 0.1);
         let fill = match *state {
             // A bar that just failed or paused at zero would be invisible.
             State::Progress(progress::ERROR | progress::PAUSED, v) => v.max(0.12),
@@ -214,10 +252,11 @@ mod tests {
 
     #[test]
     fn the_mark_arrives_and_stops() {
+        let style = Style::new(&Config::default());
         let state = State::Progress(progress::NORMAL, 0.5);
-        let mut live = Live::at(&State::Open);
+        let mut live = Live::at(&State::Open, &style);
         let mut frames = 0;
-        while live.step(&state, 1.0 / 60.0) {
+        while live.step(&state, &style, 1.0 / 60.0) {
             frames += 1;
             assert!(frames < 120, "não para de se mexer");
         }

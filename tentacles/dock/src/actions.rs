@@ -21,8 +21,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, IsIconic, PostMessageW,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WM_CLOSE,
+    ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, GetShellWindow,
+    GetWindowThreadProcessId, IsIconic, PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    SetForegroundWindow, ShowWindow, WM_CLOSE,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -31,7 +32,7 @@ use crate::jumplist;
 
 /// Left click: bring the app forward; minimize it when it is already in front;
 /// with several windows, cycle through them.
-pub fn activate(group: &AppGroup) {
+pub fn activate(group: &AppGroup, minimize: bool) {
     if group.windows.is_empty() {
         // A pinned app with nothing on this monitor: it may be open on another one.
         match apps::windows_of(&group.exe).first() {
@@ -43,8 +44,10 @@ pub fn activate(group: &AppGroup) {
     let fg = unsafe { GetForegroundWindow() };
     let target = match group.windows.iter().position(|&w| w == fg) {
         Some(i) if group.windows.len() == 1 => {
-            unsafe {
-                let _ = ShowWindow(group.windows[i], SW_MINIMIZE);
+            if minimize {
+                unsafe {
+                    let _ = ShowWindow(group.windows[i], SW_MINIMIZE);
+                }
             }
             return;
         }
@@ -230,17 +233,41 @@ pub fn open_task_manager() {
     shell_execute(None, "taskmgr.exe", None);
 }
 
-/// Opens kraken's config file until the settings app exists.
+/// Opens the settings panel (or brings it to the front: there is only one).
 pub fn open_settings() {
-    let path = kraken_core::log::data_dir().join("config.json");
-    if !path.exists() {
-        let _ = std::fs::write(&path, "{}\n");
+    let Some(exe) = std::env::current_exe()
+        .ok()
+        .map(|p| p.with_file_name("kraken-painel.exe"))
+        .filter(|p| p.exists())
+    else {
+        error!("kraken-painel.exe não está na pasta do kraken");
+        return;
+    };
+    // We got the key or the click: let the panel come to the front.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
-    shell_execute(
-        None,
-        "notepad.exe",
-        Some(&format!("\"{}\"", path.display())),
-    );
+    let exe = exe.to_string_lossy();
+    if !run_as_user(&exe, "", "") {
+        shell_execute(None, &exe, None);
+    }
+}
+
+/// Turns the logon task on or off. It runs as administrator, and so must whoever changes it.
+pub fn start_with_windows(on: bool) {
+    use std::os::windows::process::CommandExt;
+    if !unsafe { IsUserAnAdmin() }.as_bool() {
+        return;
+    }
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let how = if on { "/ENABLE" } else { "/DISABLE" };
+    let done = std::process::Command::new("schtasks")
+        .args(["/Change", "/TN", "kraken", how])
+        .creation_flags(NO_WINDOW)
+        .output();
+    if !done.is_ok_and(|o| o.status.success()) {
+        error!("não consegui mudar a abertura junto com o Windows");
+    }
 }
 
 fn shell_execute(verb: Option<&str>, file: &str, params: Option<&str>) {
