@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.2.4 (2026-12-16)
+
+### Mudado
+- O vidro, a placa de vídeo e o menu agora são divididos com a barra de cima, para as duas gastarem menos. Nada muda na aparência.
+
 ## 1.2.3 (2026-12-16)
 
 ### Corrigido
