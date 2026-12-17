@@ -26,7 +26,6 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{
     ABE_TOP, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABN_POSCHANGED, APPBARDATA, SHAppBarMessage,
@@ -308,14 +307,6 @@ fn monitor_info(m: HMONITOR) -> MONITORINFO {
     mi
 }
 
-fn scale_of(m: HMONITOR) -> f32 {
-    let (mut x, mut y) = (96, 96);
-    unsafe {
-        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
-    }
-    x as f32 / 96.0
-}
-
 /// Asks for the strip at the top of the screen, so that maximized windows start below it. While
 /// explorer runs it is the one that shares the screen out. But it says yes and gives nothing when
 /// another screen is right above this one; then, and without explorer, Windows is told directly.
@@ -420,7 +411,7 @@ fn rebuild() {
     let mut bars = Vec::new();
     for m in monitors::list() {
         let rect = monitor_info(m.handle).rcMonitor;
-        let scale = scale_of(m.handle);
+        let scale = monitors::top_scale(m.handle);
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
