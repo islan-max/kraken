@@ -540,7 +540,7 @@ fn watch() {
     let moved = here != old || now != place;
     // Between one screen and the other there may be none.
     if moved && rect.right > rect.left {
-        let scale = x as f32 / 96.0;
+        let scale = kraken_dock::monitors::top_scale(here);
         let (w, h) = ((WIDTH * scale).round(), (HEIGHT * scale).round());
         let at = (
             rect.left + ((rect.right - rect.left) as f32 / 2.0 - w / 2.0).round() as i32,

@@ -2,6 +2,11 @@
 
 A ilha tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.4.0 (2026-12-17)
+
+### Mudado
+- Ficou maior: 12% em telas de até 17 polegadas e até 30% nas de 27 ou mais. Antes só seguia a escala do Windows, que é a mesma no notebook e no monitor.
+
 ## 0.3.0 (2026-12-17)
 
 ### Novo
