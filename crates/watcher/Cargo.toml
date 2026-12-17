@@ -1,0 +1,9 @@
+[package]
+name = "kraken-vigia"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kraken-core.workspace = true
+windows.workspace = true

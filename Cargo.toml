@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/head", "crates/core", "crates/panel", "tentacles/dock", "tentacles/topbar", "tentacles/island"]
+members = ["crates/head", "crates/core", "crates/panel", "crates/watcher", "tentacles/dock", "tentacles/topbar", "tentacles/island"]
 
 [workspace.package]
-version = "0.8.3-alpha"
+version = "0.9.0-alpha"
 edition = "2024"
 license = "MIT"
 
@@ -22,6 +22,7 @@ windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
