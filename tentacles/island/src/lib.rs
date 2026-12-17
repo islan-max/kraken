@@ -20,6 +20,7 @@ use draw::{Act, Canvas, Frame, HEIGHT, Hit, Shape, TOP, View, WIDTH};
 use hardware::{Load, Meter};
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info, names};
+use kraken_dock::ears::{self, Beat};
 use kraken_dock::gpu::Gpu;
 use kraken_dock::{actions, apps, monitors, settings};
 use kraken_topbar::status::{self, Audio, Battery, Ear, Volume};
@@ -66,9 +67,6 @@ const WM_ALERT: u32 = WM_APP + 22;
 const WM_USES: u32 = WM_APP + 23;
 
 const TIMER_FRAME: usize = 1;
-/// Looks at the mouse's screen and at games in full screen.
-const TIMER_WATCH: usize = 2;
-const WATCH_MS: u32 = 250;
 const TIMER_MINUTE: usize = 3;
 const TIMER_WEATHER: usize = 4;
 const TIMER_HOVER: usize = 5;
@@ -382,17 +380,18 @@ impl Tentacle for Island {
         };
         STATE.with(|s| *s.borrow_mut() = Some(state));
         unsafe {
-            SetTimer(Some(hwnd), TIMER_WATCH, WATCH_MS, None);
             SetTimer(Some(hwnd), TIMER_MINUTE, status::clock().2, None);
             SetTimer(Some(hwnd), TIMER_WEATHER, WEATHER_MS, None);
         }
         weather::ask(hwnd);
         watch();
+        ears::listen(on_beat);
         info!("ilha ligada");
         Ok(())
     }
 
     fn disable(&mut self) {
+        ears::forget(on_beat);
         wave::listen(false);
         status::listen(Ear::Island, HWND::default());
         kraken_topbar::clock_elsewhere(None);
@@ -491,6 +490,13 @@ fn cursor() -> POINT {
     p
 }
 
+fn on_beat(beat: Beat) -> bool {
+    if beat.slow {
+        watch();
+    }
+    false
+}
+
 /// Goes to the screen where the mouse is, and hides under games.
 fn watch() {
     let Some((hwnd, old, place, visible, urgent, raise, open)) = with_state(|st| {
@@ -570,6 +576,7 @@ fn watch() {
 
 /// Decides again what to show, and starts moving if it is something else.
 fn refresh() {
+    ears::wake();
     let told = with_state(|st| {
         let (scene, bubble) = choose(st.open, st.alert.as_ref(), &st.uses, st.music, st.inside);
         if scene != st.scene {
@@ -1287,7 +1294,6 @@ fn timer(hwnd: HWND, id: usize) {
         TIMER_FRAME => {
             with_state(tick);
         }
-        TIMER_WATCH => watch(),
         TIMER_MINUTE => {
             let (_, time, next) = status::clock();
             unsafe { SetTimer(Some(hwnd), TIMER_MINUTE, next, None) };

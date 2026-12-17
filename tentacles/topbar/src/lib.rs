@@ -12,6 +12,7 @@ use draw::{Canvas, Ground, HEIGHT, Part, Spot, View};
 use kraken_core::config::{self, Config};
 use kraken_core::win::{WideStr, from_wide};
 use kraken_core::{Tentacle, info, names};
+use kraken_dock::ears::{self, Beat};
 use kraken_dock::glass::Composer;
 use kraken_dock::gpu::Gpu;
 use kraken_dock::menu::{self, Action, Entry, Icon, glyph};
@@ -35,9 +36,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const CLASS: &str = "KrakenTopBar";
-/// Looks for games in full screen.
-const TIMER_WATCH: usize = 1;
-const WATCH_MS: u32 = 400;
+/// Waits for the screens to settle.
+const TIMER_SCREENS: usize = 1;
+const SCREENS_MS: u32 = 300;
 const TIMER_MINUTE: usize = 2;
 /// The signal of the Wi-Fi changes without warning.
 const TIMER_SIGNAL: usize = 3;
@@ -198,11 +199,13 @@ impl Tentacle for TopBar {
         rebuild();
         status::read_network();
         status::read_bluetooth();
+        ears::listen(on_beat);
         info!("barra de cima ligada");
         Ok(())
     }
 
     fn disable(&mut self) {
+        ears::forget(on_beat);
         status::listen(Ear::Bar, HWND::default());
         strip::stop();
         let Some(st) = STATE.with(|s| s.borrow_mut().take()) else {
@@ -453,13 +456,14 @@ fn rebuild() {
     with_state(|st| st.bars = bars);
     status::listen(Ear::Bar, first);
     unsafe {
-        SetTimer(Some(first), TIMER_WATCH, WATCH_MS, None);
         SetTimer(Some(first), TIMER_SIGNAL, SIGNAL_MS, None);
         SetTimer(Some(first), TIMER_MINUTE, status::clock().2, None);
         SetTimer(Some(first), TIMER_CLOCK, HOVER_MS, None);
     }
     paint_all();
     watch();
+    // The island looks for the new bar.
+    ears::wake();
 }
 
 fn paint_all() {
@@ -515,6 +519,26 @@ fn paint(st: &mut State, i: usize) {
             Gpu::forget();
         }
     }
+}
+
+/// Makes the bars again when the screens changed and already settled.
+fn check_screens(hwnd: HWND) {
+    if SCREENS.with(|s| s.borrow_mut().settled()) {
+        let _ = unsafe { KillTimer(Some(hwnd), TIMER_SCREENS) };
+        rebuild();
+    }
+}
+
+fn on_beat(beat: Beat) -> bool {
+    if beat.pulse
+        && let Some(Some(h)) = with_state(|st| st.bars.first().map(|b| b.hwnd))
+    {
+        check_screens(h);
+    }
+    if beat.slow {
+        watch();
+    }
+    false
 }
 
 /// Hides under games and videos in full screen.
@@ -593,6 +617,7 @@ fn measure() {
             x: b.rect.left,
             y: b.rect.top,
             w: b.size().0,
+            alive: b.strip.as_ref().is_some_and(|s| !s.covers().is_empty()),
         })
         .collect::<Vec<_>>()
     });
@@ -956,13 +981,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_TIMER => {
             match wp.0 {
-                TIMER_WATCH => {
-                    if SCREENS.with(|s| s.borrow_mut().settled()) {
-                        rebuild();
-                    } else {
-                        watch();
-                    }
-                }
+                TIMER_SCREENS => check_screens(hwnd),
                 TIMER_SIGNAL => {
                     status::read_network();
                     status::read_bluetooth();
@@ -1022,6 +1041,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_DISPLAYCHANGE => {
             SCREENS.with(|s| s.borrow_mut().tell());
+            unsafe { SetTimer(Some(hwnd), TIMER_SCREENS, SCREENS_MS, None) };
             return LRESULT(0);
         }
         WM_DPICHANGED => return LRESULT(0),
