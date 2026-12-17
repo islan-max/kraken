@@ -4,7 +4,7 @@
 - Toda mudança começa em uma issue, vai para uma branch criada da `develop` (`feat/`, `fix/` ou `docs/` + número da issue + nome curto) e entra na `develop` por pull request.
 - A `main` só recebe versões já testadas no uso, por pull request da `develop`.
 - Commits pequenos, em português, com o número da issue.
-- Nada de coautor nem rodapé de IA em commits, issues e pull requests.
+- Sem coautor e sem rodapé automático em commits, issues e pull requests.
 - A versão fica em 0.x.
 
 ## GitHub sempre limpo
