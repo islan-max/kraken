@@ -7,7 +7,6 @@ pub mod status;
 mod strip;
 
 use std::cell::{Cell, RefCell};
-use std::time::{Duration, Instant};
 
 use draw::{Canvas, Ground, HEIGHT, Part, Spot, View};
 use kraken_core::config::{self, Config};
@@ -39,6 +38,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CLASS: &str = "KrakenTopBar";
 /// Waits for the screens to settle.
 const TIMER_SCREENS: usize = 1;
+const TIMER_STRIPS: usize = 7;
+const STRIPS_MS: u32 = 400;
 const SCREENS_MS: u32 = 300;
 const TIMER_MINUTE: usize = 2;
 /// The signal of the Wi-Fi changes without warning.
@@ -127,8 +128,6 @@ thread_local! {
     static SCREENS: RefCell<monitors::Changes> = const { RefCell::new(monitors::Changes::new()) };
     /// How many times the bars were made.
     static TIMES: Cell<u32> = const { Cell::new(0) };
-    /// When the strips were last checked because Windows said the free area changed.
-    static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// None while the bar is off, or busy further up in this same thread.
@@ -1016,6 +1015,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER => {
             match wp.0 {
                 TIMER_SCREENS => check_screens(hwnd),
+                TIMER_STRIPS => {
+                    let _ = unsafe { KillTimer(Some(hwnd), TIMER_STRIPS) };
+                    strips_again();
+                }
                 TIMER_SIGNAL => {
                     status::read_network();
                     status::read_bluetooth();
@@ -1080,14 +1083,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_DPICHANGED => return LRESULT(0),
         WM_SETTINGCHANGE if wp.0 == SPI_SETWORKAREA.0 as usize => {
-            // Not more than once a second, or we and explorer could answer each other for ever.
-            // The safety net catches what is left.
-            let now = Instant::now();
-            let soon = |t: Instant| now.duration_since(t) < Duration::from_secs(1);
-            if !ASKED.get().is_some_and(soon) {
-                ASKED.set(Some(now));
-                strips_again();
-            }
+            // Only when it is quiet again, or we and explorer could answer each other for ever.
+            unsafe { SetTimer(Some(hwnd), TIMER_STRIPS, STRIPS_MS, None) };
         }
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
             with_state(|st| st.theme = kraken_dock::theme_for(&st.config));
