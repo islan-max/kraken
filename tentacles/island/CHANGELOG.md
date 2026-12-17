@@ -2,6 +2,16 @@
 
 A ilha tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.2.3 (2026-12-17)
+
+### Mudado
+- Só o desenho do microfone liga e desliga o som dele. O resto da ilha abre a página.
+- Um microfone desligado pela ilha volta a ficar ligado quando a chamada termina.
+
+### Corrigido
+- As ondas da voz se ajustam a cada microfone e aparecem mesmo com sinal baixo.
+- A ilha confere de 3 em 3 segundos se a chamada acabou, caso o aviso do Windows se perca.
+
 ## 0.2.2 (2026-12-17)
 
 ### Mudado

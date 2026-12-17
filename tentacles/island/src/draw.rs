@@ -661,7 +661,8 @@ impl Canvas {
         self.icon(glyph, 13.0, (17.0, y), ink, 1.0)?;
         hits.push(Hit {
             act: Act::Mute,
-            at: rect(0.0, 0.0, g.w, g.h),
+            // Only the drawing: the whole island was too easy to press without meaning it.
+            at: rect(0.0, 0.0, 34.0, g.h),
         });
         // Whoever is louder gives the colour; the middle moves the most.
         let (mine, others) = v.voices;

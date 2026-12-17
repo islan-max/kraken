@@ -244,6 +244,8 @@ struct State {
     saved: Option<std::path::PathBuf>,
     uses: Uses,
     voices: Option<Voices>,
+    /// The microphone was turned off here, and goes back on when the call ends.
+    hushed: bool,
     load: Load,
     meter: Option<Meter>,
     volume: Option<Volume>,
@@ -350,6 +352,7 @@ impl Tentacle for Island {
             saved: None,
             uses: senses::uses(),
             voices: None,
+            hushed: false,
             load: Load::default(),
             meter: None,
             volume: audio.as_ref().and_then(Audio::read),
@@ -395,9 +398,10 @@ impl Tentacle for Island {
         wave::listen(false);
         status::listen(Ear::Island, HWND::default());
         kraken_topbar::clock_elsewhere(None);
-        let Some(st) = STATE.with(|s| s.borrow_mut().take()) else {
+        let Some(mut st) = STATE.with(|s| s.borrow_mut().take()) else {
             return;
         };
+        give_mic_back(&mut st);
         let hwnd = st.hwnd;
         unsafe {
             for (id, _) in KEYS {
@@ -927,6 +931,7 @@ fn click(lp: LPARAM) {
         Some(Act::Mute) => {
             let muted = with_state(|st| st.voices.as_ref().map(Voices::toggle_mute));
             if let Some(Some(m)) = muted {
+                with_state(|st| st.hushed = m);
                 show_alert(Alert::Mic(!m));
             }
         }
@@ -947,6 +952,16 @@ fn click(lp: LPARAM) {
                 open(first_page());
             }
         },
+    }
+}
+
+/// Nobody would guess later why the microphone is off everywhere.
+fn give_mic_back(st: &mut State) {
+    if std::mem::take(&mut st.hushed)
+        && let Some(v) = st.voices.take().or_else(|| Voices::new().ok())
+        && v.muted()
+    {
+        v.toggle_mute();
     }
 }
 
@@ -1264,7 +1279,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_USES => {
-            with_state(|st| st.uses = senses::uses());
+            with_state(|st| {
+                st.uses = senses::uses();
+                if st.uses.mic.is_none() {
+                    give_mic_back(st);
+                }
+            });
             refresh();
             return LRESULT(0);
         }
