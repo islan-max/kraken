@@ -2,6 +2,11 @@
 
 A ilha tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.2.1 (2026-12-17)
+
+### Corrigido
+- A ilha volta para o lugar, por cima da barra, quando as telas mudam.
+
 ## 0.2.0 (2026-12-16)
 
 ### Novo

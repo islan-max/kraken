@@ -62,6 +62,8 @@ const TIMER_SOON: usize = 3;
 // window that moved to another monitor.
 const REFRESH_MS: u32 = 1000;
 const TICK_MS: u32 = 40;
+const TIMER_SCREENS: usize = 90;
+const SCREENS_MS: u32 = 300;
 /// With the mouse away from the docks, only one tick in this many does anything.
 const IDLE_TICKS: u32 = 5;
 // Timings measured on MyDockFinder (2026-12-14): it shows ~250 ms after the mouse reaches the
@@ -245,6 +247,7 @@ struct State {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static LAST_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
+    static SCREENS: RefCell<monitors::Changes> = const { RefCell::new(monitors::Changes::new()) };
 }
 
 pub struct Dock;
@@ -518,6 +521,7 @@ fn monitor_rect(monitor: HMONITOR) -> RECT {
 
 /// Creates one dock per monitor, destroying the old ones (monitors or DPI changed).
 fn rebuild_docks() {
+    SCREENS.with(|s| s.borrow_mut().built());
     preview::hide();
     let old: Vec<HWND> = with_state(|st| {
         st.docks
@@ -639,7 +643,20 @@ fn rebuild_docks() {
             SetTimer(Some(h), TIMER_TICK, TICK_MS, None);
         }
     }
+    // A frame on its way to a window that is gone never arrives, and nothing would move again.
+    FRAME_PENDING.store(false, Ordering::Release);
     refresh_all(true);
+    start_anim();
+}
+
+/// Makes the docks again when the screens changed and already settled.
+fn check_screens(hwnd: HWND) {
+    if SCREENS.with(|s| s.borrow_mut().settled()) {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_SCREENS);
+        }
+        rebuild_docks();
+    }
 }
 
 fn first_dock() -> Option<HWND> {
@@ -1373,7 +1390,9 @@ fn pacer() {
         if !FRAME_PENDING.swap(true, Ordering::AcqRel) {
             let h = HWND(FRAME_HWND.load(Ordering::Relaxed) as *mut _);
             unsafe {
-                let _ = PostMessageW(Some(h), WM_APP_FRAME, WPARAM(0), LPARAM(0));
+                if PostMessageW(Some(h), WM_APP_FRAME, WPARAM(0), LPARAM(0)).is_err() {
+                    FRAME_PENDING.store(false, Ordering::Release);
+                }
             }
         }
     }
@@ -1623,7 +1642,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_TIMER => {
             match wp.0 {
-                TIMER_REFRESH => refresh_all(false),
+                TIMER_REFRESH => {
+                    refresh_all(false);
+                    check_screens(hwnd);
+                }
+                TIMER_SCREENS => check_screens(hwnd),
                 TIMER_TICK => tick(),
                 TIMER_SOON => {
                     unsafe {
@@ -1639,10 +1662,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             animate();
             LRESULT(0)
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED => {
-            rebuild_docks();
+        WM_DISPLAYCHANGE => {
+            SCREENS.with(|s| s.borrow_mut().tell());
+            unsafe { SetTimer(Some(hwnd), TIMER_SCREENS, SCREENS_MS, None) };
             LRESULT(0)
         }
+        // Each dock already has the size of its screen. This also comes when it is moved there.
+        WM_DPICHANGED => LRESULT(0),
         WM_MOUSEMOVE => {
             on_mouse_move(hwnd, x);
             LRESULT(0)

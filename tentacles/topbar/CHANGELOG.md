@@ -2,6 +2,11 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.3.2 (2026-12-17)
+
+### Corrigido
+- Ao tirar ou recolocar um monitor, a barra espera as telas assentarem e se monta uma vez só.
+
 ## 0.3.1 (2026-12-16)
 
 ### Corrigido

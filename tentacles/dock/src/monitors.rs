@@ -15,6 +15,7 @@ use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 use windows::core::BOOL;
 
@@ -134,4 +135,102 @@ pub fn with_dock(c: &Dock) -> Vec<Monitor> {
         return main.cloned().into_iter().collect();
     }
     chosen
+}
+
+/// Every screen there is: which, where and at what scale.
+type Setup = Vec<(isize, [i32; 4], u32)>;
+
+fn setup() -> Setup {
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, r: *mut RECT, l: LPARAM) -> BOOL {
+        let (mut x, mut y) = (96, 96);
+        unsafe {
+            let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+            let r = &*r;
+            let at = [r.left, r.top, r.right, r.bottom];
+            (*(l.0 as *mut Setup)).push((m.0 as isize, at, x));
+        }
+        BOOL(1)
+    }
+    let mut all = Setup::new();
+    unsafe {
+        let to = LPARAM(&mut all as *mut _ as isize);
+        let _ = EnumDisplayMonitors(None, None, Some(each), to);
+    }
+    all
+}
+
+/// Says when the screens changed and already settled. Plugging one in makes Windows announce it
+/// many times, also in the middle of creating or moving a window; building the windows again
+/// right there leaves lost ones behind.
+#[derive(Default)]
+pub struct Changes {
+    built: Setup,
+    last: Setup,
+    told: bool,
+}
+
+impl Changes {
+    pub const fn new() -> Self {
+        Changes {
+            built: Vec::new(),
+            last: Vec::new(),
+            told: false,
+        }
+    }
+
+    /// Windows announced a change.
+    pub fn tell(&mut self) {
+        self.told = true;
+    }
+
+    /// The windows were just made for the screens there are now.
+    pub fn built(&mut self) {
+        self.built = setup();
+        self.last = self.built.clone();
+        self.told = false;
+    }
+
+    /// To ask now and then: true when it is time to make the windows again.
+    pub fn settled(&mut self) -> bool {
+        self.look(setup())
+    }
+
+    fn look(&mut self, now: Setup) -> bool {
+        let still = now == self.last;
+        self.last = now;
+        // With no screen at all there is nowhere to go: wait for one.
+        still && !self.last.is_empty() && (self.told || self.last != self.built)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: (isize, [i32; 4], u32) = (1, [0, 0, 1920, 1080], 120);
+    const B: (isize, [i32; 4], u32) = (2, [1920, 0, 3520, 900], 96);
+
+    #[test]
+    fn waits_for_the_screens_to_settle() {
+        let mut c = Changes::new();
+        (c.built, c.last) = (vec![A], vec![A]);
+        assert!(!c.look(vec![A]));
+        // A second one comes: only the second look in a row counts.
+        assert!(!c.look(vec![A, B]));
+        assert!(c.look(vec![A, B]));
+        // And leaves, going through no screen at all.
+        (c.built, c.last) = (vec![A, B], vec![A, B]);
+        assert!(!c.look(vec![]));
+        assert!(!c.look(vec![]));
+        assert!(!c.look(vec![A]));
+        assert!(c.look(vec![A]));
+    }
+
+    #[test]
+    fn a_warning_counts_even_if_all_looks_the_same() {
+        let mut c = Changes::new();
+        (c.built, c.last) = (vec![A], vec![A]);
+        c.tell();
+        assert!(c.look(vec![A]));
+    }
 }
