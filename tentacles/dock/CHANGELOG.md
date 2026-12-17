@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.3.4 (2026-12-17)
+
+### Corrigido
+- Tirar ou recolocar um monitor não trava mais o Kraken. A barra espera as telas assentarem e se monta uma vez só.
+
 ## 1.3.3 (2026-12-16)
 
 ### Mudado
