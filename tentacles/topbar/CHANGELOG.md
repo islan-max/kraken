@@ -2,6 +2,11 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.3.4 (2026-12-17)
+
+### Corrigido
+- Janelas maximizadas ficavam por baixo da barra na tela que tem outra tela em cima. Nesse caso o explorer aceita o pedido de espaço e não reserva nada, então a barra pede direto ao Windows.
+
 ## 0.3.3 (2026-12-17)
 
 ### Mudado

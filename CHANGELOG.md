@@ -5,9 +5,12 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Ilha | 0.2.2 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Barra de cima | 0.3.3 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
+| Barra de cima | 0.3.4 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.3.5 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.4 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+
+## 0.8.4-alpha (2026-12-17)
+- Barra de cima 0.3.4: com uma tela em cima da outra, as janelas maximizadas não ficam mais por baixo da barra.
 
 ## 0.8.3-alpha (2026-12-17)
 - Consumo parado menor: de 60 para cerca de 11 a 18 trocas de contexto por segundo (medido com duas telas).

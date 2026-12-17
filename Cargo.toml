@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/head", "crates/core", "crates/panel", "tentacles/dock", "tentacles/topbar", "tentacles/island"]
 
 [workspace.package]
-version = "0.8.3-alpha"
+version = "0.8.4-alpha"
 edition = "2024"
 license = "MIT"
 
