@@ -106,6 +106,9 @@ struct State {
     time: String,
     audio: Option<Audio>,
     _network_watch: Option<NetworkWatch>,
+    /// The window in front the last time, and whether it has a name to show.
+    front: HWND,
+    named: bool,
     focus_hook: HWINEVENTHOOK,
     /// Windows going away without another one coming to the front.
     minimize_hook: HWINEVENTHOOK,
@@ -166,6 +169,8 @@ impl Tentacle for TopBar {
                 .inspect_err(|e| info!("barra de cima: sem som ({e})"))
                 .ok(),
             _network_watch: NetworkWatch::new(),
+            front: HWND::default(),
+            named: false,
             focus_hook: unsafe {
                 SetWinEventHook(
                     EVENT_SYSTEM_FOREGROUND,
@@ -541,13 +546,19 @@ fn check_screens(hwnd: HWND) {
 }
 
 fn on_beat(beat: Beat) -> bool {
-    if beat.pulse
-        && let Some(Some(h)) = with_state(|st| st.bars.first().map(|b| b.hwnd))
-    {
-        check_screens(h);
-        strips_again();
+    if beat.pulse {
+        match with_state(|st| st.bars.first().map(|b| b.hwnd)) {
+            Some(Some(h)) => {
+                check_screens(h);
+                strips_again();
+            }
+            // The last time there was no screen to put a bar on.
+            Some(None) => rebuild(),
+            None => {}
+        }
     }
     if beat.slow {
+        name_front(unsafe { GetForegroundWindow() });
         watch();
     }
     false
@@ -756,6 +767,19 @@ fn front_app(hwnd: HWND) -> Option<String> {
     Some(names::of(&exe))
 }
 
+/// Shows the name of the app in front. Not only when Windows says that it changed: that may come
+/// while the bar is busy, or before the window has a title, and the old name would stay for ever.
+fn name_front(hwnd: HWND) {
+    if with_state(|st| std::mem::replace(&mut st.front, hwnd) == hwnd && st.named) == Some(true) {
+        return;
+    }
+    let app = front_app(hwnd);
+    with_state(|st| st.named = app.is_some());
+    if let Some(app) = app {
+        update(|st| std::mem::replace(&mut st.app, app.clone()) != app);
+    }
+}
+
 unsafe extern "system" fn on_focus(
     _: HWINEVENTHOOK,
     _: u32,
@@ -765,9 +789,7 @@ unsafe extern "system" fn on_focus(
     _: u32,
     _: u32,
 ) {
-    if let Some(app) = front_app(hwnd) {
-        update(|st| std::mem::replace(&mut st.app, app.clone()) != app);
-    }
+    name_front(hwnd);
     let old = with_state(|st| std::mem::replace(&mut st.move_hook, watch_moves(hwnd)));
     if let Some(old) = old {
         unsafe {
