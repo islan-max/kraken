@@ -2,6 +2,15 @@
 
 A ilha tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.3.0 (2026-12-17)
+
+### Novo
+- As notificações dos apps aparecem na ilha por 5 segundos: ícone, quem enviou, o app e o começo do texto. Um clique abre o app.
+- As do mesmo app viram uma só, com a contagem. As de apps diferentes esperam a vez.
+- Enquanto a tela é compartilhada ou gravada, o texto e quem enviou não aparecem.
+- O balão do Windows fica escondido pelo Não perturbe e volta quando o Kraken fecha. Ligações, lembretes e os apps marcados como prioridade no Windows continuam com o balão.
+- O som é o que o app pediu, e não toca em tela cheia.
+
 ## 0.2.3 (2026-12-17)
 
 ### Mudado

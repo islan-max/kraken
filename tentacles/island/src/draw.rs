@@ -19,6 +19,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::hardware::Load;
 use crate::media::{Cover, Media};
+use crate::notes::Note;
 use crate::senses::Copied;
 use crate::weather::Weather;
 use crate::{Alert, Bubble, Page, Scene, wave};
@@ -82,6 +83,7 @@ pub fn shape(s: &Scene) -> Shape {
         Scene::Alert(a) => match a {
             Alert::Volume { .. } | Alert::Brightness(_) => pill(256.0, 54.0),
             Alert::Copied(_) | Alert::Saved(_) => pill(290.0, 54.0),
+            Alert::Message(_) => pill(346.0, 54.0),
             Alert::Device { .. } => pill(250.0, 36.0),
             Alert::Caps(_) | Alert::Mic(_) | Alert::Power { .. } | Alert::Low(_) => {
                 pill(210.0, 36.0)
@@ -763,6 +765,7 @@ impl Canvas {
                     }
                 }
             }
+            Alert::Message(n) => self.message(n, g, hits),
             Alert::Copied(what) => self.copied(what, v, g, hits),
             Alert::Saved(name) => {
                 self.tile('\u{E73E}', GREEN)?;
@@ -770,6 +773,38 @@ impl Canvas {
                 self.chip(v, hits, "Abrir", g)
             }
         }
+    }
+
+    /// Who wrote and the start of it. A click anywhere opens the app.
+    fn message(&mut self, n: &Note, g: Shape, hits: &mut Vec<Hit>) -> Result<()> {
+        match &n.icon {
+            Some(c) => self.cover(c, 12.0, 11.0, 32.0, 8.0, 1.0)?,
+            None => self.tile('\u{EA8F}', WHITE)?,
+        }
+        let right = g.w - 22.0;
+        let from = match n.count {
+            0 | 1 if n.app == n.title => String::new(),
+            0 | 1 => n.app.clone(),
+            many => format!("{many} · {}", n.app),
+        };
+        let who = if from.is_empty() { right } else { 222.0 };
+        let top = |l: f32, r: f32| rect(l, 9.0, r - l, 18.0);
+        self.text(
+            &n.title,
+            (13.0, STRONG),
+            Side::Left,
+            top(56.0, who),
+            (WHITE, 0.95),
+        )?;
+        let app = top(who + 8.0, right);
+        self.text(&from, (11.5, PLAIN), Side::Right, app, (GREY, 1.0))?;
+        let under = rect(56.0, 27.0, right - 56.0, 18.0);
+        self.text(&n.text, (12.5, PLAIN), Side::Left, under, (WHITE, 0.75))?;
+        hits.push(Hit {
+            act: Act::Alert,
+            at: rect(0.0, 0.0, g.w, g.h),
+        });
+        Ok(())
     }
 
     fn two_lines(&mut self, small: &str, big: &str, w: f32) -> Result<()> {

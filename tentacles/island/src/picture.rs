@@ -5,9 +5,10 @@ use windows::Win32::Foundation::GENERIC_WRITE;
 use windows::Win32::Graphics::Gdi::{HBITMAP, HPALETTE};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA,
-    IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
-    WICBitmapIgnoreAlpha, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnDemand, WICRect,
+    IWICBitmapSource, IWICImagingFactory, WICBitmapAlphaChannelOption, WICBitmapDitherTypeNone,
+    WICBitmapEncoderNoCache, WICBitmapIgnoreAlpha, WICBitmapInterpolationModeFant,
+    WICBitmapPaletteTypeCustom, WICBitmapUsePremultipliedAlpha, WICDecodeMetadataCacheOnDemand,
+    WICRect,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::{Interface, Result};
@@ -30,9 +31,18 @@ pub fn square(file: &[u8], size: u32) -> Result<Vec<u8>> {
 
 /// The same for a picture of the clipboard.
 pub fn square_of(bitmap: HBITMAP, size: u32) -> Result<Vec<u8>> {
+    from_bitmap(bitmap, size, WICBitmapIgnoreAlpha)
+}
+
+/// The same for an icon of the shell, that has transparent parts.
+pub fn icon_of(bitmap: HBITMAP, size: u32) -> Result<Vec<u8>> {
+    from_bitmap(bitmap, size, WICBitmapUsePremultipliedAlpha)
+}
+
+fn from_bitmap(bitmap: HBITMAP, size: u32, alpha: WICBitmapAlphaChannelOption) -> Result<Vec<u8>> {
     unsafe {
         let f = factory()?;
-        let b = f.CreateBitmapFromHBITMAP(bitmap, HPALETTE::default(), WICBitmapIgnoreAlpha)?;
+        let b = f.CreateBitmapFromHBITMAP(bitmap, HPALETTE::default(), alpha)?;
         cut(&f, &b.cast()?, size)
     }
 }
