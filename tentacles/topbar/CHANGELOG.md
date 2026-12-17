@@ -2,6 +2,13 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.3.5 (2026-12-17)
+
+### Corrigido
+- Durante o Alt+Tab a barra fica com a cor da janela, em vez de mostrar o papel de parede.
+- O nome do app é conferido com a janela da frente, e não só quando o Windows avisa. Antes, um aviso perdido deixava o nome antigo.
+- A barra volta sozinha se as telas sumirem por um instante.
+
 ## 0.3.4 (2026-12-17)
 
 ### Corrigido
