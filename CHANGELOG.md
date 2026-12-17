@@ -13,6 +13,8 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 - Ilha 0.2.0: câmera em uso, consertos e consumo menor com música.
 - Barra de cima 0.3.1: ícones parados sob o mouse e nome certo do app.
 - Barra de tarefas 1.3.3: peças divididas com a ilha.
+- Corrigido: o Windows anotava uma falha quando o Kraken fechava, e isso podia impedir a instalação de uma versão nova.
+- O instalador espera o Kraken fechar antes de trocar os arquivos.
 
 ## 0.8.0-alpha (2026-12-16)
 - Tentáculo novo: ilha 0.1.0.
