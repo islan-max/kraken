@@ -6,7 +6,6 @@ mod accent;
 mod app;
 mod color;
 mod keys;
-mod names;
 mod sample;
 mod shadow;
 mod ui;

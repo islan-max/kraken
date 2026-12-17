@@ -22,7 +22,8 @@ use crate::accent::{self, Accent};
 use crate::sample::{Sample, Show};
 use crate::ui::{Align, Font, Ink, Palette, Rect, Ui, id};
 use crate::usage::{self, Usage};
-use crate::{color, keys, names};
+use crate::{color, keys};
+use kraken_core::names;
 
 /// Space around the sheet, and inside it.
 const EDGE: f32 = 8.0;
@@ -1445,23 +1446,6 @@ fn news(ui: &Ui, f: &mut Flow) {
     }
 }
 
-/// The mark of kraken, until it gets a better one.
-const OCTOPUS: [&str; 13] = [
-    "...#######...",
-    "..#########..",
-    ".###########.",
-    ".###########.",
-    ".##..###..##.",
-    ".##..###..##.",
-    ".###########.",
-    "..#########..",
-    ".###########.",
-    "##.##.#.##.##",
-    "#..#..#..#..#",
-    "#.##.###.##.#",
-    "..#..#.#..#..",
-];
-
 fn octopus(ui: &Ui, x: f32, y: f32, dot: f32, c: Ink) {
     let Ok(b) = ui.brush(c) else { return };
     unsafe {
@@ -1469,7 +1453,7 @@ fn octopus(ui: &Ui, x: f32, y: f32, dot: f32, c: Ink) {
             D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
         };
         ui.ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-        for (j, line) in OCTOPUS.iter().enumerate() {
+        for (j, line) in kraken_core::OCTOPUS.iter().enumerate() {
             for (i, c) in line.bytes().enumerate() {
                 if c == b'#' {
                     let r = Rect::new(x + i as f32 * dot, y + j as f32 * dot, dot, dot);

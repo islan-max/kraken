@@ -163,6 +163,31 @@ pub fn keep_in_front() {
     }
 }
 
+/// Runs `f` with our Shell_TrayWnd behind explorer's. Requests for a strip of the screen carry
+/// memory meant for whoever owns the window in front, so they cannot be passed on by us.
+pub fn step_aside<R>(f: impl FnOnce() -> R) -> R {
+    let tray = RECEIVER.with(|r| r.borrow().as_ref().map(|r| r.tray));
+    let put = |after: HWND| {
+        if let Some(tray) = tray {
+            unsafe {
+                let _ = SetWindowPos(
+                    tray,
+                    Some(after),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    };
+    put(HWND_BOTTOM);
+    let r = f();
+    put(HWND_TOPMOST);
+    r
+}
+
 /// Forgets windows that no longer exist.
 pub fn prune() {
     RECEIVER.with(|r| {

@@ -19,11 +19,13 @@ fn main() {
     // `kraken --restaurar`: gives the native Windows pieces back (after a crash or a kill).
     if std::env::args().any(|a| a == "--restaurar") {
         kraken_dock::restore_native_taskbar();
+        kraken_topbar::restore_work_area();
         return;
     }
     if std::env::args().any(|a| a == "--versao") {
         println!("kraken {}", env!("CARGO_PKG_VERSION"));
         println!("dock {}", kraken_dock::VERSION);
+        println!("barra de cima {}", kraken_topbar::VERSION);
         return;
     }
     if std::env::args().any(|a| a == "--listar") {
@@ -68,11 +70,15 @@ fn main() {
     }
 
     info!(
-        "kraken {} iniciando (barra de tarefas {})",
+        "kraken {} iniciando (barra de tarefas {}, barra de cima {})",
         env!("CARGO_PKG_VERSION"),
-        kraken_dock::VERSION
+        kraken_dock::VERSION,
+        kraken_topbar::VERSION
     );
-    let mut tentacles: Vec<Box<dyn Tentacle>> = vec![Box::new(kraken_dock::Dock::new())];
+    let mut tentacles: Vec<Box<dyn Tentacle>> = vec![
+        Box::new(kraken_dock::Dock::new()),
+        Box::new(kraken_topbar::TopBar),
+    ];
     for t in tentacles.iter_mut() {
         if let Err(e) = t.enable() {
             error!("não consegui ligar {}: {e}", t.name());

@@ -53,6 +53,9 @@ pub mod glyph {
     pub const END: char = '\u{E7E8}';
     pub const MONITOR: char = '\u{E9D9}';
     pub const SETTINGS: char = '\u{E713}';
+    pub const SLEEP: char = '\u{E708}';
+    pub const REBOOT: char = '\u{E777}';
+    pub const SHUTDOWN: char = END;
 }
 
 /// What can lose the user's work (BGR).
@@ -150,6 +153,8 @@ const THICKEN: f32 = 0.68;
 const MIN_WIDTH: f32 = 248.0;
 /// Space between the menu and the dock.
 const ABOVE: f32 = 12.0;
+/// The same under the bar at the top.
+const BELOW: f32 = 6.0;
 const SHADOW: f32 = 30.0;
 /// The shadow is blurred anyway: it is made this many times smaller.
 const SHADOW_SHRINK: f32 = 4.0;
@@ -197,6 +202,8 @@ struct Open {
     w: f32,
     h: f32,
     margin: f32,
+    /// How far it comes while appearing: up from the bar below, down from the one above.
+    rise: f32,
     u: f32,
     look: Look,
     ctx: ID2D1DeviceContext,
@@ -361,15 +368,23 @@ fn arrange(
     Ok((spots, lines, w, (y + PAD * u).ceil()))
 }
 
+/// Where the menu goes, seen from what was clicked.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Side {
+    Above,
+    Below,
+}
+
 #[allow(clippy::too_many_arguments)]
-/// Opens the menu centred over `anchor` (screen x of the icon's centre, screen y of the top of
-/// the dock) inside the monitor `mon`, and waits. Returns the chosen action's id.
+/// Opens the menu centred on `anchor` (screen x of the icon's centre, screen y of the edge of the
+/// bar) inside the monitor `mon`, and waits. Returns the chosen action's id.
 pub fn show(
     gpu: &Gpu,
     composer: Option<&Composer>,
     (light, accent): (bool, [u8; 3]),
     u: f32,
     anchor: (i32, i32),
+    side: Side,
     mon: RECT,
     app: Option<Image>,
     entries: Vec<Entry>,
@@ -377,11 +392,14 @@ pub fn show(
     let ctx = gpu::context(gpu).ok()?;
     let (spots, lines, w, h) = arrange(&ctx, entries, u).ok()?;
     let margin = (SHADOW * u).ceil();
-    let side = (8.0 * u) as i32;
+    let edge = (8.0 * u) as i32;
     let x = (anchor.0 - (w / 2.0) as i32)
-        .min(mon.right - side - w as i32)
-        .max(mon.left + side);
-    let y = (anchor.1 - (ABOVE * u) as i32 - h as i32).max(mon.top + side);
+        .min(mon.right - edge - w as i32)
+        .max(mon.left + edge);
+    let y = match side {
+        Side::Above => (anchor.1 - (ABOVE * u) as i32 - h as i32).max(mon.top + edge),
+        Side::Below => anchor.1 + (BELOW * u) as i32,
+    };
     register_class();
     let (ww, wh) = ((w + 2.0 * margin) as i32, (h + 2.0 * margin) as i32);
     let hwnd = unsafe {
@@ -427,6 +445,7 @@ pub fn show(
             w,
             h,
             margin,
+            rise: if side == Side::Above { RISE } else { -RISE },
             u,
             look: Look::new(light, accent),
             ctx,
@@ -503,7 +522,7 @@ fn step_frame(dt: f32) -> Frame {
         };
         if m.shown != before || dt == 0.0 {
             let eased = ease(m.shown);
-            let down = ((1.0 - eased) * RISE * m.u).round();
+            let down = ((1.0 - eased) * m.rise * m.u).round();
             m.win.place(eased, down);
             if let Some(g) = &m.glass {
                 g.set_opacity(eased);

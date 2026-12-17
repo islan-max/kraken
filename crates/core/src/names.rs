@@ -1,6 +1,6 @@
 //! The name of a program as people know it, from the details of its file.
 
-use kraken_core::win::WideStr;
+use crate::win::WideStr;
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };

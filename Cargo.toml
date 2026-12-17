@@ -1,15 +1,16 @@
 [workspace]
 resolver = "3"
-members = ["crates/head", "crates/core", "crates/panel", "tentacles/dock"]
+members = ["crates/head", "crates/core", "crates/panel", "tentacles/dock", "tentacles/topbar"]
 
 [workspace.package]
-version = "0.5.6-alpha"
+version = "0.7.0-alpha"
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
 kraken-core = { path = "crates/core" }
 kraken-dock = { path = "tentacles/dock" }
+kraken-topbar = { path = "tentacles/topbar" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows-core = "0.101"
@@ -33,12 +34,14 @@ windows = { version = "0.101", features = [
     "Win32_System_Console",
     "Win32_Security",
     "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Environment",
+    "Win32_System_SystemInformation",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
     "Win32_System_DataExchange",
@@ -54,9 +57,14 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_DirectWrite",
     "Win32_UI_Accessibility",
+    "Devices_Bluetooth",
+    "Devices_Enumeration",
+    "Devices_Radios",
     "Foundation",
+    "Foundation_Collections",
     "Foundation_Numerics",
     "Graphics_Effects",
+    "Networking_Connectivity",
     "System",
     "UI_Composition",
     "UI_Composition_Desktop",

@@ -27,6 +27,8 @@ As configurações abrem com **Win + Shift + I**, ou com o botão direito num es
 
 ## Desenvolvimento
 
+Para testar só a barra de cima, sem mexer no kraken instalado: `cargo run -p kraken-topbar --example barra` (com `-- --sair` ela fecha).
+
 Cada mudança começa em uma issue, é feita em uma branch a partir de `develop` e entra por pull request.
 A `main` recebe apenas versões.
 

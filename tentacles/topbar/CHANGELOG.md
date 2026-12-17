@@ -1,0 +1,29 @@
+# Mudanças da barra de cima
+
+A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
+
+## 0.2.0 (2026-12-16)
+
+### Novo
+- A barra copia a cor das janelas encostadas nela, com degradê e no mesmo quadro em que a janela muda. Com duas janelas lado a lado, cada metade segue a sua.
+- Sem janela encostada, o papel de parede aparece direto, com uma sombra leve para o texto continuar legível. O vidro saiu.
+- O texto fica preto sobre cor clara e branco sobre cor escura, cada lado da barra por conta própria.
+- Bluetooth (apagado quando desligado, com uma bolinha quando tem algo conectado) e tela.
+
+### Mudado
+- O símbolo do Windows entrou no lugar do polvo.
+- Barra mais alta: de 26 para 30 pixels, com texto e ícones maiores.
+- A bateria não mostra mais a porcentagem.
+
+## 0.1.0 (2026-12-16)
+
+Esboço, antes do visual definitivo.
+
+### Novo
+- Barra fixa no topo de todos os monitores, com o vidro da barra de tarefas. As janelas maximizadas começam abaixo dela, e ela some em tela cheia.
+- Esquerda: o polvo, com o menu do Kraken (configurações, gerenciador de tarefas, suspender, reiniciar e desligar), e o nome do app em foco.
+- Direita: rede, som, bateria, data e hora. A roda do mouse em cima do som muda o volume, e o botão do meio tira o som.
+
+### Falta
+- Ícones da bandeja.
+- Painéis próprios: por enquanto rede, som e bateria abrem os do Windows.
