@@ -6,14 +6,17 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | --- | --- | --- |
 | Ilha | 0.2.2 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Barra de cima | 0.3.3 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.3.6 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Barra de tarefas | 1.3.7 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.4 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
 
 ## 0.9.0-alpha (2026-12-17)
 - Vigia 0.1.0: reabre o Kraken se ele cair ou travar, e devolve a barra do Windows se isso se repetir.
 - Ctrl+Alt+Shift+Esc fecha o Kraken e devolve a barra do Windows.
-- Barra de tarefas 1.3.6.
+- Barra de tarefas 1.3.7: os ícones voltam na mesma ordem.
+
+## 0.8.5-alpha (2026-12-17)
+- Barra de tarefas 1.3.6: não invade mais o monitor de baixo e não fica aparecendo quando as telas mudam.
 
 ## 0.8.3-alpha (2026-12-17)
 - Consumo parado menor: de 60 para cerca de 11 a 18 trocas de contexto por segundo (medido com duas telas).
