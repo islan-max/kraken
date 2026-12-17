@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.3.6 (2026-12-17)
+
+### Corrigido
+- Depois de uma queda, a animação de minimizar do Windows continuava desligada, mesmo com a barra do Windows de volta.
+
 ## 1.3.5 (2026-12-17)
 
 ### Mudado
