@@ -15,7 +15,13 @@ try { $ErrorActionPreference = 'Continue'; cargo build --release 2>&1 | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'A compilação falhou.' }
 
 # Fecha o kraken que estiver rodando antes de trocar o arquivo.
-if (Test-Path $exe) { & $exe --sair; Start-Sleep -Milliseconds 800 }
+if (Test-Path $exe) {
+    & $exe --sair
+    # O arquivo só fica livre quando o programa termina de verdade.
+    $aberto = Get-Process kraken -ErrorAction SilentlyContinue
+    if ($aberto) { $aberto | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue }
+    if (Get-Process kraken -ErrorAction SilentlyContinue) { throw 'O kraken não fechou. Nada foi trocado.' }
+}
 Get-Process kraken-painel -ErrorAction SilentlyContinue | Stop-Process -Force
 New-Item -ItemType Directory -Force $destino | Out-Null
 Copy-Item (Join-Path $raiz 'target\release\kraken.exe') $exe -Force

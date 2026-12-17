@@ -2,6 +2,19 @@
 
 A ilha tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.2.0 (2026-12-16)
+
+### Novo
+- Bolinha verde enquanto algum app usa a câmera.
+
+### Mudado
+- As ondinhas da música são movidas pelo próprio Windows, sem desenhar a ilha de novo. O desenho caiu de cerca de 35 para 3 ms de processador por segundo com a ilha fechada, e de 60 para 10 com a página aberta.
+
+### Corrigido
+- Os botões Abrir (link copiado e imagem salva) e o de abrir um player escondido.
+- A linha da música vai direto para o ponto clicado, sem esperar o player avisar.
+- A página de som das Configurações do Windows não conta mais como microfone em uso.
+
 ## 0.1.0 (2026-12-16)
 
 ### Novo

@@ -7,7 +7,7 @@ use std::mem::ManuallyDrop;
 
 use kraken_core::win::WideStr;
 use kraken_dock::duo::{Duo, Glyphs};
-use kraken_dock::gpu::{self, Gpu, WindowTarget, color, rect, solid};
+use kraken_dock::gpu::{self, Gpu, Sticks, WindowTarget, color, rect, solid};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
@@ -101,6 +101,8 @@ pub struct View<'a> {
     pub media: Option<&'a Media>,
     pub app: &'a str,
     pub bars: [f32; wave::BARS],
+    /// The bars are pieces of their own now ([`Canvas::dance`]): leave their place empty.
+    pub dancing: bool,
     pub load: Load,
     /// Mine and the others'.
     pub voices: (f32, f32),
@@ -140,7 +142,23 @@ enum Side {
 const PLAIN: i32 = 400;
 const STRONG: i32 = 600;
 
+/// Width of each bar and from one to the next.
+const BAR: (f32, f32) = (2.4, 4.4);
+/// The tallest they get.
+const TALLEST: f32 = 20.0;
+
+/// Where the bars of the music go in each scene: left, middle and how tall.
+fn bars_at(s: &Scene) -> Option<(f32, f32, f32)> {
+    let g = shape(s);
+    match s {
+        Scene::Music => Some((g.w - 33.0, g.h / 2.0, 13.0)),
+        Scene::Open(Page::Music) => Some((g.w - 56.0, 48.0, TALLEST)),
+        _ => None,
+    }
+}
+
 pub struct Canvas {
+    sticks: Option<Sticks>,
     win: Option<WindowTarget>,
     ctx: ID2D1DeviceContext,
     dw: IDWriteFactory,
@@ -159,8 +177,14 @@ impl Canvas {
             ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let size = |v: f32| (v * scale).round() as u32;
             let win = hwnd.map(|h| WindowTarget::new(gpu, h, size(WIDTH), size(HEIGHT)));
+            let win = win.transpose()?;
+            let sticks = win.as_ref().map(|w| {
+                let (wide, tall) = (BAR.0 * scale, TALLEST * scale);
+                Sticks::new(gpu, w, wave::BARS, wide, tall)
+            });
             Ok(Canvas {
-                win: win.transpose()?,
+                sticks: sticks.transpose()?,
+                win,
                 dw: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
                 glyphs: Glyphs::new(&ctx)?,
                 ctx,
@@ -186,6 +210,23 @@ impl Canvas {
         });
         self.win = Some(win);
         drawn.map(|_| hits)
+    }
+
+    /// Moves only the bars of the music, over an island that stands still in `s`.
+    pub fn dance(&mut self, s: &Scene, v: &View) -> Result<()> {
+        let (Some((x, y, tall)), Some(sticks)) = (bars_at(s), &mut self.sticks) else {
+            return Ok(());
+        };
+        let k = self.scale;
+        let left = ((WIDTH - shape(s).w) / 2.0 * k).round();
+        let place = (left + x * k, (TOP * k).round() + y * k, BAR.1 * k);
+        sticks.show(&self.ctx, place, &v.bars.map(|b| b * tall * k), v.colour())
+    }
+
+    pub fn stop_dancing(&mut self) {
+        if let Some(s) = &mut self.sticks {
+            s.hide();
+        }
     }
 
     /// Draws one frame to memory: premultiplied BGRA pixels and their size.
@@ -475,14 +516,21 @@ impl Canvas {
 
     /// Upright bars centred at `y`, each with its own height.
     fn bars(&self, heights: &[f32], x: f32, y: f32, h: f32, c: &[[u8; 3]]) -> Result<()> {
-        const WIDE: f32 = 2.4;
-        const STEP: f32 = 4.4;
+        const WIDE: f32 = BAR.0;
+        const STEP: f32 = BAR.1;
         for (i, v) in heights.iter().enumerate() {
             let tall = (h * v).max(WIDE);
             let r = rounded(x + i as f32 * STEP, y - tall / 2.0, WIDE, tall, WIDE / 2.0);
             self.fill(r, c[i % c.len()], 1.0)?;
         }
         Ok(())
+    }
+
+    fn music_bars(&self, s: &Scene, v: &View) -> Result<()> {
+        match bars_at(s).filter(|_| !v.dancing) {
+            Some((x, y, tall)) => self.bars(&v.bars, x, y, tall, &[v.colour()]),
+            None => Ok(()),
+        }
     }
 
     /// A track with its filled part.
@@ -567,6 +615,7 @@ impl Canvas {
         match b {
             Bubble::Cover => self.art(v, 4.0, 4.0, REST - 8.0, (REST - 8.0) / 2.0, a),
             Bubble::Recording => self.dot(c, c, 4.5, RED, a * (0.4 + 0.6 * v.pulse)),
+            Bubble::Camera => self.dot(c, c, 4.5, GREEN, a),
         }
     }
 
@@ -575,7 +624,7 @@ impl Canvas {
             Scene::Idle => self.idle(v, g),
             Scene::Music => {
                 self.art(v, 4.0, 4.0, 18.0, 6.0, 1.0)?;
-                self.bars(&v.bars, g.w - 33.0, g.h / 2.0, 13.0, &[v.colour()])
+                self.music_bars(s, v)
             }
             Scene::Call => self.call(v, g, hits),
             Scene::Alert(a) => self.alert(a, v, g, hits),
@@ -820,7 +869,7 @@ impl Canvas {
         self.text(&m.artist, (12.0, PLAIN), Side::Left, artist, (GREY, 1.0))?;
         let app = rect(82.0, 58.0, w, 15.0);
         self.text(v.app, (11.0, PLAIN), Side::Left, app, (GREY, 0.7))?;
-        self.bars(&v.bars, g.w - 56.0, 48.0, 20.0, &[c])?;
+        self.music_bars(&Scene::Open(Page::Music), v)?;
 
         let (from, to, y) = (58.0, g.w - 68.0, 98.0);
         let at = m.position();

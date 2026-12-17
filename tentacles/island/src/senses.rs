@@ -318,7 +318,9 @@ fn user_of(key: HKEY, what: &str) -> Option<String> {
         }
     }
     for name in children(key, what) {
-        if name != "NonPackaged" && using(&format!(r"{what}\{name}")) {
+        // The sound page of Settings opens the microphone only to show its level.
+        let settings = name.starts_with("windows.immersivecontrolpanel");
+        if name != "NonPackaged" && !settings && using(&format!(r"{what}\{name}")) {
             // "Microsoft.WindowsCamera_8wekyb3d8bbwe".
             let short = name.split('_').next().unwrap_or(&name);
             return Some(short.rsplit('.').next().unwrap_or(short).to_string());

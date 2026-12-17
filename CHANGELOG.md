@@ -4,10 +4,17 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Ilha | 0.1.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Barra de cima | 0.3.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.3.2 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Ilha | 0.2.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
+| Barra de cima | 0.3.1 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
+| Barra de tarefas | 1.3.3 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.4 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+
+## 0.8.1-alpha (2026-12-16)
+- Ilha 0.2.0: câmera em uso, consertos e consumo menor com música.
+- Barra de cima 0.3.1: ícones parados sob o mouse e nome certo do app.
+- Barra de tarefas 1.3.3: peças divididas com a ilha.
+- Corrigido: o Windows anotava uma falha quando o Kraken fechava, e isso podia impedir a instalação de uma versão nova.
+- O instalador espera o Kraken fechar antes de trocar os arquivos.
 
 ## 0.8.0-alpha (2026-12-16)
 - Tentáculo novo: ilha 0.1.0.

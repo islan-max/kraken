@@ -157,6 +157,19 @@ pub fn run_as_user(exe: &str, args: &str, dir: &str) -> bool {
     }
 }
 
+/// Asks Explorer to open something: a link, a folder, a Store app. What it opens never inherits
+/// the rights of kraken.
+pub fn ask_explorer(args: &str) {
+    // Without the whole path Windows does not find it.
+    let folder = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let exe = format!(r"{folder}\explorer.exe");
+    if unsafe { IsUserAnAdmin() }.as_bool() {
+        run_as_user(&exe, args, "");
+    } else {
+        shell_execute(None, &exe, Some(args));
+    }
+}
+
 /// How long a restart waits for the windows: the app may be asking about unsaved work. Past
 /// that the user chose to stay, and opening it later would come out of nowhere.
 const CLOSING: Duration = Duration::from_secs(60);

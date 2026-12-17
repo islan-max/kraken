@@ -100,5 +100,7 @@ fn main() {
     for t in tentacles.iter_mut().rev() {
         t.disable();
     }
+    // Windows calls it a crash when the program ends still holding the graphics card.
+    kraken_dock::gpu::Gpu::forget();
     info!("kraken encerrado");
 }
