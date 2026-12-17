@@ -367,6 +367,7 @@ impl Tentacle for Dock {
 
 /// Emergency path for the head's panic hook: brings the native taskbar back.
 pub fn restore_native_taskbar() {
+    minimize::give_back();
     NativeTaskbar::new().restore();
 }
 

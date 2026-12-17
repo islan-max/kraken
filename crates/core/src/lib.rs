@@ -8,6 +8,9 @@ pub mod win;
 /// Version of kraken as a whole.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Held by the watcher while it looks after kraken.
+pub const WATCHER_MUTEX: &str = "kraken-vigia";
+
 /// The mark of kraken, until it gets a better one.
 pub const OCTOPUS: [&str; 13] = [
     "...#######...",

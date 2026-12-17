@@ -7,6 +7,7 @@ $ErrorActionPreference = 'Stop'
 $raiz = Split-Path $PSScriptRoot -Parent
 $destino = Join-Path $env:LOCALAPPDATA 'Programs\kraken'
 $exe = Join-Path $destino 'kraken.exe'
+$vigia = Join-Path $destino 'kraken-vigia.exe'
 
 Write-Host 'Compilando a versão final...'
 # O cargo escreve o andamento no stderr; no PowerShell 5.1 isso viraria erro com 'Stop'.
@@ -22,13 +23,17 @@ if (Test-Path $exe) {
     if ($aberto) { $aberto | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue }
     if (Get-Process kraken -ErrorAction SilentlyContinue) { throw 'O kraken não fechou. Nada foi trocado.' }
 }
+# O vigia sai junto com o kraken; só fica se estiver mostrando o aviso de que desistiu.
+Get-Process kraken-vigia -ErrorAction SilentlyContinue | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+Get-Process kraken-vigia -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-Process kraken-painel -ErrorAction SilentlyContinue | Stop-Process -Force
 New-Item -ItemType Directory -Force $destino | Out-Null
 Copy-Item (Join-Path $raiz 'target\release\kraken.exe') $exe -Force
 Copy-Item (Join-Path $raiz 'target\release\kraken-painel.exe') $destino -Force
+Copy-Item (Join-Path $raiz 'target\release\kraken-vigia.exe') $vigia -Force
 
 $usuario = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-$acao = New-ScheduledTaskAction -Execute $exe
+$acao = New-ScheduledTaskAction -Execute $vigia # ele abre o kraken e cuida dele
 $gatilho = New-ScheduledTaskTrigger -AtLogOn -User $usuario
 $quem = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Highest
 $opcoes = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
