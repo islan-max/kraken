@@ -2,6 +2,23 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.3.7 (2026-12-17)
+
+### Corrigido
+- Os ícones dos apps abertos voltam na mesma ordem quando a barra é refeita ou o Kraken reabre.
+- A barra do Windows voltava vazia quando o Kraken fechava, se ele tivesse aberto junto com o Windows.
+- Se o Explorer reiniciar, ou o Windows se perder numa troca rápida de telas, não sobra mais uma faixa vazia embaixo das janelas.
+- Depois de uma queda, a animação de minimizar do Windows continuava desligada, mesmo com a barra do Windows de volta.
+
+## 1.3.6 (2026-12-17)
+
+### Corrigido
+- Com um monitor embaixo do outro, a barra não passa mais por cima do de baixo ao se esconder.
+- Quando as telas mudam, a barra escondida continua escondida em vez de aparecer e descer de novo.
+
+### Mudado
+- O registro anota quando a barra é refeita por troca de tela.
+
 ## 1.3.5 (2026-12-17)
 
 ### Mudado

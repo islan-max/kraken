@@ -35,8 +35,6 @@ struct Flight {
 
 thread_local! {
     static FLIGHTS: RefCell<Vec<Flight>> = const { RefCell::new(Vec::new()) };
-    /// Windows' own setting before the dock turned it off.
-    static SYSTEM_ANIM: RefCell<Option<i32>> = const { RefCell::new(None) };
 }
 
 /// Turns Windows' own minimize animation off (in memory only) and remembers how it was.
@@ -54,7 +52,9 @@ pub fn take_over() {
             return;
         }
     }
-    SYSTEM_ANIM.with(|s| *s.borrow_mut() = Some(info.iMinAnimate));
+    // A value saved by a run that fell wins: what is there now was put by that run.
+    let original = saved().unwrap_or(info.iMinAnimate);
+    let _ = std::fs::write(state_file(), original.to_string());
     if info.iMinAnimate != 0 {
         set_system(0);
     }
@@ -65,11 +65,24 @@ pub fn give_back() {
     for f in FLIGHTS.with(|f| std::mem::take(&mut *f.borrow_mut())) {
         end(f);
     }
-    if let Some(v) = SYSTEM_ANIM.with(|s| s.borrow_mut().take())
+    if let Some(v) = saved()
         && v != 0
     {
         set_system(v);
     }
+    let _ = std::fs::remove_file(state_file());
+}
+
+fn state_file() -> std::path::PathBuf {
+    kraken_core::log::data_dir().join("animacao-nativa.txt")
+}
+
+fn saved() -> Option<i32> {
+    std::fs::read_to_string(state_file())
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 fn animation_info() -> ANIMATIONINFO {

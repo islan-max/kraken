@@ -2,6 +2,7 @@
 //! left, a program using the microphone or recording the screen. Windows tells; nothing here asks
 //! over and over.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -13,7 +14,9 @@ use windows::Devices::Enumeration::{
     DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher,
 };
 use windows::Foundation::{IPropertyValue, TypedEventHandler};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HWND, WAIT_OBJECT_0, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HGLOBAL, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
+};
 use windows::Win32::Graphics::Gdi::HBITMAP;
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
@@ -195,6 +198,10 @@ pub fn uses() -> Uses {
 const STORE: &str =
     r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 
+/// While something is in use, how often to look again: a lost warning would leave the island
+/// showing a call that is over.
+const AGAIN_MS: u32 = 3000;
+
 /// Windows writes down who uses the microphone, the camera and the screen, and when they stop.
 pub struct Privacy {
     quit: HANDLE,
@@ -236,10 +243,13 @@ fn watch(tell: isize, quit: HANDLE) {
         let Ok(changed) = CreateEventW(None, false, false, None) else {
             return;
         };
+        let mut ask = true;
         loop {
             // Asked before looking, so that nothing is lost in between.
             let what = REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME;
-            let heard = RegNotifyChangeKeyValue(key, true, what, Some(changed), true);
+            if ask && RegNotifyChangeKeyValue(key, true, what, Some(changed), true).is_err() {
+                break;
+            }
             let now = Uses {
                 mic: user_of(key, "microphone"),
                 camera: user_of(key, "webcam"),
@@ -253,10 +263,15 @@ fn watch(tell: isize, quit: HANDLE) {
             if old != now {
                 post(tell, WM_USES, 0);
             }
-            if heard.is_err()
-                || WaitForMultipleObjects(&[quit, changed], false, INFINITE) == WAIT_OBJECT_0
-            {
-                break;
+            let wait = if now == Uses::default() {
+                INFINITE
+            } else {
+                AGAIN_MS
+            };
+            match WaitForMultipleObjects(&[quit, changed], false, wait) {
+                WAIT_OBJECT_0 => break,
+                // What was asked still counts.
+                heard => ask = heard != WAIT_TIMEOUT,
             }
         }
         let _ = CloseHandle(changed);
@@ -353,12 +368,41 @@ fn runs(exe: &str) -> bool {
 
 // ---------------------------------------------------------------- voices
 
+/// Learns the noise of the room and how loud the voice gets in this microphone, because each one
+/// gives its own numbers: in some of them a voice is not much more than nothing.
+#[derive(Clone, Copy)]
+struct Tune {
+    floor: f32,
+    top: f32,
+}
+
+impl Tune {
+    const NEW: Tune = Tune {
+        floor: 0.02,
+        top: 0.0,
+    };
+
+    /// 0–1, for one reading.
+    fn hear(&mut self, v: f32) -> f32 {
+        // Goes down at once and up slowly, so that a long sentence does not count as noise.
+        if v < self.floor {
+            self.floor = v;
+        } else {
+            self.floor += (v - self.floor) * 0.0015;
+        }
+        let noise = self.floor * 3.5;
+        self.top = v.max(self.top * 0.998).max(noise * 2.0).max(0.004);
+        ((v - noise) / (self.top - noise)).clamp(0.0, 1.0)
+    }
+}
+
 /// How loud the microphone and the rest of the PC are. It only reads what Windows already
 /// measures for whoever is recording: the island never opens the microphone.
 pub struct Voices {
     mic: IAudioMeterInformation,
     volume: IAudioEndpointVolume,
     others: Option<IAudioMeterInformation>,
+    tune: Cell<Tune>,
 }
 
 impl Voices {
@@ -371,6 +415,7 @@ impl Voices {
                 mic: mic.Activate(CLSCTX_ALL, None)?,
                 volume: mic.Activate(CLSCTX_ALL, None)?,
                 others: out.and_then(|d| d.Activate(CLSCTX_ALL, None)).ok(),
+                tune: Cell::new(Tune::NEW),
             })
         }
     }
@@ -381,7 +426,10 @@ impl Voices {
             let mine = if self.muted() {
                 0.0
             } else {
-                self.mic.GetPeakValue().unwrap_or(0.0)
+                let mut tune = self.tune.get();
+                let heard = tune.hear(self.mic.GetPeakValue().unwrap_or(0.0));
+                self.tune.set(tune);
+                heard
             };
             let others = self.others.as_ref().and_then(|o| o.GetPeakValue().ok());
             // The ear hears the difference between soft sounds much better than the numbers show.
@@ -559,5 +607,23 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         assert!(runs(&me.to_string_lossy()));
         assert!(!runs(r"C:\nada\nao-existe-mesmo.exe"));
+    }
+
+    #[test]
+    fn a_weak_microphone_still_shows_the_voice() {
+        let mut t = Tune::NEW;
+        // The room, as measured in a notebook: only noise.
+        let room = [0.014, 0.034, 0.026, 0.048, 0.02, 0.039];
+        for v in room.iter().cycle().take(600) {
+            t.hear(*v);
+        }
+        assert!(room.iter().all(|v| t.hear(*v) < 0.1));
+        assert!(t.hear(0.15) > 0.8);
+        // Silence between words, and a long sentence that does not become noise.
+        for i in 0..900 {
+            t.hear(if i % 30 < 24 { 0.15 } else { 0.02 });
+        }
+        assert!(t.hear(0.15) > 0.8);
+        assert!(t.hear(0.0) == 0.0);
     }
 }

@@ -4,10 +4,29 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Ilha | 0.2.2 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Barra de cima | 0.3.3 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.3.5 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Ilha | 0.2.3 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
+| Barra de cima | 0.3.5 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
+| Barra de tarefas | 1.3.7 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.4 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+| Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.9.2-alpha (2026-12-17)
+- Junta os consertos das duas telas, o vigia e a barra de cima em uma versão só.
+- Barra de tarefas 1.3.7: os ícones voltam na mesma ordem quando o Kraken reabre, e a barra do Windows não volta mais vazia.
+
+## 0.9.1-alpha (2026-12-17)
+- Barra de cima 0.3.5: cor certa durante o Alt+Tab e nome do app sempre conferido.
+- Ilha 0.2.3: as ondas aparecem em microfones de sinal baixo, e só o desenho do microfone deixa mudo.
+
+## 0.9.0-alpha (2026-12-17)
+- Vigia 0.1.0: reabre o Kraken se ele cair ou travar, e devolve a barra do Windows se isso se repetir.
+- Ctrl+Alt+Shift+Esc fecha o Kraken e devolve a barra do Windows.
+
+## 0.8.5-alpha (2026-12-17)
+- Barra de tarefas 1.3.6: não invade mais o monitor de baixo e não fica aparecendo quando as telas mudam.
+
+## 0.8.4-alpha (2026-12-17)
+- Barra de cima 0.3.4: com uma tela em cima da outra, as janelas maximizadas não ficam mais por baixo da barra.
 
 ## 0.8.3-alpha (2026-12-17)
 - Consumo parado menor: de 60 para cerca de 11 a 18 trocas de contexto por segundo (medido com duas telas).

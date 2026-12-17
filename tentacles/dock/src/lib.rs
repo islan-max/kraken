@@ -13,6 +13,7 @@ pub mod marks;
 pub mod menu;
 mod minimize;
 pub mod monitors;
+mod order;
 pub mod pins;
 mod preview;
 pub mod progress;
@@ -115,6 +116,8 @@ const CMD_TASK: usize = 100;
 struct DockWin {
     hwnd: HWND,
     monitor: HMONITOR,
+    /// Permanent id of the screen.
+    screen: String,
     mon_rect: RECT,
     scale: f32,
     metrics: Metrics,
@@ -322,6 +325,7 @@ impl Tentacle for Dock {
             })
         });
         pins::load();
+        order::load();
         rebuild_docks();
         with_state(|st| st.taskbar.hide());
         minimize::take_over();
@@ -367,6 +371,7 @@ impl Tentacle for Dock {
 
 /// Emergency path for the head's panic hook: brings the native taskbar back.
 pub fn restore_native_taskbar() {
+    minimize::give_back();
     NativeTaskbar::new().restore();
 }
 
@@ -529,8 +534,19 @@ fn monitor_rect(monitor: HMONITOR) -> RECT {
     mi.rcMonitor
 }
 
-/// Creates one dock per monitor, destroying the old ones (monitors or DPI changed).
+/// Creates one dock per monitor, destroying the old ones.
 fn rebuild_docks() {
+    rebuild(false);
+}
+
+/// With `quiet` each dock stays up or hidden as it was, and the one of a new screen starts
+/// hidden: the screens may change many times in a row, and each time it would come up and leave.
+fn rebuild(quiet: bool) {
+    let was: Vec<(HMONITOR, bool)> = with_state(|st| {
+        let all = st.docks.iter();
+        all.map(|d| (d.monitor, d.hidden_target)).collect()
+    })
+    .unwrap_or_default();
     SCREENS.with(|s| s.borrow_mut().built());
     preview::hide();
     let old: Vec<HWND> = with_state(|st| {
@@ -549,7 +565,8 @@ fn rebuild_docks() {
     let c = settings::get();
     let class = WideStr::new(CLASS);
     let mut first: Option<HWND> = None;
-    for monitor in monitors::with_dock(&c.dock).into_iter().map(|m| m.handle) {
+    for screen in monitors::with_dock(&c.dock) {
+        let monitor = screen.handle;
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
@@ -598,6 +615,8 @@ fn rebuild_docks() {
         .unwrap_or_default();
         first.get_or_insert(hwnd);
         let scale = scale_of(monitor);
+        let before = was.iter().find(|(m, _)| *m == monitor);
+        let hidden = quiet && before.is_none_or(|(_, hidden)| *hidden);
         with_state(|st| {
             st.docks.push(DockWin {
                 hwnd,
@@ -606,15 +625,16 @@ fn rebuild_docks() {
                 scale,
                 metrics: Metrics::new(scale, &c.dock),
                 groups: Vec::new(),
-                order: Vec::new(),
+                order: order::of(&screen.id),
+                screen: screen.id.clone(),
                 hover: None,
                 hover_since: Instant::now(),
                 tracking: false,
                 shown: false,
                 size: (0, 0),
                 pos: (0, 0),
-                slide: 0.0,
-                hidden_target: false,
+                slide: hidden as u8 as f32,
+                hidden_target: hidden,
                 revealed: false,
                 edge_since: None,
                 leave_since: None,
@@ -663,7 +683,16 @@ fn check_screens(hwnd: HWND) {
         unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_SCREENS);
         }
-        rebuild_docks();
+        let screens = monitors::list();
+        let sizes: Vec<String> = screens
+            .iter()
+            .map(|m| format!("{}x{}", m.size.0, m.size.1))
+            .collect();
+        info!(
+            "barra de tarefas: refeita, as telas mudaram ({})",
+            sizes.join(", ")
+        );
+        rebuild(true);
     }
 }
 
@@ -708,6 +737,7 @@ fn refresh_all(force: bool) {
                 }
             }
             groups.sort_by_key(|g| d.order.iter().position(|e| e.eq_ignore_ascii_case(&g.exe)));
+            order::keep(&d.screen, &d.order);
             let changed = groups != d.groups;
             d.groups = groups;
             if std::mem::replace(&mut d.ready, true) {
@@ -878,16 +908,16 @@ fn paint(i: usize) {
         let y = r.bottom - h;
         d.size = (w, h);
         d.pos = (x, y);
-        let offset = (d.slide * (h + 2) as f32).round() as i32;
+        let (down, seen) = sunk(d.slide, h);
         if d.win_size != (w, h) {
             unsafe {
                 let _ = SetWindowPos(
                     d.hwnd,
                     Some(HWND_TOPMOST),
                     x,
-                    y + offset,
+                    y + down,
                     w,
-                    h,
+                    seen,
                     SWP_NOACTIVATE,
                 );
             }
@@ -971,7 +1001,7 @@ fn paint(i: usize) {
         {
             d.shadow = None;
         }
-        place_shadow(d, offset);
+        place_shadow(d);
         d.slots = layout.slots;
         d.panel = layout.panel;
         set_visible(d);
@@ -1034,22 +1064,29 @@ fn set_visible(d: &mut DockWin) {
     }
 }
 
+/// How far down a dock of height `h` is, and how much of it is still seen. Its window ends at the
+/// edge of the screen instead of going past it: there may be another screen right below.
+fn sunk(slide: f32, h: i32) -> (i32, i32) {
+    let down = ((slide * (h + 2) as f32).round() as i32).clamp(0, (h - 1).max(0));
+    (down, h - down)
+}
+
 /// Moves dock `i` according to its slide value without redrawing it.
 fn place(d: &mut DockWin) {
     d.shadow_at = None;
-    let offset = (d.slide * (d.size.1 + 2) as f32).round() as i32;
+    let (down, seen) = sunk(d.slide, d.size.1);
     unsafe {
         let _ = SetWindowPos(
             d.hwnd,
             Some(HWND_TOPMOST),
             d.pos.0,
-            d.pos.1 + offset,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOACTIVATE,
+            d.pos.1 + down,
+            d.size.0,
+            seen,
+            SWP_NOACTIVATE,
         );
     }
-    place_shadow(d, offset);
+    place_shadow(d);
     // It also fades on the way, so it does not end in a hard cut at the edge of the screen.
     let clear = 1.0 - d.slide * d.slide;
     if let Some(sf) = &d.surface {
@@ -1065,8 +1102,9 @@ fn place(d: &mut DockWin) {
 }
 
 /// Keeps the shadow's window right behind the dock's, with the same place and size.
-fn place_shadow(d: &mut DockWin, offset: i32) {
-    let at = (d.pos.0, d.pos.1 + offset, d.size);
+fn place_shadow(d: &mut DockWin) {
+    let (down, seen) = sunk(d.slide, d.size.1);
+    let at = (d.pos.0, d.pos.1 + down, (d.size.0, seen));
     if d.shadow_at.replace(at) == Some(at) {
         return;
     }
@@ -1075,9 +1113,9 @@ fn place_shadow(d: &mut DockWin, offset: i32) {
             d.shadow_hwnd,
             Some(d.hwnd),
             d.pos.0,
-            d.pos.1 + offset,
+            d.pos.1 + down,
             d.size.0,
-            d.size.1,
+            seen,
             SWP_NOACTIVATE,
         );
     }
@@ -1180,6 +1218,7 @@ fn on_beat(beat: ears::Beat) -> bool {
         && let Some(h) = first_dock()
     {
         check_screens(h);
+        with_state(|st| st.taskbar.check());
     }
     tick(beat.slow);
     with_state(|st| st.docks.iter().any(DockWin::waiting)).unwrap_or(false)
@@ -1746,6 +1785,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let press = d.press.take();
                 if std::mem::take(&mut d.moved) {
                     pins::reorder(&d.order);
+                    order::keep(&d.screen, &d.order);
                     return None;
                 }
                 // Released outside the dock: changed their mind.
@@ -2046,6 +2086,7 @@ fn apply_settings() {
     let started = settings::get().start_with_windows;
     settings::reload();
     pins::load();
+    order::forget();
     let theme = read_theme();
     with_state(|st| {
         st.theme = theme;
@@ -2284,5 +2325,23 @@ fn show_menu(hwnd: HWND, group: Option<AppGroup>) {
             jumplist::run(&tasks[c - CMD_TASK])
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn never_goes_past_the_edge_of_the_screen() {
+        let h = 120;
+        assert_eq!(sunk(0.0, h), (0, h));
+        for n in 0..=100 {
+            let (down, seen) = sunk(n as f32 / 100.0, h);
+            assert_eq!(down + seen, h);
+            assert!(seen >= 1);
+        }
+        // Before the first drawing.
+        assert_eq!(sunk(1.0, 0).0, 0);
     }
 }

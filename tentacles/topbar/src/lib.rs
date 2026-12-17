@@ -38,6 +38,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CLASS: &str = "KrakenTopBar";
 /// Waits for the screens to settle.
 const TIMER_SCREENS: usize = 1;
+const TIMER_STRIPS: usize = 7;
+const STRIPS_MS: u32 = 400;
 const SCREENS_MS: u32 = 300;
 const TIMER_MINUTE: usize = 2;
 /// The signal of the Wi-Fi changes without warning.
@@ -105,6 +107,9 @@ struct State {
     time: String,
     audio: Option<Audio>,
     _network_watch: Option<NetworkWatch>,
+    /// The window in front the last time, and whether it has a name to show.
+    front: HWND,
+    named: bool,
     focus_hook: HWINEVENTHOOK,
     /// Windows going away without another one coming to the front.
     minimize_hook: HWINEVENTHOOK,
@@ -163,6 +168,8 @@ impl Tentacle for TopBar {
                 .inspect_err(|e| info!("barra de cima: sem som ({e})"))
                 .ok(),
             _network_watch: NetworkWatch::new(),
+            front: HWND::default(),
+            named: false,
             focus_hook: unsafe {
                 SetWinEventHook(
                     EVENT_SYSTEM_FOREGROUND,
@@ -310,8 +317,9 @@ fn scale_of(m: HMONITOR) -> f32 {
 }
 
 /// Asks for the strip at the top of the screen, so that maximized windows start below it. While
-/// explorer runs it is the one that shares the screen out, and it takes back whatever it did not
-/// give; without it, Windows is told directly.
+/// explorer runs it is the one that shares the screen out. But it says yes and gives nothing when
+/// another screen is right above this one; then, and without explorer, Windows is told directly.
+/// Explorer may take that back at any time: see [`strips_again`].
 fn reserve(b: &Bar) {
     let (_, h) = b.size();
     let mut abd = APPBARDATA {
@@ -330,7 +338,7 @@ fn reserve(b: &Bar) {
         SHAppBarMessage(ABM_NEW, &mut abd);
         SHAppBarMessage(ABM_SETPOS, &mut abd);
     });
-    if monitor_info(b.monitor).rcWork.top != b.rect.top + h && !explorer_runs() {
+    if monitor_info(b.monitor).rcWork.top < b.rect.top + h {
         set_work_top(b.monitor, h);
     }
 }
@@ -342,6 +350,10 @@ fn release(b: &Bar) {
         ..Default::default()
     };
     progress::step_aside(|| unsafe { SHAppBarMessage(ABM_REMOVE, &mut abd) });
+    // What explorer did not give, it does not take back either.
+    if monitor_info(b.monitor).rcWork.top == b.rect.top + b.size().1 {
+        set_work_top(b.monitor, 0);
+    }
     unsafe {
         let _ = DestroyWindow(b.hwnd);
     }
@@ -354,6 +366,9 @@ fn explorer_runs() -> bool {
 
 fn set_work_top(m: HMONITOR, h: i32) {
     let mi = monitor_info(m);
+    if mi.rcMonitor.right <= mi.rcMonitor.left {
+        return; // Unplugged.
+    }
     let mut area = mi.rcWork;
     area.top = mi.rcMonitor.top + h;
     if area.top == mi.rcWork.top {
@@ -530,12 +545,19 @@ fn check_screens(hwnd: HWND) {
 }
 
 fn on_beat(beat: Beat) -> bool {
-    if beat.pulse
-        && let Some(Some(h)) = with_state(|st| st.bars.first().map(|b| b.hwnd))
-    {
-        check_screens(h);
+    if beat.pulse {
+        match with_state(|st| st.bars.first().map(|b| b.hwnd)) {
+            Some(Some(h)) => {
+                check_screens(h);
+                strips_again();
+            }
+            // The last time there was no screen to put a bar on.
+            Some(None) => rebuild(),
+            None => {}
+        }
     }
     if beat.slow {
+        name_front(unsafe { GetForegroundWindow() });
         watch();
     }
     false
@@ -744,6 +766,19 @@ fn front_app(hwnd: HWND) -> Option<String> {
     Some(names::of(&exe))
 }
 
+/// Shows the name of the app in front. Not only when Windows says that it changed: that may come
+/// while the bar is busy, or before the window has a title, and the old name would stay for ever.
+fn name_front(hwnd: HWND) {
+    if with_state(|st| std::mem::replace(&mut st.front, hwnd) == hwnd && st.named) == Some(true) {
+        return;
+    }
+    let app = front_app(hwnd);
+    with_state(|st| st.named = app.is_some());
+    if let Some(app) = app {
+        update(|st| std::mem::replace(&mut st.app, app.clone()) != app);
+    }
+}
+
 unsafe extern "system" fn on_focus(
     _: HWINEVENTHOOK,
     _: u32,
@@ -753,9 +788,7 @@ unsafe extern "system" fn on_focus(
     _: u32,
     _: u32,
 ) {
-    if let Some(app) = front_app(hwnd) {
-        update(|st| std::mem::replace(&mut st.app, app.clone()) != app);
-    }
+    name_front(hwnd);
     let old = with_state(|st| std::mem::replace(&mut st.move_hook, watch_moves(hwnd)));
     if let Some(old) = old {
         unsafe {
@@ -982,6 +1015,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER => {
             match wp.0 {
                 TIMER_SCREENS => check_screens(hwnd),
+                TIMER_STRIPS => {
+                    let _ = unsafe { KillTimer(Some(hwnd), TIMER_STRIPS) };
+                    strips_again();
+                }
                 TIMER_SIGNAL => {
                     status::read_network();
                     status::read_bluetooth();
@@ -1045,6 +1082,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_DPICHANGED => return LRESULT(0),
+        WM_SETTINGCHANGE if wp.0 == SPI_SETWORKAREA.0 as usize => {
+            // Only when it is quiet again, or we and explorer could answer each other for ever.
+            unsafe { SetTimer(Some(hwnd), TIMER_STRIPS, STRIPS_MS, None) };
+        }
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
             with_state(|st| st.theme = kraken_dock::theme_for(&st.config));
             paint_all();
@@ -1072,6 +1113,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// Asks again for the strips that were lost, on every screen.
+fn strips_again() {
+    let bars: Vec<HWND> =
+        with_state(|st| st.bars.iter().map(|b| b.hwnd).collect()).unwrap_or_default();
+    bars.into_iter().for_each(strip_again);
 }
 
 /// Only when the strip was really lost, or two bars would answer each other for ever.

@@ -41,6 +41,16 @@ const FROM_ROUND: i32 = 6;
 /// What is left of that curve at those lines.
 const EDGE: i32 = 3;
 
+/// The desktop, and what Windows puts over everything for a moment (Alt+Tab, all the windows):
+/// see-through, and as big as the free part of the screen. They are not the app in use.
+const PASSING: [&str; 5] = [
+    "Progman",
+    "WorkerW",
+    "XamlExplorerHostIslandWindow",
+    "MultitaskingViewFrame",
+    "ForegroundStaging",
+];
+
 /// A window and the piece of the bar over it, in pixels of the monitor.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Cover {
@@ -98,7 +108,7 @@ pub fn touching(monitor: &RECT, height: i32) -> Vec<Cover> {
             && f.bottom - f.top >= MIN_HEIGHT
             && to - from >= MIN_WIDTH
             && !cloaked(hwnd)
-            && !matches!(apps::class_name(hwnd).as_str(), "Progman" | "WorkerW")
+            && !PASSING.contains(&apps::class_name(hwnd).as_str())
         {
             look.found.push(Cover {
                 hwnd: hwnd.0 as isize,
