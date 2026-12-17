@@ -2,6 +2,11 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.3.3 (2026-12-17)
+
+### Mudado
+- A barra espera o aviso do Windows para se esconder de jogos e acompanhar as janelas. A cor do texto só é conferida de tempo em tempo com uma janela encostada na barra.
+
 ## 0.3.2 (2026-12-17)
 
 ### Corrigido

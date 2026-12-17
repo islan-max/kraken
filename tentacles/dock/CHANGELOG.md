@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.3.5 (2026-12-17)
+
+### Mudado
+- A barra não fica mais perguntando ao Windows se algo mudou: espera o aviso dele e dorme quando nada acontece. O esconder e o aparecer continuam iguais.
+
 ## 1.3.4 (2026-12-17)
 
 ### Corrigido

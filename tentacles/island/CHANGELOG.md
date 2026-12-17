@@ -2,6 +2,11 @@
 
 A ilha tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.2.2 (2026-12-17)
+
+### Mudado
+- A ilha só procura o mouse quando ele se mexe. Parada, quase não usa o processador.
+
 ## 0.2.1 (2026-12-17)
 
 ### Corrigido
