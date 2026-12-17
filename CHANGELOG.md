@@ -12,7 +12,7 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 ## 0.9.2-alpha (2026-12-17)
 - Junta os consertos das duas telas, o vigia e a barra de cima em uma versão só.
-- Barra de tarefas 1.3.7: os ícones voltam na mesma ordem quando o Kraken reabre.
+- Barra de tarefas 1.3.7: os ícones voltam na mesma ordem quando o Kraken reabre, e a barra do Windows não volta mais vazia.
 
 ## 0.9.1-alpha (2026-12-17)
 - Barra de cima 0.3.5: cor certa durante o Alt+Tab e nome do app sempre conferido.

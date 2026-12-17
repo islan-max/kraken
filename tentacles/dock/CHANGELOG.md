@@ -6,6 +6,8 @@ A barra de tarefas tem versão própria, separada da do Kraken. O número do mei
 
 ### Corrigido
 - Os ícones dos apps abertos voltam na mesma ordem quando a barra é refeita ou o Kraken reabre.
+- A barra do Windows voltava vazia quando o Kraken fechava, se ele tivesse aberto junto com o Windows.
+- Se o Explorer reiniciar, ou o Windows se perder numa troca rápida de telas, não sobra mais uma faixa vazia embaixo das janelas.
 - Depois de uma queda, a animação de minimizar do Windows continuava desligada, mesmo com a barra do Windows de volta.
 
 ## 1.3.6 (2026-12-17)
