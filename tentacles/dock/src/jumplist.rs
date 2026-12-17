@@ -119,9 +119,9 @@ pub fn store_id(group: &AppGroup) -> Option<String> {
     open.or_else(|| crate::pins::id_of(&group.exe))
 }
 
-/// Opens a Store app by its id; false when it is not one.
-pub fn open_store_app(group: &AppGroup) -> bool {
-    store_id(group).is_some_and(|id| activate(&id, ""))
+/// Opens a Store app by its id; false when it could not.
+pub fn open_store_app(id: &str) -> bool {
+    activate(id, "")
 }
 
 fn activate(id: &str, args: &str) -> bool {

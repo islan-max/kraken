@@ -2,6 +2,7 @@
 //! DirectComposition shows in the dock window. Icons and the glass are uploaded once as GPU
 //! bitmaps; each frame only places them, so a frame costs almost nothing on the CPU.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 
@@ -15,7 +16,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
 };
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice3, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+    DCOMPOSITION_BORDER_MODE_SOFT, DCompositionCreateDevice3, IDCompositionDevice,
+    IDCompositionRectangleClip, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN,
@@ -41,7 +43,26 @@ pub struct Gpu {
     dcomp: IDCompositionDevice,
 }
 
+thread_local! {
+    static SHARED: RefCell<Option<Gpu>> = const { RefCell::new(None) };
+}
+
 impl Gpu {
+    /// The card every tentacle of this thread draws with.
+    pub fn shared() -> Result<Self> {
+        if let Some(g) = SHARED.with(|s| s.borrow().clone()) {
+            return Ok(g);
+        }
+        let g = Gpu::new()?;
+        SHARED.with(|s| *s.borrow_mut() = Some(g.clone()));
+        Ok(g)
+    }
+
+    /// The card was reset: whoever asks next gets a new one.
+    pub fn forget() {
+        SHARED.with(|s| *s.borrow_mut() = None);
+    }
+
     pub fn new() -> Result<Self> {
         unsafe {
             let mut d3d = None;
@@ -189,7 +210,7 @@ pub struct Painter {
 }
 
 impl Painter {
-    fn new(gpu: &Gpu) -> Result<Self> {
+    pub fn new(gpu: &Gpu) -> Result<Self> {
         Ok(Painter {
             ctx: unsafe {
                 gpu.d2d
@@ -307,7 +328,7 @@ impl Shadow {
 }
 
 /// Makes a rounded rectangle see-through again.
-pub(crate) fn erase(ctx: &ID2D1DeviceContext, r: D2D_RECT_F, radius: f32) -> Result<()> {
+pub fn erase(ctx: &ID2D1DeviceContext, r: D2D_RECT_F, radius: f32) -> Result<()> {
     let shape = D2D1_ROUNDED_RECT {
         rect: r,
         radiusX: radius,
@@ -322,7 +343,7 @@ pub(crate) fn erase(ctx: &ID2D1DeviceContext, r: D2D_RECT_F, radius: f32) -> Res
 }
 
 /// A blurred black rounded rectangle, `spread` pixels inside a w x h picture (premultiplied).
-pub(crate) fn shadow_pixels(w: usize, h: usize, spread: usize, radius: f32) -> Vec<u8> {
+pub fn shadow_pixels(w: usize, h: usize, spread: usize, radius: f32) -> Vec<u8> {
     let sigma = SHADOW_SIGMA * spread as f32 / crate::render::SHADOW;
     let reach = (sigma * 3.0).ceil() as isize;
     let kernel: Vec<f32> = (-reach..=reach)
@@ -392,7 +413,8 @@ pub fn draw_offscreen(gpu: &Gpu, w: u32, h: u32, scene: &Scene) -> Result<Vec<u8
 }
 
 impl Painter {
-    fn frame(&mut self, target: &ID2D1Bitmap1, scene: &Scene) -> Result<()> {
+    /// Draws one scene into a bitmap.
+    pub fn frame(&mut self, target: &ID2D1Bitmap1, scene: &Scene) -> Result<()> {
         unsafe {
             self.ctx.SetTarget(target);
             self.ctx.BeginDraw();
@@ -516,7 +538,7 @@ pub struct Scene<'a> {
     pub glass: bool,
 }
 
-pub(crate) fn bitmap_props(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
+pub fn bitmap_props(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
     D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -530,12 +552,125 @@ pub(crate) fn bitmap_props(options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTI
 }
 
 /// Premultiplied BGRA pixels to a GPU bitmap.
-pub(crate) fn upload(
-    ctx: &ID2D1DeviceContext,
-    w: usize,
-    h: usize,
-    px: &[u8],
-) -> Result<ID2D1Bitmap1> {
+/// Small upright bars over a window. Windows itself stretches them, so moving them does not
+/// draw the window again.
+pub struct Sticks {
+    parent: IDCompositionVisual,
+    dcomp: IDCompositionDevice,
+    ink: IDXGISwapChain1,
+    each: Vec<(IDCompositionVisual, IDCompositionRectangleClip)>,
+    size: (f32, f32),
+    colour: Option<[u8; 3]>,
+    shown: bool,
+}
+
+impl Sticks {
+    /// `wide` and `tall` in pixels: the width of all of them and how far they can stretch.
+    pub fn new(gpu: &Gpu, win: &WindowTarget, count: usize, wide: f32, tall: f32) -> Result<Self> {
+        unsafe {
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: wide.ceil().max(1.0) as u32,
+                Height: tall.ceil().max(1.0) as u32,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                ..Default::default()
+            };
+            let ink = gpu
+                .factory
+                .CreateSwapChainForComposition(&gpu.d3d, &desc, None)?;
+            let mut each = Vec::new();
+            for _ in 0..count {
+                let clip = gpu.dcomp.CreateRectangleClip()?;
+                let round = wide / 2.0;
+                clip.SetLeft2(0.0)?;
+                clip.SetRight2(wide)?;
+                clip.SetTopLeftRadiusX2(round)?;
+                clip.SetTopLeftRadiusY2(round)?;
+                clip.SetTopRightRadiusX2(round)?;
+                clip.SetTopRightRadiusY2(round)?;
+                clip.SetBottomLeftRadiusX2(round)?;
+                clip.SetBottomLeftRadiusY2(round)?;
+                clip.SetBottomRightRadiusX2(round)?;
+                clip.SetBottomRightRadiusY2(round)?;
+                let v = gpu.dcomp.CreateVisual()?;
+                v.SetContent(&ink)?;
+                v.SetClip(&clip)?;
+                v.SetBorderMode(DCOMPOSITION_BORDER_MODE_SOFT)?;
+                each.push((v, clip));
+            }
+            Ok(Sticks {
+                parent: win.visual.clone(),
+                dcomp: gpu.dcomp.clone(),
+                ink,
+                each,
+                size: (wide, tall),
+                colour: None,
+                shown: false,
+            })
+        }
+    }
+
+    /// The first one starts at `x`, the others `step` after it; all have their middle at `y`.
+    pub fn show(
+        &mut self,
+        ctx: &ID2D1DeviceContext,
+        (x, y, step): (f32, f32, f32),
+        heights: &[f32],
+        colour: [u8; 3],
+    ) -> Result<()> {
+        unsafe {
+            if self.colour != Some(colour) {
+                let buffer: IDXGISurface = self.ink.GetBuffer(0)?;
+                let options = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+                let target =
+                    ctx.CreateBitmapFromDxgiSurface(&buffer, Some(&bitmap_props(options)))?;
+                ctx.SetTarget(&target);
+                ctx.BeginDraw();
+                ctx.Clear(Some(&color(colour, 1.0)));
+                let ended = ctx.EndDraw(None, None);
+                ctx.SetTarget(None);
+                ended?;
+                self.ink.Present(0, DXGI_PRESENT(0)).ok()?;
+                self.colour = Some(colour);
+            }
+            let middle = self.size.1 / 2.0;
+            for (i, ((v, clip), h)) in self.each.iter().zip(heights).enumerate() {
+                let half = h.clamp(self.size.0, self.size.1) / 2.0;
+                clip.SetTop2(middle - half)?;
+                clip.SetBottom2(middle + half)?;
+                if !self.shown {
+                    v.SetOffsetX2(x + i as f32 * step)?;
+                    v.SetOffsetY2(y - middle)?;
+                    self.parent.AddVisual(v, true, None)?;
+                }
+            }
+            self.shown = true;
+            self.dcomp.Commit()
+        }
+    }
+
+    pub fn hide(&mut self) {
+        if !std::mem::take(&mut self.shown) {
+            return;
+        }
+        unsafe {
+            for (v, _) in &self.each {
+                let _ = self.parent.RemoveVisual(v);
+            }
+            let _ = self.dcomp.Commit();
+        }
+    }
+}
+
+pub fn upload(ctx: &ID2D1DeviceContext, w: usize, h: usize, px: &[u8]) -> Result<ID2D1Bitmap1> {
     unsafe {
         ctx.CreateBitmap(
             D2D_SIZE_U {
@@ -549,7 +684,7 @@ pub(crate) fn upload(
     }
 }
 
-pub(crate) fn premultiply(img: &mut Image) {
+pub fn premultiply(img: &mut Image) {
     for p in img.px.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         for c in &mut p[..3] {
@@ -558,7 +693,7 @@ pub(crate) fn premultiply(img: &mut Image) {
     }
 }
 
-pub(crate) fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F {
         left: x,
         top: y,
@@ -568,7 +703,7 @@ pub(crate) fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
 }
 
 /// Our colours are BGR (like the pixels); Direct2D wants RGB.
-pub(crate) fn color(c: [u8; 3], a: f32) -> D2D1_COLOR_F {
+pub fn color(c: [u8; 3], a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: c[2] as f32 / 255.0,
         g: c[1] as f32 / 255.0,
@@ -577,7 +712,7 @@ pub(crate) fn color(c: [u8; 3], a: f32) -> D2D1_COLOR_F {
     }
 }
 
-pub(crate) fn solid(ctx: &ID2D1DeviceContext, c: [u8; 3], a: f32) -> Result<ID2D1SolidColorBrush> {
+pub fn solid(ctx: &ID2D1DeviceContext, c: [u8; 3], a: f32) -> Result<ID2D1SolidColorBrush> {
     unsafe { ctx.CreateSolidColorBrush(&color(c, a), None) }
 }
 
@@ -586,7 +721,7 @@ fn mark(ctx: &ID2D1DeviceContext, k: &Mark, at: (f32, f32), m: &Metrics, t: &The
     if k.width < 0.3 {
         return Ok(());
     }
-    let u = m.icon as f32 / 48.0;
+    let u = m.u;
     let (w, h) = (k.width * u, k.height * u);
     let left = at.0 - w / 2.0;
     let pill = |x: f32, w: f32, grow: f32, c: [u8; 3], a: f32| -> Result<()> {

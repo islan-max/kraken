@@ -9,9 +9,12 @@ $exe = Join-Path $destino 'kraken.exe'
 if (Test-Path $exe) {
     & $exe --sair
     Start-Sleep -Milliseconds 800
+    # Antes do kraken, ou ele abriria de novo.
+    Get-Process kraken-vigia -ErrorAction SilentlyContinue | Stop-Process -Force
     Get-Process kraken -ErrorAction SilentlyContinue | Stop-Process -Force
     & $exe --restaurar
 }
+Get-Process kraken-painel -ErrorAction SilentlyContinue | Stop-Process -Force
 Unregister-ScheduledTask -TaskName 'kraken' -Confirm:$false -ErrorAction SilentlyContinue
 Remove-Item $destino -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host 'kraken removido. A barra do Windows voltou.'

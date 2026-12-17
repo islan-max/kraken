@@ -1,0 +1,71 @@
+# Mudanças da barra de cima
+
+A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
+
+## 0.3.6 (2026-12-17)
+
+### Corrigido
+- Passar o mouse em minimizar, maximizar ou fechar não acende mais a barra. Em cima dos três botões ela repete a cor que está ao lado deles.
+
+## 0.3.5 (2026-12-17)
+
+### Corrigido
+- Durante o Alt+Tab a barra fica com a cor da janela, em vez de mostrar o papel de parede.
+- O nome do app é conferido com a janela da frente, e não só quando o Windows avisa. Antes, um aviso perdido deixava o nome antigo.
+- A barra volta sozinha se as telas sumirem por um instante.
+
+## 0.3.4 (2026-12-17)
+
+### Corrigido
+- Janelas maximizadas ficavam por baixo da barra na tela que tem outra tela em cima. Nesse caso o explorer aceita o pedido de espaço e não reserva nada, então a barra pede direto ao Windows.
+
+## 0.3.3 (2026-12-17)
+
+### Mudado
+- A barra espera o aviso do Windows para se esconder de jogos e acompanhar as janelas. A cor do texto só é conferida de tempo em tempo com uma janela encostada na barra.
+
+## 0.3.2 (2026-12-17)
+
+### Corrigido
+- Ao tirar ou recolocar um monitor, a barra espera as telas assentarem e se monta uma vez só.
+
+## 0.3.1 (2026-12-16)
+
+### Corrigido
+- Com o mouse sobre os ícones, a hora espera para entrar ou sair. Antes, girar a roda no volume tirava o ícone de baixo do mouse.
+- Painéis do Windows, como a lista de Wi-Fi, não trocam mais o nome do app em foco.
+
+## 0.3.0 (2026-12-16)
+
+### Novo
+- A hora passa para a ilha quando ela está parada, e desliza de volta para o canto quando a ilha mostra outra coisa.
+
+### Mudado
+- Barra de 30 para 32 pixels, para a ilha caber com folga.
+- A cor da janela agora cobre também a linha fina que sobrava entre a barra e uma janela não maximizada.
+
+## 0.2.0 (2026-12-16)
+
+### Novo
+- A barra copia a cor das janelas encostadas nela, com degradê e no mesmo quadro em que a janela muda. Com duas janelas lado a lado, cada metade segue a sua.
+- Sem janela encostada, o papel de parede aparece direto, com uma sombra leve para o texto continuar legível. O vidro saiu.
+- O texto fica preto sobre cor clara e branco sobre cor escura, cada lado da barra por conta própria.
+- Bluetooth (apagado quando desligado, com uma bolinha quando tem algo conectado) e tela.
+
+### Mudado
+- O símbolo do Windows entrou no lugar do polvo.
+- Barra mais alta: de 26 para 30 pixels, com texto e ícones maiores.
+- A bateria não mostra mais a porcentagem.
+
+## 0.1.0 (2026-12-16)
+
+Esboço, antes do visual definitivo.
+
+### Novo
+- Barra fixa no topo de todos os monitores, com o vidro da barra de tarefas. As janelas maximizadas começam abaixo dela, e ela some em tela cheia.
+- Esquerda: o polvo, com o menu do Kraken (configurações, gerenciador de tarefas, suspender, reiniciar e desligar), e o nome do app em foco.
+- Direita: rede, som, bateria, data e hora. A roda do mouse em cima do som muda o volume, e o botão do meio tira o som.
+
+### Falta
+- Ícones da bandeja.
+- Painéis próprios: por enquanto rede, som e bateria abrem os do Windows.

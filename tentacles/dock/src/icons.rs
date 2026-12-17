@@ -1,6 +1,7 @@
 //! Loads the original app icon of an executable as a BGRA bitmap, cached per path and size.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use kraken_core::win::WideStr;
 use windows::Win32::Graphics::Gdi::{
@@ -25,16 +26,16 @@ pub struct Image {
 
 #[derive(Default)]
 pub struct IconCache {
-    map: HashMap<(String, usize), Image>,
+    map: HashMap<(String, usize), Rc<Image>>,
 }
 
 impl IconCache {
     /// Icon of `exe` resized to `size` pixels.
-    pub fn get(&mut self, exe: &str, size: usize) -> &Image {
+    pub fn get(&mut self, exe: &str, size: usize) -> &Rc<Image> {
         let key = (exe.to_ascii_lowercase(), size);
         self.map
             .entry(key)
-            .or_insert_with(|| load(exe, size).unwrap_or_else(|| placeholder(size)))
+            .or_insert_with(|| Rc::new(load(exe, size).unwrap_or_else(|| placeholder(size))))
     }
 }
 
@@ -243,10 +244,14 @@ fn placeholder(size: usize) -> Image {
 /// MyDockFinder's "icon mask": an icon that does not fill a square on its own (a circle, a
 /// loose shape) is put on a rounded square plate made from its own colours, blurred and
 /// darkened (lightened on the light theme), so every icon in the dock has the same size and shape. Icons that are already
-/// tiles are left as they are.
+/// tiles only get the same corners: some, like the one of the Windows settings, come square.
 pub fn with_plate(img: &Image, light: bool) -> Image {
     if is_tile(img) {
-        return img.clone();
+        let mut tile = img.clone();
+        for (i, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            p[3] = p[3].min(corner(img.w, i % img.w, i / img.w));
+        }
+        return tile;
     }
     let s = img.w;
     // Plate: the icon over its own average colour, blurred hard, then darkened.
@@ -280,22 +285,15 @@ pub fn with_plate(img: &Image, light: bool) -> Image {
         blur_line(&plate, &mut tmp, s, r, 4, s * 4);
         blur_line(&tmp, &mut plate, s, r, s * 4, 4);
     }
-    // Rounded square mask, corners of 22.5% like the macOS icon shape.
-    let radius = s as f32 * 0.225;
     for y in 0..s {
         for x in 0..s {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let dx = (radius - fx).max(fx - (s as f32 - radius)).max(0.0);
-            let dy = (radius - fy).max(fy - (s as f32 - radius)).max(0.0);
-            let d = (dx * dx + dy * dy).sqrt() - radius;
-            let cover = (0.5 - d).clamp(0.0, 1.0);
             let o = (y * s + x) * 4;
             for c in 0..3 {
                 let v = plate[o + c] as f32;
                 // Measured on MyDockFinder: half black, or about two thirds white.
                 plate[o + c] = if light { v * 0.35 + 166.0 } else { v * 0.5 } as u8;
             }
-            plate[o + 3] = (cover * 255.0) as u8;
+            plate[o + 3] = corner(s, x, y);
         }
     }
     // The icon itself, smaller, in the middle.
@@ -320,6 +318,17 @@ pub fn with_plate(img: &Image, light: bool) -> Image {
         h: s,
         px: plate,
     }
+}
+
+/// How solid a pixel of the rounded square of side `s` is. Corners of 22.5%, like the macOS icon
+/// shape.
+fn corner(s: usize, x: usize, y: usize) -> u8 {
+    let (s, fx, fy) = (s as f32, x as f32 + 0.5, y as f32 + 0.5);
+    let radius = s * 0.225;
+    let dx = (radius - fx).max(fx - (s - radius)).max(0.0);
+    let dy = (radius - fy).max(fy - (s - radius)).max(0.0);
+    let d = (dx * dx + dy * dy).sqrt() - radius;
+    ((0.5 - d).clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// The icon already fills a square: its edges and corners are solid.
@@ -361,6 +370,23 @@ fn blur_line(src: &[u8], dst: &mut [u8], len: usize, r: usize, step: usize, stri
                 acc[c] -= at(i.saturating_sub(r), c);
             }
             dst[o + 3] = 255;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn square_tiles_get_round_corners() {
+        let img = with_plate(&placeholder(64), false);
+        let alpha = |x: usize, y: usize| img.px[(y * 64 + x) * 4 + 3];
+        for (x, y) in [(0, 0), (63, 0), (0, 63), (63, 63)] {
+            assert_eq!(alpha(x, y), 0);
+        }
+        for (x, y) in [(32, 0), (0, 32), (32, 63), (63, 32), (32, 32)] {
+            assert_eq!(alpha(x, y), 255);
         }
     }
 }

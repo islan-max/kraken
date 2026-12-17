@@ -123,6 +123,7 @@ pub fn start(on_change: fn()) {
             })
         });
     }
+    keep_in_front();
 }
 
 pub fn stop() {
@@ -142,10 +143,25 @@ pub fn of(hwnd: HWND) -> Option<Progress> {
         .filter(|p| p.state != NONE)
 }
 
-/// Puts our Shell_TrayWnd back in front of any other (other shells may raise theirs).
+/// Puts our Shell_TrayWnd back in front of any other (other shells may raise theirs), but behind
+/// explorer's while that one is being made.
 pub fn keep_in_front() {
     let tray = RECEIVER.with(|r| r.borrow().as_ref().map(|r| r.tray));
     if let Some(tray) = tray {
+        if let Some(explorers) = crate::taskbar::unfinished() {
+            unsafe {
+                let _ = SetWindowPos(
+                    tray,
+                    Some(explorers),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+            return;
+        }
         let first = unsafe { FindWindowW(WideStr::new("Shell_TrayWnd").pcwstr(), None) };
         if first.is_ok_and(|f| f != tray) {
             unsafe {
@@ -161,6 +177,31 @@ pub fn keep_in_front() {
             }
         }
     }
+}
+
+/// Runs `f` with our Shell_TrayWnd behind explorer's. Requests for a strip of the screen carry
+/// memory meant for whoever owns the window in front, so they cannot be passed on by us.
+pub fn step_aside<R>(f: impl FnOnce() -> R) -> R {
+    let tray = RECEIVER.with(|r| r.borrow().as_ref().map(|r| r.tray));
+    let put = |after: HWND| {
+        if let Some(tray) = tray {
+            unsafe {
+                let _ = SetWindowPos(
+                    tray,
+                    Some(after),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    };
+    put(HWND_BOTTOM);
+    let r = f();
+    put(crate::taskbar::unfinished().unwrap_or(HWND_TOPMOST));
+    r
 }
 
 /// Forgets windows that no longer exist.

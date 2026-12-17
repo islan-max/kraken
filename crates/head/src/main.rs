@@ -4,10 +4,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use kraken_core::win::WideStr;
-use kraken_core::{Tentacle, error, info};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use kraken_core::{Tentacle, WATCHER_MUTEX, error, info};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE, TerminateProcess,
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -15,15 +18,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, MSG, TranslateMessage,
 };
 
+/// The watcher is there: it decides what happens after a fall.
+fn watched() -> bool {
+    let name = WideStr::new(WATCHER_MUTEX);
+    let open = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, name.pcwstr()) };
+    open.map(|h| unsafe { CloseHandle(h) }).is_ok()
+}
+
 fn main() {
     // `kraken --restaurar`: gives the native Windows pieces back (after a crash or a kill).
     if std::env::args().any(|a| a == "--restaurar") {
         kraken_dock::restore_native_taskbar();
+        kraken_topbar::restore_work_area();
+        kraken_island::restore_notifications();
         return;
     }
     if std::env::args().any(|a| a == "--versao") {
         println!("kraken {}", env!("CARGO_PKG_VERSION"));
         println!("dock {}", kraken_dock::VERSION);
+        println!("barra de cima {}", kraken_topbar::VERSION);
+        println!("ilha {}", kraken_island::VERSION);
         return;
     }
     if std::env::args().any(|a| a == "--listar") {
@@ -59,8 +73,16 @@ fn main() {
 
     std::panic::set_hook(Box::new(|p| {
         error!("kraken travou: {p}");
+        if watched() {
+            // At once, without Windows gathering a report first: it opens again sooner.
+            let _ = unsafe { TerminateProcess(GetCurrentProcess(), 101) };
+        }
         kraken_dock::restore_native_taskbar();
+        kraken_island::restore_notifications();
     }));
+    if watched() {
+        unsafe { SetErrorMode(SEM_NOGPFAULTERRORBOX) };
+    }
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -68,11 +90,17 @@ fn main() {
     }
 
     info!(
-        "kraken {} iniciando (dock {})",
+        "kraken {} iniciando (barra de tarefas {}, barra de cima {}, ilha {})",
         env!("CARGO_PKG_VERSION"),
-        kraken_dock::VERSION
+        kraken_dock::VERSION,
+        kraken_topbar::VERSION,
+        kraken_island::VERSION
     );
-    let mut tentacles: Vec<Box<dyn Tentacle>> = vec![Box::new(kraken_dock::Dock::new())];
+    let mut tentacles: Vec<Box<dyn Tentacle>> = vec![
+        Box::new(kraken_dock::Dock::new()),
+        Box::new(kraken_topbar::TopBar),
+        Box::new(kraken_island::Island),
+    ];
     for t in tentacles.iter_mut() {
         if let Err(e) = t.enable() {
             error!("não consegui ligar {}: {e}", t.name());
@@ -91,5 +119,7 @@ fn main() {
     for t in tentacles.iter_mut().rev() {
         t.disable();
     }
+    // Windows calls it a crash when the program ends still holding the graphics card.
+    kraken_dock::gpu::Gpu::forget();
     info!("kraken encerrado");
 }

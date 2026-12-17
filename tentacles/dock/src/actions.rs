@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use kraken_core::win::WideStr;
 use kraken_core::{error, info};
@@ -10,6 +12,7 @@ use windows::Win32::Security::{
     DuplicateTokenEx, SecurityImpersonation, TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_QUERY,
     TokenPrimary,
 };
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -21,8 +24,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, IsIconic, PostMessageW,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WM_CLOSE,
+    ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, GetShellWindow,
+    GetWindowThreadProcessId, IsIconic, PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    SetForegroundWindow, ShowWindow, WM_CLOSE,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -31,7 +35,7 @@ use crate::jumplist;
 
 /// Left click: bring the app forward; minimize it when it is already in front;
 /// with several windows, cycle through them.
-pub fn activate(group: &AppGroup) {
+pub fn activate(group: &AppGroup, minimize: bool) {
     if group.windows.is_empty() {
         // A pinned app with nothing on this monitor: it may be open on another one.
         match apps::windows_of(&group.exe).first() {
@@ -43,8 +47,10 @@ pub fn activate(group: &AppGroup) {
     let fg = unsafe { GetForegroundWindow() };
     let target = match group.windows.iter().position(|&w| w == fg) {
         Some(i) if group.windows.len() == 1 => {
-            unsafe {
-                let _ = ShowWindow(group.windows[i], SW_MINIMIZE);
+            if minimize {
+                unsafe {
+                    let _ = ShowWindow(group.windows[i], SW_MINIMIZE);
+                }
             }
             return;
         }
@@ -68,19 +74,24 @@ pub fn focus(hwnd: HWND) {
         };
         SendInput(&[nothing], std::mem::size_of::<INPUT>() as i32);
         if !SetForegroundWindow(hwnd).as_bool() {
-            info!("dock: o Windows não deixou trazer a janela para a frente");
+            info!("barra de tarefas: o Windows não deixou trazer a janela para a frente");
         }
     }
 }
 
 /// Opens the app (again): middle click, or a pinned app that is closed.
 pub fn open(group: &AppGroup) {
-    if jumplist::open_store_app(group) {
+    launch(&group.exe, jumplist::store_id(group).as_deref());
+}
+
+/// Opens a program, or the Store app `id` it belongs to.
+fn launch(exe: &str, id: Option<&str>) {
+    if id.is_some_and(jumplist::open_store_app) {
         return;
     }
-    let dir = Path::new(&group.exe).parent().map(|p| p.to_string_lossy());
-    if !run_as_user(&group.exe, "", dir.as_deref().unwrap_or_default()) {
-        shell_execute(None, &group.exe, None);
+    let dir = Path::new(exe).parent().map(|p| p.to_string_lossy());
+    if !run_as_user(exe, "", dir.as_deref().unwrap_or_default()) {
+        shell_execute(None, exe, None);
     }
 }
 
@@ -146,9 +157,91 @@ pub fn run_as_user(exe: &str, args: &str, dir: &str) -> bool {
     }
 }
 
+/// Asks Explorer to open something: a link, a folder, a Store app. What it opens never inherits
+/// the rights of kraken.
+pub fn ask_explorer(args: &str) {
+    // Without the whole path Windows does not find it.
+    let folder = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let exe = format!(r"{folder}\explorer.exe");
+    if unsafe { IsUserAnAdmin() }.as_bool() {
+        run_as_user(&exe, args, "");
+    } else {
+        shell_execute(None, &exe, Some(args));
+    }
+}
+
+/// How long a restart waits for the windows: the app may be asking about unsaved work. Past
+/// that the user chose to stay, and opening it later would come out of nowhere.
+const CLOSING: Duration = Duration::from_secs(60);
+/// And for the program itself to end after its last window. Some stay in the background.
+const ENDING: Duration = Duration::from_secs(2);
+
+/// Closes the app, on every monitor, and opens it again. It is asked to close, never killed.
+pub fn restart(group: &AppGroup) {
+    /// Apps on their way: choosing it twice does not open two.
+    static BUSY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let exe = group.exe.clone();
+    let id = jumplist::store_id(group);
+    let windows = apps::windows_of(&exe);
+    if windows.is_empty() {
+        return;
+    }
+    {
+        let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        if busy.contains(&exe) {
+            return;
+        }
+        busy.push(exe.clone());
+    }
+    let pids = apps::pids_of(&exe);
+    close(&windows);
+    let name = exe.clone();
+    let waiting = std::thread::Builder::new()
+        .name("reiniciar".into())
+        .spawn(move || {
+            if wait(CLOSING, || apps::windows_of(&exe).is_empty()) {
+                let running = |p: &u32| apps::process_path(*p).is_some_and(|e| e == exe);
+                wait(ENDING, || !pids.iter().any(running));
+                unsafe {
+                    let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                    launch(&exe, id.as_deref());
+                    if com.is_ok() {
+                        CoUninitialize();
+                    }
+                }
+                info!("reiniciado: {exe}");
+            } else {
+                info!("não reiniciado, continuou aberto: {exe}");
+            }
+            let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+            busy.retain(|e| *e != exe);
+        });
+    if let Err(e) = waiting {
+        error!("não deu para reiniciar {name}: {e}");
+        let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        busy.retain(|e| *e != name);
+    }
+}
+
+/// Waits until `done`; false when it took longer than `most`.
+fn wait(most: Duration, done: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while !done() {
+        if start.elapsed() > most {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
 /// Asks every window of the app to close (same as clicking its X).
 pub fn close_all(group: &AppGroup) {
-    for &w in &group.windows {
+    close(&group.windows);
+}
+
+fn close(windows: &[HWND]) {
+    for &w in windows {
         unsafe {
             let _ = PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
@@ -230,17 +323,46 @@ pub fn open_task_manager() {
     shell_execute(None, "taskmgr.exe", None);
 }
 
-/// Opens kraken's config file until the settings app exists.
+/// Opens a page of Windows ("ms-settings:sound").
+pub fn open_uri(uri: &str) {
+    shell_execute(None, uri, None);
+}
+
+/// Opens the settings panel (or brings it to the front: there is only one).
 pub fn open_settings() {
-    let path = kraken_core::log::data_dir().join("config.json");
-    if !path.exists() {
-        let _ = std::fs::write(&path, "{}\n");
+    let Some(exe) = std::env::current_exe()
+        .ok()
+        .map(|p| p.with_file_name("kraken-painel.exe"))
+        .filter(|p| p.exists())
+    else {
+        error!("kraken-painel.exe não está na pasta do kraken");
+        return;
+    };
+    // We got the key or the click: let the panel come to the front.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
-    shell_execute(
-        None,
-        "notepad.exe",
-        Some(&format!("\"{}\"", path.display())),
-    );
+    let exe = exe.to_string_lossy();
+    if !run_as_user(&exe, "", "") {
+        shell_execute(None, &exe, None);
+    }
+}
+
+/// Turns the logon task on or off. It runs as administrator, and so must whoever changes it.
+pub fn start_with_windows(on: bool) {
+    use std::os::windows::process::CommandExt;
+    if !unsafe { IsUserAnAdmin() }.as_bool() {
+        return;
+    }
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let how = if on { "/ENABLE" } else { "/DISABLE" };
+    let done = std::process::Command::new("schtasks")
+        .args(["/Change", "/TN", "kraken", how])
+        .creation_flags(NO_WINDOW)
+        .output();
+    if !done.is_ok_and(|o| o.status.success()) {
+        error!("não consegui mudar a abertura junto com o Windows");
+    }
 }
 
 fn shell_execute(verb: Option<&str>, file: &str, params: Option<&str>) {
@@ -281,5 +403,30 @@ mod tests {
             groups.contains("S-1-16-8192"),
             "não abriu com direitos comuns"
         );
+    }
+
+    /// Opens the character map for a moment: `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "abre uma janela"]
+    fn restart_brings_it_back_as_another_process() {
+        let exe = r"C:\Windows\System32\charmap.exe";
+        assert!(apps::windows_of(exe).is_empty(), "já está aberto");
+        let mut first = std::process::Command::new(exe).spawn().unwrap();
+        let open = || !apps::windows_of(exe).is_empty();
+        assert!(wait(Duration::from_secs(5), open));
+        let group = AppGroup {
+            exe: exe.into(),
+            pids: vec![first.id()],
+            windows: apps::windows_of(exe),
+        };
+        restart(&group);
+        restart(&group);
+        let other = || apps::pids_of(exe).iter().any(|p| *p != first.id());
+        assert!(wait(Duration::from_secs(8), other), "não voltou");
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(apps::windows_of(exe).len(), 1, "abriu mais de um");
+        close(&apps::windows_of(exe));
+        let _ = first.wait();
+        assert!(wait(Duration::from_secs(5), || !open()));
     }
 }

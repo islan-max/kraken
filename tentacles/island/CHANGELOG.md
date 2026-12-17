@@ -1,0 +1,61 @@
+# Mudanças da ilha
+
+A ilha tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
+
+## 0.3.0 (2026-12-17)
+
+### Novo
+- As notificações dos apps aparecem na ilha por 5 segundos: ícone, quem enviou, o app e o começo do texto. Um clique abre o app.
+- As do mesmo app viram uma só, com a contagem. As de apps diferentes esperam a vez.
+- Enquanto a tela é compartilhada ou gravada, o texto e quem enviou não aparecem.
+- O balão do Windows fica escondido pelo Não perturbe e volta quando o Kraken fecha. Ligações, lembretes e os apps marcados como prioridade no Windows continuam com o balão.
+- O som é o que o app pediu, e não toca em tela cheia.
+
+## 0.2.3 (2026-12-17)
+
+### Mudado
+- Só o desenho do microfone liga e desliga o som dele. O resto da ilha abre a página.
+- Um microfone desligado pela ilha volta a ficar ligado quando a chamada termina.
+
+### Corrigido
+- As ondas da voz se ajustam a cada microfone e aparecem mesmo com sinal baixo.
+- A ilha confere de 3 em 3 segundos se a chamada acabou, caso o aviso do Windows se perca.
+
+## 0.2.2 (2026-12-17)
+
+### Mudado
+- A ilha só procura o mouse quando ele se mexe. Parada, quase não usa o processador.
+
+## 0.2.1 (2026-12-17)
+
+### Corrigido
+- A ilha volta para o lugar, por cima da barra, quando as telas mudam.
+
+## 0.2.0 (2026-12-16)
+
+### Novo
+- Bolinha verde enquanto algum app usa a câmera.
+
+### Mudado
+- As ondinhas da música são movidas pelo próprio Windows, sem desenhar a ilha de novo. O desenho caiu de cerca de 35 para 3 ms de processador por segundo com a ilha fechada, e de 60 para 10 com a página aberta.
+
+### Corrigido
+- Os botões Abrir (link copiado e imagem salva) e o de abrir um player escondido.
+- A linha da música vai direto para o ponto clicado, sem esperar o player avisar.
+- A página de som das Configurações do Windows não conta mais como microfone em uso.
+
+## 0.1.0 (2026-12-16)
+
+### Novo
+- Ilha solta no meio da barra de cima, no monitor onde está o mouse. Some em tela cheia, menos com bateria fraca.
+- Parada, mostra a hora e o clima do lugar onde o PC está. A posição vai arredondada (cerca de 10 km) para o Open-Meteo.
+- Parar o mouse nela abre as páginas, a roda troca entre elas e um clique deixa aberta: música, calendário, clima e hardware.
+- Música de qualquer app: capa, ondinhas pelo som, linha do tempo, aleatório, voltar, pausar, avançar e abrir o app. A cor vem da capa.
+- Avisos de volume, brilho, Caps Lock, Bluetooth (com a bateria, quando o aparelho informa), carregador e bateria fraca.
+- Aviso de copiado, com miniatura da imagem. Link ganha o botão Abrir, e imagem o botão Salvar. O que vem de gerenciador de senhas não é mostrado.
+- Microfone em uso: uma cor para a sua voz e outra para o resto do som. Um clique corta o microfone em todos os apps. A ilha não abre o microfone: só lê o nível que o Windows já mede.
+- Bolinha vermelha enquanto algum app captura a tela.
+- O indicador de volume do Windows não aparece mais com as teclas de volume.
+
+### Falta
+- Notificações do Windows, não perturbe, letra da música, gaveta de arquivos, download em andamento e quem está pesando no PC.

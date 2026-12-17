@@ -7,4 +7,6 @@ license.workspace = true
 [dependencies]
 kraken-core.workspace = true
 kraken-dock.workspace = true
+kraken-topbar.workspace = true
+kraken-island.workspace = true
 windows.workspace = true

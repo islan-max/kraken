@@ -143,6 +143,24 @@ pub fn list() -> Vec<String> {
     PINS.with(|p| p.borrow().iter().map(|p| p.exe.clone()).collect())
 }
 
+/// Executable and id of every pinned app, for the settings panel.
+pub fn entries() -> Vec<(String, String)> {
+    PINS.with(|p| {
+        let pins = p.borrow();
+        pins.iter().map(|p| (p.exe.clone(), p.id.clone())).collect()
+    })
+}
+
+/// The settings panel changed the list.
+pub fn replace(all: &[(String, String)]) {
+    let pins = all.iter().map(|(exe, id)| Pin {
+        exe: exe.clone(),
+        id: id.clone(),
+    });
+    PINS.with(|p| *p.borrow_mut() = pins.collect());
+    save();
+}
+
 /// Keeps the order the user gave by dragging.
 pub fn reorder(order: &[String]) {
     let before = list();

@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 
+use kraken_core::config::Size;
 use kraken_core::info;
 use kraken_core::win::WideStr;
 use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -88,6 +89,16 @@ impl Shown {
 // Sizes at 100%. MyDockFinder at 125%: 186 px high, 24 px over the dock. The user asked for 20%
 // more, then 5% more.
 const HEIGHT: f32 = 186.0 * 1.2 * 1.05 / 1.25;
+
+fn height() -> f32 {
+    HEIGHT
+        * match crate::settings::get().dock.preview_size {
+            Size::Small => 0.75,
+            Size::Medium => 1.0,
+            Size::Large => 1.3,
+        }
+}
+
 const ABOVE: f32 = 24.0 / 1.25;
 /// Very wide windows get lower instead of taking the whole screen.
 const MAX_RATIO: f32 = 2.2;
@@ -214,7 +225,7 @@ pub fn show(
         Ok(None) => leave(old),
         Err(e) => {
             leave(old);
-            info!("dock: sem miniatura ({e})");
+            info!("barra de tarefas: sem miniatura ({e})");
         }
     }
 }
@@ -284,7 +295,7 @@ fn build(
 /// Size of each preview, keeping the shape of its window. Minimized windows work too: Windows
 /// keeps their last picture.
 fn measure(hwnd: HWND, windows: &[HWND], scale: f32) -> Vec<Item> {
-    let (max_w, max_h) = (HEIGHT * MAX_RATIO * scale, HEIGHT * scale);
+    let (max_w, max_h) = (height() * MAX_RATIO * scale, height() * scale);
     windows
         .iter()
         .filter_map(|&source| {
