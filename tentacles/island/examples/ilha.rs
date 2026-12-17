@@ -49,5 +49,6 @@ fn main() -> windows::core::Result<()> {
     }
     island.disable();
     bar.disable();
+    kraken_dock::gpu::Gpu::forget();
     Ok(())
 }

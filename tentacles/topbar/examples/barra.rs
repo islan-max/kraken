@@ -45,6 +45,7 @@ fn main() -> windows::core::Result<()> {
         }
     }
     bar.disable();
+    kraken_dock::gpu::Gpu::forget();
     kraken_dock::progress::stop();
     Ok(())
 }
