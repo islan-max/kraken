@@ -7,6 +7,7 @@ pub mod status;
 mod strip;
 
 use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
 use draw::{Canvas, Ground, HEIGHT, Part, Spot, View};
 use kraken_core::config::{self, Config};
@@ -123,6 +124,8 @@ thread_local! {
     static SCREENS: RefCell<monitors::Changes> = const { RefCell::new(monitors::Changes::new()) };
     /// How many times the bars were made.
     static TIMES: Cell<u32> = const { Cell::new(0) };
+    /// When the strips were last checked because Windows said the free area changed.
+    static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// None while the bar is off, or busy further up in this same thread.
@@ -310,8 +313,9 @@ fn scale_of(m: HMONITOR) -> f32 {
 }
 
 /// Asks for the strip at the top of the screen, so that maximized windows start below it. While
-/// explorer runs it is the one that shares the screen out, and it takes back whatever it did not
-/// give; without it, Windows is told directly.
+/// explorer runs it is the one that shares the screen out. But it says yes and gives nothing when
+/// another screen is right above this one; then, and without explorer, Windows is told directly.
+/// Explorer may take that back at any time: see [`strips_again`].
 fn reserve(b: &Bar) {
     let (_, h) = b.size();
     let mut abd = APPBARDATA {
@@ -330,7 +334,7 @@ fn reserve(b: &Bar) {
         SHAppBarMessage(ABM_NEW, &mut abd);
         SHAppBarMessage(ABM_SETPOS, &mut abd);
     });
-    if monitor_info(b.monitor).rcWork.top != b.rect.top + h && !explorer_runs() {
+    if monitor_info(b.monitor).rcWork.top < b.rect.top + h {
         set_work_top(b.monitor, h);
     }
 }
@@ -342,6 +346,10 @@ fn release(b: &Bar) {
         ..Default::default()
     };
     progress::step_aside(|| unsafe { SHAppBarMessage(ABM_REMOVE, &mut abd) });
+    // What explorer did not give, it does not take back either.
+    if monitor_info(b.monitor).rcWork.top == b.rect.top + b.size().1 {
+        set_work_top(b.monitor, 0);
+    }
     unsafe {
         let _ = DestroyWindow(b.hwnd);
     }
@@ -354,6 +362,9 @@ fn explorer_runs() -> bool {
 
 fn set_work_top(m: HMONITOR, h: i32) {
     let mi = monitor_info(m);
+    if mi.rcMonitor.right <= mi.rcMonitor.left {
+        return; // Unplugged.
+    }
     let mut area = mi.rcWork;
     area.top = mi.rcMonitor.top + h;
     if area.top == mi.rcWork.top {
@@ -534,6 +545,7 @@ fn on_beat(beat: Beat) -> bool {
         && let Some(Some(h)) = with_state(|st| st.bars.first().map(|b| b.hwnd))
     {
         check_screens(h);
+        strips_again();
     }
     if beat.slow {
         watch();
@@ -1045,6 +1057,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_DPICHANGED => return LRESULT(0),
+        WM_SETTINGCHANGE if wp.0 == SPI_SETWORKAREA.0 as usize => {
+            // Not more than once a second, or we and explorer could answer each other for ever.
+            // The safety net catches what is left.
+            let now = Instant::now();
+            let soon = |t: Instant| now.duration_since(t) < Duration::from_secs(1);
+            if !ASKED.get().is_some_and(soon) {
+                ASKED.set(Some(now));
+                strips_again();
+            }
+        }
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
             with_state(|st| st.theme = kraken_dock::theme_for(&st.config));
             paint_all();
@@ -1072,6 +1094,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// Asks again for the strips that were lost, on every screen.
+fn strips_again() {
+    let bars: Vec<HWND> =
+        with_state(|st| st.bars.iter().map(|b| b.hwnd).collect()).unwrap_or_default();
+    bars.into_iter().for_each(strip_again);
 }
 
 /// Only when the strip was really lost, or two bars would answer each other for ever.
