@@ -32,7 +32,7 @@ $acao = New-ScheduledTaskAction -Execute $exe
 $gatilho = New-ScheduledTaskTrigger -AtLogOn -User $usuario
 $quem = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Highest
 $opcoes = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -Priority 4 # o padrão (7) é o de tarefa em segundo plano
 Register-ScheduledTask -TaskName 'kraken' -Action $acao -Trigger $gatilho -Principal $quem -Settings $opcoes `
     -Description 'kraken: dock e shell próprios (abre como administrador no logon)' -Force | Out-Null
 
