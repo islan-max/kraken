@@ -6,6 +6,7 @@
 mod draw;
 mod hardware;
 mod media;
+mod notes;
 mod picture;
 mod senses;
 mod wave;
@@ -25,6 +26,7 @@ use kraken_dock::gpu::Gpu;
 use kraken_dock::{actions, apps, monitors, settings};
 use kraken_topbar::status::{self, Audio, Battery, Ear, Volume};
 use media::{Media, Order, Player};
+use notes::{Note, Notes};
 use senses::{Copied, Devices, Privacy, Uses, Voices};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -137,6 +139,8 @@ pub enum Alert {
         percent: u8,
     },
     Low(u8),
+    /// A notification of some app.
+    Message(Note),
 }
 
 impl Alert {
@@ -148,6 +152,7 @@ impl Alert {
             Alert::Copied(_) => 1900,
             Alert::Device { .. } | Alert::Saved(_) => 4000,
             Alert::Power { .. } => 2500,
+            Alert::Message(_) => 5000,
             Alert::Low(_) => 8000,
         }
     }
@@ -267,6 +272,9 @@ struct State {
     player: Player,
     audio: Option<Audio>,
     brightness_hook: Option<HPOWERNOTIFY>,
+    /// Notifications of other apps, waiting for their turn.
+    waiting: Vec<Note>,
+    _notes: Notes,
     _devices: Devices,
     _privacy: Option<Privacy>,
 }
@@ -378,6 +386,8 @@ impl Tentacle for Island {
                 )
             }
             .ok(),
+            waiting: Vec::new(),
+            _notes: Notes::new(hwnd),
             _devices: Devices::new(hwnd),
             _privacy: Privacy::new(hwnd),
         };
@@ -417,6 +427,11 @@ impl Tentacle for Island {
         }
         info!("ilha desligada");
     }
+}
+
+/// Gives the balloons of Windows back (after a crash or a kill).
+pub fn restore_notifications() {
+    notes::restore();
 }
 
 /// Tells a running island alone (see the example) to close.
@@ -863,6 +878,44 @@ fn show_alert(a: Alert) {
     refresh();
 }
 
+/// The ones of the same app become one; those of other apps wait for their turn.
+fn show_note(mut n: Note) {
+    let now = with_state(|st| {
+        if st.uses.screen.is_some() {
+            n.conceal();
+        }
+        match &mut st.alert {
+            Some(Alert::Message(old)) if old.id == n.id => {
+                old.join(n);
+                Some(old.clone())
+            }
+            Some(Alert::Message(_)) => {
+                match st.waiting.iter_mut().find(|w| w.id == n.id) {
+                    Some(w) => w.join(n),
+                    None => st.waiting.push(n),
+                }
+                None
+            }
+            _ => Some(n),
+        }
+    });
+    if let Some(Some(n)) = now {
+        show_alert(Alert::Message(n));
+    }
+}
+
+/// The notice leaves; the next one that waits takes its place.
+fn end_alert() {
+    let next = with_state(|st| {
+        st.alert = None;
+        (!st.waiting.is_empty()).then(|| st.waiting.remove(0))
+    });
+    match next {
+        Some(Some(n)) => show_alert(Alert::Message(n)),
+        _ => refresh(),
+    }
+}
+
 fn close() {
     with_state(|st| {
         st.open = None;
@@ -937,10 +990,7 @@ fn click(lp: LPARAM) {
         }
         Some(Act::Alert) => alert_button(),
         None => match scene {
-            Scene::Alert(_) => {
-                with_state(|st| st.alert = None);
-                refresh();
-            }
+            Scene::Alert(_) => end_alert(),
             // The first click holds it open, the next one lets go.
             Scene::Open(_) => {
                 if with_state(|st| std::mem::replace(&mut st.pinned, true)) == Some(true) {
@@ -993,10 +1043,10 @@ fn alert_button() {
                 actions::ask_explorer(&format!("/select,\"{}\"", p.display()));
             }
         }
+        Alert::Message(n) => open_app(&n.id),
         _ => {}
     }
-    with_state(|st| st.alert = None);
-    refresh();
+    end_alert();
 }
 
 /// The open program that the media controls call `id`: "Spotify.exe", "Chrome" or the long name
@@ -1020,14 +1070,18 @@ fn open_player() {
     let Some(Some(id)) = with_state(|st| st.media.as_ref().map(|m| m.app.clone())) else {
         return;
     };
-    match player_window(&id).and_then(|g| g.windows.first().copied()) {
+    open_app(&id);
+    close();
+}
+
+/// By the id that Windows knows the app by.
+fn open_app(id: &str) {
+    match player_window(id).and_then(|g| g.windows.first().copied()) {
         Some(w) => actions::focus(w),
         // Hidden next to the clock, like Spotify: opening it again shows it.
-        None => {
-            actions::ask_explorer(&format!(r"shell:AppsFolder\{id}"));
-        }
+        None if !id.contains('"') => actions::ask_explorer(&format!(r"shell:AppsFolder\{id}")),
+        None => {}
     }
-    close();
 }
 
 fn new_media() {
@@ -1274,13 +1328,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_ALERT => {
             for a in senses::take_alerts() {
-                show_alert(a);
+                match a {
+                    Alert::Message(n) => show_note(n),
+                    a => show_alert(a),
+                }
             }
             return LRESULT(0);
         }
         WM_USES => {
             with_state(|st| {
                 st.uses = senses::uses();
+                if st.uses.screen.is_some() {
+                    if let Some(Alert::Message(n)) = &mut st.alert {
+                        n.conceal();
+                    }
+                    st.waiting.iter_mut().for_each(Note::conceal);
+                }
                 if st.uses.mic.is_none() {
                     give_mic_back(st);
                 }
@@ -1346,8 +1409,7 @@ fn timer(hwnd: HWND, id: usize) {
                 return;
             }
             once(id);
-            with_state(|st| st.alert = None);
-            refresh();
+            end_alert();
         }
         TIMER_COPIED => {
             once(id);
@@ -1394,6 +1456,16 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
         on,
         battery,
     };
+    let note = |title: &str, count| {
+        Alert::Message(Note {
+            id: String::new(),
+            app: "WhatsApp".into(),
+            title: title.into(),
+            text: "oi, a gente se encontra às oito na frente do cinema mesmo?".into(),
+            count,
+            icon: (count > 1).then(|| media.cover.clone()).flatten(),
+        })
+    };
     let scenes = [
         (Scene::Idle, None),
         (Scene::Music, None),
@@ -1437,6 +1509,11 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
             None,
         ),
         (Scene::Alert(Alert::Low(18)), None),
+        (Scene::Alert(note("Ana", 1)), None),
+        (
+            Scene::Alert(note("Grupo da família com nome comprido", 3)),
+            None,
+        ),
         (Scene::Open(Page::Music), None),
         (Scene::Open(Page::Calendar), None),
         (Scene::Open(Page::Weather), None),

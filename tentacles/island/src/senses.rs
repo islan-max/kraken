@@ -51,7 +51,7 @@ pub fn take_alerts() -> Vec<Alert> {
     std::mem::take(&mut WAITING.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-fn alert(tell: isize, a: Alert) {
+pub fn alert(tell: isize, a: Alert) {
     let mut w = WAITING.lock().unwrap_or_else(|e| e.into_inner());
     w.push(a);
     drop(w);

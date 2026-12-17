@@ -30,6 +30,7 @@ fn main() {
     if std::env::args().any(|a| a == "--restaurar") {
         kraken_dock::restore_native_taskbar();
         kraken_topbar::restore_work_area();
+        kraken_island::restore_notifications();
         return;
     }
     if std::env::args().any(|a| a == "--versao") {
@@ -77,6 +78,7 @@ fn main() {
             let _ = unsafe { TerminateProcess(GetCurrentProcess(), 101) };
         }
         kraken_dock::restore_native_taskbar();
+        kraken_island::restore_notifications();
     }));
     if watched() {
         unsafe { SetErrorMode(SEM_NOGPFAULTERRORBOX) };

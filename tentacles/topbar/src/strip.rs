@@ -12,14 +12,16 @@ use kraken_dock::apps;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
-    DWM_TNP_VISIBLE, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
-    DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+    DWM_TNP_VISIBLE, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DwmGetWindowAttribute, DwmRegisterThumbnail, DwmUnregisterThumbnail,
+    DwmUpdateThumbnailProperties,
 };
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::BOOL;
 
@@ -50,6 +52,10 @@ const PASSING: [&str; 5] = [
     "MultitaskingViewFrame",
     "ForegroundStaging",
 ];
+
+/// The three buttons at the end of a window, with a little to spare, at 100%. They light up to the
+/// very top under the mouse, and the bar must not light up with them.
+const BUTTONS: f32 = 3.0 * 46.0 + 2.0;
 
 /// A window and the piece of the bar over it, in pixels of the monitor.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -256,6 +262,24 @@ impl Drop for Strip {
     }
 }
 
+/// How much of the end of the window its buttons take, in pixels.
+fn buttons(hwnd: HWND, frame: &RECT) -> i32 {
+    let usual = BUTTONS * unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+    // Programs that draw their own buttons say nothing here.
+    let mut r = RECT::default();
+    let _ = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_BUTTON_BOUNDS,
+            &mut r as *mut _ as *mut _,
+            size_of::<RECT>() as u32,
+        )
+    };
+    (r.right - r.left)
+        .max(usual.round() as i32)
+        .min((frame.right - frame.left) / 2)
+}
+
 /// Puts the lines of one window over its piece of the bar. What is over the window keeps its
 /// place, so that lines of the window go on into the bar; the rest of the piece, beside it,
 /// repeats the last column.
@@ -272,8 +296,9 @@ fn show(win: HWND, c: &Cover) -> windows::core::Result<Vec<isize>> {
         (FROM_ROUND, EDGE)
     };
     let right = c.left + c.frame.right - c.frame.left;
+    let plain = right - edge.max(buttons(source, &c.frame));
     let mut thumbs = Vec::new();
-    for (to, take) in pieces(c, c.left + edge, right - edge) {
+    for (to, take) in pieces(c, c.left + edge, plain) {
         let props = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_RECTDESTINATION
                 | DWM_TNP_RECTSOURCE
@@ -315,6 +340,11 @@ fn show(win: HWND, c: &Cover) -> windows::core::Result<Vec<isize>> {
 /// `left` and `right` are the columns of the window that can be used.
 fn pieces(c: &Cover, left: i32, right: i32) -> Vec<((i32, i32), (i32, i32))> {
     let (a, b) = (c.from.max(left), c.to.min(right));
+    if a >= b {
+        // Only columns that cannot be used are in sight: the nearest good one fills it all.
+        let x = if c.from >= right { right - 1 } else { left };
+        return vec![((c.from, c.to), (x, x + 1))];
+    }
     let mut out = vec![((a, b), (a, b))];
     if c.from < a {
         out.push(((c.from, a), (a, a + 1)));
@@ -494,6 +524,19 @@ mod tests {
             ]
         );
         assert_eq!(pieces(&at(1, 0, 1920), 0, 1920).len(), 1);
+    }
+
+    #[test]
+    fn the_buttons_of_the_window_are_not_copied() {
+        assert_eq!(
+            pieces(&at(1, 0, 1920), 0, 1745),
+            [((0, 1745), (0, 1745)), ((1745, 1920), (1744, 1745))]
+        );
+        // Another window covers all but the buttons.
+        assert_eq!(
+            pieces(&at(1, 1800, 1920), 0, 1745),
+            [((1800, 1920), (1744, 1745))]
+        );
     }
 
     #[test]

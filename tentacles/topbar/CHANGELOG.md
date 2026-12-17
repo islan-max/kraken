@@ -2,6 +2,11 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.3.6 (2026-12-17)
+
+### Corrigido
+- Passar o mouse em minimizar, maximizar ou fechar não acende mais a barra. Em cima dos três botões ela repete a cor que está ao lado deles.
+
 ## 0.3.5 (2026-12-17)
 
 ### Corrigido
