@@ -208,6 +208,9 @@ fn choose(
 struct State {
     hwnd: HWND,
     monitor: HMONITOR,
+    /// Where that screen is and its scale, and the bar that was there: if any of them changes,
+    /// the island takes its place again.
+    place: (RECT, u32, u32),
     /// Top left corner of the window on the screen.
     at: (i32, i32),
     scale: f32,
@@ -317,6 +320,7 @@ impl Tentacle for Island {
         let state = State {
             hwnd,
             monitor: HMONITOR::default(),
+            place: Default::default(),
             at: (0, 0),
             scale: 1.0,
             canvas: None,
@@ -489,11 +493,12 @@ fn cursor() -> POINT {
 
 /// Goes to the screen where the mouse is, and hides under games.
 fn watch() {
-    let Some((hwnd, old, visible, urgent, raise, open)) = with_state(|st| {
+    let Some((hwnd, old, place, visible, urgent, raise, open)) = with_state(|st| {
         let urgent = st.alert.as_ref().is_some_and(Alert::urgent);
         (
             st.hwnd,
             st.monitor,
+            st.place,
             st.visible,
             urgent,
             std::mem::take(&mut st.raise),
@@ -504,9 +509,12 @@ fn watch() {
     };
     let here = unsafe { MonitorFromPoint(cursor(), MONITOR_DEFAULTTONEAREST) };
     let rect = monitor_info(here);
-    if here != old {
-        let (mut x, mut y) = (96, 96);
-        let _ = unsafe { GetDpiForMonitor(here, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    let (mut x, mut y) = (96, 96);
+    let _ = unsafe { GetDpiForMonitor(here, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    let now = (rect, x, kraken_topbar::times_built());
+    let moved = here != old || now != place;
+    // Between one screen and the other there may be none.
+    if moved && rect.right > rect.left {
         let scale = x as f32 / 96.0;
         let (w, h) = ((WIDTH * scale).round(), (HEIGHT * scale).round());
         let at = (
@@ -515,6 +523,7 @@ fn watch() {
         );
         with_state(|st| {
             (st.monitor, st.at, st.scale) = (here, at, scale);
+            st.place = now;
             st.canvas = None;
             st.region = None;
             st.open = None;
@@ -545,7 +554,7 @@ fn watch() {
             let _ = ShowWindow(hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
     }
-    if show != visible || here != old {
+    if show != visible || moved {
         refresh();
         with_state(paint);
     }
@@ -1253,12 +1262,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_TIMECHANGE => timer(hwnd, TIMER_MINUTE),
-        WM_DISPLAYCHANGE | WM_DPICHANGED => {
-            // As if it had just arrived on this screen.
-            with_state(|st| st.monitor = HMONITOR::default());
-            watch();
-            return LRESULT(0);
-        }
+        // It looks for the screens by itself, and already goes to each one with the right size.
+        WM_DISPLAYCHANGE | WM_DPICHANGED => return LRESULT(0),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
             with_state(|st| {
                 st.accent = accent();

@@ -119,6 +119,9 @@ struct State {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+    static SCREENS: RefCell<monitors::Changes> = const { RefCell::new(monitors::Changes::new()) };
+    /// How many times the bars were made.
+    static TIMES: Cell<u32> = const { Cell::new(0) };
 }
 
 /// None while the bar is off, or busy further up in this same thread.
@@ -382,8 +385,15 @@ fn register_class() -> windows::core::Result<()> {
     Ok(())
 }
 
+/// Changes every time the bars are made again: they come out over whatever was over them.
+pub fn times_built() -> u32 {
+    TIMES.get()
+}
+
 /// One bar for each screen there is now.
 fn rebuild() {
+    SCREENS.with(|s| s.borrow_mut().built());
+    TIMES.set(TIMES.get() + 1);
     let old = with_state(|st| std::mem::take(&mut st.bars)).unwrap_or_default();
     old.iter().for_each(release);
     drop(old);
@@ -946,7 +956,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_TIMER => {
             match wp.0 {
-                TIMER_WATCH => watch(),
+                TIMER_WATCH => {
+                    if SCREENS.with(|s| s.borrow_mut().settled()) {
+                        rebuild();
+                    } else {
+                        watch();
+                    }
+                }
                 TIMER_SIGNAL => {
                     status::read_network();
                     status::read_bluetooth();
@@ -1004,10 +1020,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 status::read_bluetooth();
             }
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED => {
-            rebuild();
+        WM_DISPLAYCHANGE => {
+            SCREENS.with(|s| s.borrow_mut().tell());
             return LRESULT(0);
         }
+        WM_DPICHANGED => return LRESULT(0),
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
             with_state(|st| st.theme = kraken_dock::theme_for(&st.config));
             paint_all();
