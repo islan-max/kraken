@@ -324,6 +324,8 @@ pub struct Spot {
     pub x: i32,
     pub y: i32,
     pub w: i32,
+    /// A window is against the bar, and what it shows can change by itself.
+    pub alive: bool,
 }
 
 /// The measures after a change (the window may still be moving), then now and then: a page can
@@ -346,7 +348,13 @@ pub fn measure(spots: Vec<Spot>) {
     std::thread::spawn(move || {
         let mut spots = Vec::new();
         loop {
-            match hear.recv_timeout(EVERY) {
+            let alive = spots.iter().any(|s: &Spot| s.alive);
+            let next = if alive {
+                hear.recv_timeout(EVERY)
+            } else {
+                hear.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            match next {
                 Ok(s) => {
                     spots = hear.try_iter().last().unwrap_or(s);
                     for ms in AFTER {

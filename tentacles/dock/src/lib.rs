@@ -4,6 +4,7 @@ pub mod actions;
 pub mod apps;
 mod audio;
 pub mod duo;
+pub mod ears;
 pub mod glass;
 pub mod gpu;
 pub mod icons;
@@ -55,17 +56,11 @@ pub use actions::focus;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const CLASS: &str = "KrakenDock";
-const TIMER_REFRESH: usize = 1;
-const TIMER_TICK: usize = 2;
 const TIMER_SOON: usize = 3;
-// Windows tells when a window opens or closes; this only catches what it does not tell, like a
-// window that moved to another monitor.
-const REFRESH_MS: u32 = 1000;
-const TICK_MS: u32 = 40;
+/// Looks again after a window opened: some get their title late, and only then they count.
+const SOON_MS: [u32; 3] = [150, 1000, 3000];
 const TIMER_SCREENS: usize = 90;
 const SCREENS_MS: u32 = 300;
-/// With the mouse away from the docks, only one tick in this many does anything.
-const IDLE_TICKS: u32 = 5;
 // Timings measured on MyDockFinder (2026-12-14): it shows ~250 ms after the mouse reaches the
 // edge and slides in over ~150 ms, slowing down at the end; it hides ~200 ms after the mouse
 // leaves, almost at once. The hover zoom is nearly instant.
@@ -192,6 +187,17 @@ impl DockWin {
     fn resting(&self) -> bool {
         self.hidden_target && self.slide == 1.0
     }
+
+    /// Something here ends by itself after a time, even if the mouse rests.
+    fn waiting(&self) -> bool {
+        self.peek.is_some()
+            || self.volume_hint.is_some()
+            || self.leave_since.is_some()
+            || (self.edge_since.is_some() && !self.revealed)
+            || (self.shown && self.beating)
+            || (self.hover.is_some() && self.hover_since.elapsed() < PREVIEW_DELAY * 2)
+            || (self.slide - self.hidden_target as u8 as f32).abs() > f32::EPSILON
+    }
 }
 
 /// An icon hopping since `start`, for `hops` jumps.
@@ -247,6 +253,8 @@ struct State {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static LAST_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// How many times the windows were looked at again since the last one opened.
+    static SOON: Cell<usize> = const { Cell::new(0) };
     static SCREENS: RefCell<monitors::Changes> = const { RefCell::new(monitors::Changes::new()) };
 }
 
@@ -318,11 +326,13 @@ impl Tentacle for Dock {
         with_state(|st| st.taskbar.hide());
         minimize::take_over();
         progress::start(marks_changed);
+        ears::listen(on_beat);
         info!("barra de tarefas ligada");
         Ok(())
     }
 
     fn disable(&mut self) {
+        ears::forget(on_beat);
         preview::close();
         progress::stop();
         let docks: Vec<HWND> = with_state(|st| {
@@ -639,8 +649,6 @@ fn rebuild_docks() {
     if let Some(h) = first {
         unsafe {
             let _ = RegisterShellHookWindow(h);
-            SetTimer(Some(h), TIMER_REFRESH, REFRESH_MS, None);
-            SetTimer(Some(h), TIMER_TICK, TICK_MS, None);
         }
     }
     // A frame on its way to a window that is gone never arrives, and nothing would move again.
@@ -1148,8 +1156,38 @@ pub fn testing() -> bool {
     cfg!(debug_assertions) && std::env::var_os("KRAKEN_SEMPRE_VISIVEL").is_some()
 }
 
-/// Runs every TICK_MS: smart auto-hide, preview delay and closing, attention bounce.
-fn tick() {
+/// Looks at the open windows again in a while, for the `n`th time.
+fn look_soon(hwnd: HWND, n: usize) {
+    SOON.set(n);
+    unsafe {
+        match SOON_MS.get(n) {
+            Some(&ms) => {
+                SetTimer(Some(hwnd), TIMER_SOON, ms, None);
+            }
+            None => {
+                let _ = KillTimer(Some(hwnd), TIMER_SOON);
+            }
+        }
+    }
+}
+
+/// Something moved, or the dock itself asked for more time.
+fn on_beat(beat: ears::Beat) -> bool {
+    if beat.windows {
+        refresh_all(false);
+    }
+    if beat.pulse
+        && let Some(h) = first_dock()
+    {
+        check_screens(h);
+    }
+    tick(beat.slow);
+    with_state(|st| st.docks.iter().any(DockWin::waiting)).unwrap_or(false)
+}
+
+/// Smart auto-hide, preview delay and closing, attention bounce. With the mouse away from the
+/// docks, only the slow beats do anything.
+fn tick(slow: bool) {
     let mut pt = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut pt);
@@ -1166,14 +1204,9 @@ fn tick() {
         (st.menu_open, near || alive)
     })
     .unwrap_or_default();
-    thread_local! {
-        static SKIPPED: Cell<u32> = const { Cell::new(0) };
-    }
-    if !near && preview::shown_key().is_none() && SKIPPED.get() + 1 < IDLE_TICKS {
-        SKIPPED.set(SKIPPED.get() + 1);
+    if !near && preview::shown_key().is_none() && !slow {
         return;
     }
-    SKIPPED.set(0);
     let c = settings::get();
     let show_delay = Duration::from_millis(c.dock.show_delay as u64);
     let hide_delay = Duration::from_millis(c.dock.hide_delay as u64);
@@ -1356,6 +1389,7 @@ unsafe extern "system" fn on_minimize(
 
 /// Asks for frames at the pace of the screen until nothing moves any more.
 fn start_anim() {
+    ears::wake();
     let Some(h) = first_dock() else { return };
     FRAME_HWND.store(h.0 as isize, Ordering::Relaxed);
     ANIMATING.store(true, Ordering::Release);
@@ -1642,16 +1676,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_TIMER => {
             match wp.0 {
-                TIMER_REFRESH => {
-                    refresh_all(false);
-                    check_screens(hwnd);
-                }
                 TIMER_SCREENS => check_screens(hwnd),
-                TIMER_TICK => tick(),
                 TIMER_SOON => {
-                    unsafe {
-                        let _ = KillTimer(Some(hwnd), TIMER_SOON);
-                    }
+                    let next = SOON.get() + 1;
+                    look_soon(hwnd, next);
                     refresh_all(false);
                 }
                 _ => {}
@@ -1934,6 +1962,7 @@ fn on_hotkey(n: usize, new_instance: bool) {
                 d.peek = Some(Instant::now() + PEEK);
             }
         });
+        ears::wake();
         return;
     }
     let group = with_state(|st| {
@@ -1997,9 +2026,8 @@ fn on_shell_event(code: u32, hwnd: HWND) {
         }
         HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED => {
             refresh_all(false);
-            // A new window often gets its title a moment later, and only then it counts.
             if let Some(h) = first_dock() {
-                unsafe { SetTimer(Some(h), TIMER_SOON, 150, None) };
+                look_soon(h, 0);
             }
         }
         _ => {}

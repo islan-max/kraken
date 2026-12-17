@@ -4,10 +4,15 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Ilha | 0.2.1 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Barra de cima | 0.3.2 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.3.4 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Ilha | 0.2.2 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
+| Barra de cima | 0.3.3 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
+| Barra de tarefas | 1.3.5 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.4 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+
+## 0.8.3-alpha (2026-12-17)
+- Consumo parado menor: de 60 para cerca de 11 a 18 trocas de contexto por segundo (medido com duas telas).
+- Corrigido: aberto junto com o Windows, o Kraken ficava com prioridade baixa de processador, disco e memória.
+- Ilha 0.2.2, barra de cima 0.3.3 e barra de tarefas 1.3.5.
 
 ## 0.8.2-alpha (2026-12-17)
 - Corrigido: o Kraken travava ao tirar ou recolocar um monitor.
