@@ -1,10 +1,22 @@
 # Kraken
 
-Shell próprio para o Windows 11, escrito em Rust: barra de tarefas, barra superior, organização de janelas e tema, com visual de Mac e a nossa cara.
+Shell próprio para o Windows 11, escrito em Rust, com visual de Mac e a nossa cara.
 
 > Em alpha. A versão atual está em [`VERSION`](VERSION) e as mudanças em [`CHANGELOG.md`](CHANGELOG.md). Feito para uso pessoal.
 
 Cada peça é um **tentáculo**: quando liga, desliga a peça nativa do Windows; quando desliga ou trava, a nativa volta.
+
+## O que já tem
+
+| Parte | O que faz |
+| --- | --- |
+| [Barra de tarefas](tentacles/dock/CHANGELOG.md) | Apps abertos e fixados com onda no mouse, miniaturas e menu próprio. Uma em cada monitor, e some quando uma janela precisa do espaço |
+| [Barra de cima](tentacles/topbar/CHANGELOG.md) | App em foco, Bluetooth, rede, som, tela, bateria e hora. Acompanha a cor da janela encostada nela |
+| [Ilha](tentacles/island/CHANGELOG.md) | Hora e clima, música, chamadas, notificações dos apps e avisos de volume, brilho, Bluetooth e bateria. Abre em páginas de música, calendário, clima e hardware |
+| [Painel](crates/panel/CHANGELOG.md) | Configurações, aplicadas na hora |
+| [Vigia](crates/watcher/CHANGELOG.md) | Reabre o Kraken se ele cair ou travar. Na terceira queda seguida, devolve a barra do Windows |
+
+Os próximos passos estão no [roadmap](docs/roadmap-barra-de-cima.md).
 
 ## Instalar
 
@@ -16,23 +28,30 @@ Precisa do Rust (`rustup`) e das ferramentas de C++ do Visual Studio. Num PowerS
 
 Ele abre como administrador em todo logon. Para remover: `.\scripts\desinstalar.ps1`.
 
-As configurações abrem com **Win + Shift + I**, ou com o botão direito num espaço vazio da barra de tarefas.
+## Usar
+
+| Atalho | O que faz |
+| --- | --- |
+| **Win + Shift + I** | Abre as configurações. O botão direito num espaço vazio da barra de tarefas também abre |
+| **Ctrl + Alt + Shift + Esc** | Emergência: fecha o Kraken e devolve a barra do Windows |
+
+Com o Kraken aberto, o **Não perturbe** do Windows fica ligado: é assim que o balão some e a notificação aparece só na ilha. Ele volta ao normal quando o Kraken fecha.
 
 | Comando | O que faz |
 | --- | --- |
-| `kraken --sair` | Fecha o kraken e devolve a barra do Windows |
-| `kraken --restaurar` | Devolve a barra do Windows se o kraken tiver sido fechado à força |
-| `kraken --versao` | Mostra a versão do kraken e a de cada tentáculo |
+| `kraken --sair` | Fecha o Kraken e devolve a barra e os balões do Windows |
+| `kraken --restaurar` | Devolve a barra e os balões do Windows se o Kraken tiver sido fechado à força |
+| `kraken --versao` | Mostra a versão do Kraken e a de cada tentáculo |
 | `kraken --listar` | Mostra os apps e as tarefas que cada barra de tarefas exibiria |
 
 ## Desenvolvimento
 
-Para testar só a barra de cima, sem mexer no kraken instalado: `cargo run -p kraken-topbar --example barra` (com `-- --sair` ela fecha).
+Para testar só a barra de cima, sem mexer no Kraken instalado: `cargo run -p kraken-topbar --example barra` (com `-- --sair` ela fecha). Para a ilha junto: `cargo run -p kraken-island --example ilha`.
 
 Cada mudança começa em uma issue, é feita em uma branch a partir de `develop` e entra por pull request.
-A `main` recebe apenas versões.
+A `main` recebe apenas versões. As regras completas estão no [`CLAUDE.md`](CLAUDE.md).
 
-O kraken tem uma versão e cada tentáculo tem a sua. Toda mudança sobe a versão do tentáculo (no `Cargo.toml` dele) e entra no `CHANGELOG.md` dele.
+O Kraken tem uma versão e cada tentáculo tem a sua. Toda mudança sobe a versão do tentáculo (no `Cargo.toml` dele) e entra no `CHANGELOG.md` dele.
 
 ## Licença
 

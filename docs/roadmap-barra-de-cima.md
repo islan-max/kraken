@@ -40,7 +40,7 @@ Em tela cheia só aparece o urgente: bateria fraca, chamadas e alarmes.
 3. **Base da ilha. Feita.** Hora e clima, abrir e fixar, animações, prioridade e bolinha ao lado. Volume e brilho são os primeiros avisos.
 4. **Música. Feita.** Player completo, cor da capa e ondinhas.
 5. **Avisos. Feitos, menos não perturbe e controle de videogame.** Fone, controle, não perturbe, silencioso, print, gravação e voz.
-6. **Notificações na ilha.**
+6. **Notificações na ilha. Feita.** Falta o histórico, que fica na Central.
 7. **Páginas. Feita.** Calendário, clima e hardware.
 8. **Painéis nossos no lugar dos do Windows.** Wi-Fi (procurar, conectar com senha, esquecer), Bluetooth, som (saída e volume por app), brilho e tela.
 
