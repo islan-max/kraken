@@ -49,6 +49,8 @@ pub struct Cover {
     pub to: i32,
     /// Where the window itself starts, in pixels of the monitor.
     left: i32,
+    /// Down to the window: the thin gap that some leave under the bar is filled too.
+    bottom: i32,
     frame: RECT,
 }
 
@@ -103,6 +105,7 @@ pub fn touching(monitor: &RECT, height: i32) -> Vec<Cover> {
                 from,
                 to,
                 left: f.left - m.left,
+                bottom: f.top.max(look.top) - m.top,
                 frame: f,
             });
         }
@@ -189,7 +192,7 @@ impl Strip {
                 r.left,
                 r.top,
                 r.right - r.left,
-                height,
+                height + TOUCH,
                 None,
                 None,
                 Some(instance.into()),
@@ -208,13 +211,13 @@ impl Strip {
     }
 
     /// Follows these windows. True if something is different from before.
-    pub fn follow(&mut self, covers: Vec<Cover>, height: i32) -> bool {
+    pub fn follow(&mut self, covers: Vec<Cover>) -> bool {
         if covers == self.covers {
             return false;
         }
         let old = std::mem::take(&mut self.thumbs);
         for c in &covers {
-            match show(self.hwnd, c, height) {
+            match show(self.hwnd, c) {
                 Ok(t) => self.thumbs.extend(t),
                 Err(e) => kraken_core::info!("barra de cima: sem a cor de uma janela ({e})"),
             }
@@ -246,7 +249,7 @@ impl Drop for Strip {
 /// Puts the lines of one window over its piece of the bar. What is over the window keeps its
 /// place, so that lines of the window go on into the bar; the rest of the piece, beside it,
 /// repeats the last column.
-fn show(win: HWND, c: &Cover, height: i32) -> windows::core::Result<Vec<isize>> {
+fn show(win: HWND, c: &Cover) -> windows::core::Result<Vec<isize>> {
     let source = HWND(c.hwnd as *mut _);
     // The picture says it is as big as what is seen of the window, but its lines are counted
     // from the invisible border around it.
@@ -270,7 +273,9 @@ fn show(win: HWND, c: &Cover, height: i32) -> windows::core::Result<Vec<isize>> 
                 left: to.0,
                 top: 0,
                 right: to.1,
-                bottom: height,
+                // A window that is not maximized has a thin line around it, which would cut
+                // the colour in two.
+                bottom: c.bottom + (edge > 0) as i32,
             },
             rcSource: RECT {
                 left: dx + take.0 - c.left,
@@ -438,6 +443,7 @@ mod tests {
             from,
             to,
             left: 0,
+            bottom: 40,
             frame: RECT::default(),
         }
     }

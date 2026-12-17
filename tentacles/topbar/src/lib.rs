@@ -3,7 +3,7 @@
 //! windows start below it, and it only draws when something it shows changes.
 
 mod draw;
-mod status;
+pub mod status;
 mod strip;
 
 use std::cell::{Cell, RefCell};
@@ -17,7 +17,7 @@ use kraken_dock::gpu::Gpu;
 use kraken_dock::menu::{self, Action, Entry, Icon, glyph};
 use kraken_dock::render::Theme;
 use kraken_dock::{actions, apps, monitors, progress};
-use status::{Audio, Battery, Bluetooth, Network, NetworkWatch, Volume};
+use status::{Audio, Battery, Bluetooth, Ear, Network, NetworkWatch, Volume};
 use strip::Strip;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
@@ -49,6 +49,8 @@ const HOVER_STEP: f32 = 0.2;
 const WHEEL_STEP: f32 = 0.02;
 const TIMER_INK: usize = 5;
 const INK_STEP: f32 = 0.2;
+const TIMER_CLOCK: usize = 6;
+const CLOCK_STEP: f32 = 0.09;
 /// Lighter than this behind it and the text turns dark; darker than that and it turns white.
 const INK_DARK: u8 = 150;
 const INK_WHITE: u8 = 120;
@@ -74,6 +76,8 @@ struct Bar {
     ink: [f32; 2],
     ink_goal: [f32; 2],
     spots: Vec<Spot>,
+    /// How much of the clock is in the corner, 0–1; see [`clock_elsewhere`].
+    clock: f32,
     hover: Option<Part>,
     shown: bool,
 }
@@ -103,6 +107,8 @@ struct State {
     minimize_hook: HWINEVENTHOOK,
     /// The window in front moving or growing.
     move_hook: HWINEVENTHOOK,
+    /// The screen whose clock is in the island.
+    clock_gone: Option<HMONITOR>,
     config_changed: u32,
     /// Explorer started again and forgot who had a strip.
     explorer_back: u32,
@@ -174,6 +180,7 @@ impl Tentacle for TopBar {
                 )
             },
             move_hook: watch_moves(unsafe { GetForegroundWindow() }),
+            clock_gone: None,
             config_changed: unsafe {
                 RegisterWindowMessageW(WideStr::new(config::CHANGED).pcwstr())
             },
@@ -191,7 +198,7 @@ impl Tentacle for TopBar {
     }
 
     fn disable(&mut self) {
-        status::listen(HWND::default());
+        status::listen(Ear::Bar, HWND::default());
         strip::stop();
         let Some(st) = STATE.with(|s| s.borrow_mut().take()) else {
             return;
@@ -213,6 +220,43 @@ impl Tentacle for TopBar {
 pub fn restore_work_area() {
     for m in monitors::list() {
         set_work_top(m.handle, 0);
+    }
+}
+
+/// The island shows the clock on this screen: it slides out of the corner of that bar, and back
+/// when it is not there any more.
+pub fn clock_elsewhere(on: Option<HMONITOR>) {
+    let first = with_state(|st| {
+        let news = std::mem::replace(&mut st.clock_gone, on) != on;
+        st.bars.first().filter(|_| news).map(|b| b.hwnd)
+    });
+    if let Some(Some(h)) = first {
+        unsafe { SetTimer(Some(h), TIMER_CLOCK, HOVER_MS, None) };
+    }
+}
+
+fn clock_step(hwnd: HWND) {
+    let moving = with_state(|st| {
+        let mut moving = false;
+        for i in 0..st.bars.len() {
+            let b = &mut st.bars[i];
+            let goal = if st.clock_gone == Some(b.monitor) {
+                0.0
+            } else {
+                1.0
+            };
+            if b.clock != goal {
+                b.clock += (goal - b.clock).clamp(-CLOCK_STEP, CLOCK_STEP);
+                moving = true;
+                paint(st, i);
+            }
+        }
+        moving
+    });
+    if moving != Some(true) {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_CLOCK);
+        }
     }
 }
 
@@ -370,6 +414,7 @@ fn rebuild() {
             ink: [0.0; 2],
             ink_goal: [0.0; 2],
             spots: Vec::new(),
+            clock: 1.0,
             hover: None,
             shown: false,
         });
@@ -380,11 +425,12 @@ fn rebuild() {
     // Outside the state: explorer answers by calling the windows back.
     bars.iter().for_each(reserve);
     with_state(|st| st.bars = bars);
-    status::listen(first);
+    status::listen(Ear::Bar, first);
     unsafe {
         SetTimer(Some(first), TIMER_WATCH, WATCH_MS, None);
         SetTimer(Some(first), TIMER_SIGNAL, SIGNAL_MS, None);
         SetTimer(Some(first), TIMER_MINUTE, status::clock().2, None);
+        SetTimer(Some(first), TIMER_CLOCK, HOVER_MS, None);
     }
     paint_all();
     watch();
@@ -421,6 +467,8 @@ fn paint(st: &mut State, i: usize) {
         battery: st.battery,
         day: &st.day,
         time: &st.time,
+        // Slow at both ends.
+        clock: b.clock * b.clock * (3.0 - 2.0 * b.clock),
     };
     let Some(c) = b.canvas.as_mut() else { return };
     match c.draw(
@@ -496,7 +544,7 @@ fn follow() {
                 continue;
             };
             let was = s.covers().is_empty();
-            if s.follow(strip::touching(&b.rect, h), h) {
+            if s.follow(strip::touching(&b.rect, h)) {
                 any = true;
                 if was != s.covers().is_empty() {
                     paint(st, i);
@@ -870,6 +918,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     status::read_bluetooth();
                 }
                 TIMER_INK => ink_step(hwnd),
+                TIMER_CLOCK => clock_step(hwnd),
                 TIMER_HOVER => hover_step(hwnd),
                 TIMER_MINUTE => minute(hwnd),
                 _ => {}

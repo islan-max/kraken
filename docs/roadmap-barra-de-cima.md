@@ -37,11 +37,11 @@ Em tela cheia só aparece o urgente: bateria fraca, chamadas e alarmes.
 
 1. **Cor da janela na barra. Feita:** em 80 fotos com a cor mudando sem parar, nenhuma diferença entre barra e janela. Primeiro uma prova: mostrar na barra a faixa de cima da janela, ao vivo, pelo compositor do Windows. Se der certo, a cor e o degradê mudam junto com a janela, sem o atraso do MyDockFinder. A cor do texto é calculada à parte.
 2. **Barra completa.** Altura, símbolo do Windows, ordem dos ícones, Bluetooth, Wi-Fi, brilho, modo escuro, luz noturna e bateria.
-3. **Base da ilha.** Hora e clima, abrir e fixar, animações, prioridade e bolinha ao lado. Volume e brilho são os primeiros avisos.
-4. **Música.** Player completo, cor da capa e ondinhas.
-5. **Avisos.** Fone, controle, não perturbe, silencioso, print, gravação e voz.
+3. **Base da ilha. Feita.** Hora e clima, abrir e fixar, animações, prioridade e bolinha ao lado. Volume e brilho são os primeiros avisos.
+4. **Música. Feita.** Player completo, cor da capa e ondinhas.
+5. **Avisos. Feitos, menos não perturbe e controle de videogame.** Fone, controle, não perturbe, silencioso, print, gravação e voz.
 6. **Notificações na ilha.**
-7. **Páginas.** Calendário, clima e hardware.
+7. **Páginas. Feita.** Calendário, clima e hardware.
 8. **Painéis nossos no lugar dos do Windows.** Wi-Fi (procurar, conectar com senha, esquecer), Bluetooth, som (saída e volume por app), brilho e tela.
 
 Depois de cada etapa: medir consumo, testar em dois monitores e mostrar o resultado antes de seguir.

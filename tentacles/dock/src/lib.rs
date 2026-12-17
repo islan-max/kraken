@@ -16,7 +16,7 @@ pub mod pins;
 mod preview;
 pub mod progress;
 pub mod render;
-mod settings;
+pub mod settings;
 mod taskbar;
 
 use std::cell::{Cell, RefCell};

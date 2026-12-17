@@ -1,18 +1,20 @@
 [workspace]
 resolver = "3"
-members = ["crates/head", "crates/core", "crates/panel", "tentacles/dock", "tentacles/topbar"]
+members = ["crates/head", "crates/core", "crates/panel", "tentacles/dock", "tentacles/topbar", "tentacles/island"]
 
 [workspace.package]
-version = "0.7.0-alpha"
+version = "0.8.0-alpha"
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
 kraken-core = { path = "crates/core" }
 kraken-dock = { path = "tentacles/dock" }
+kraken-island = { path = "tentacles/island" }
 kraken-topbar = { path = "tentacles/topbar" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+windows-collections = "0.101"
 windows-core = "0.101"
 windows-numerics = "0.101"
 windows = { version = "0.101", features = [
@@ -30,6 +32,7 @@ windows = { version = "0.101", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Graphics_Dwm",
+    "Win32_Networking_WinHttp",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_Security",
@@ -59,12 +62,20 @@ windows = { version = "0.101", features = [
     "Win32_UI_Accessibility",
     "Devices_Bluetooth",
     "Devices_Enumeration",
+    "Devices_Geolocation",
     "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
     "Foundation_Numerics",
     "Graphics_Effects",
+    "Media_Control",
     "Networking_Connectivity",
+    "Storage_Streams",
+    "Win32_Graphics_Imaging",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_System_Performance",
+    "Win32_UI_Input",
     "System",
     "UI_Composition",
     "UI_Composition_Desktop",

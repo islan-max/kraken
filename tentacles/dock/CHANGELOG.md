@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.3.2 (2026-12-16)
+
+### Mudado
+- Ajustes de animação e de economia agora valem também para a ilha. Nada muda na aparência.
+
 ## 1.3.1 (2026-12-16)
 
 ### Mudado

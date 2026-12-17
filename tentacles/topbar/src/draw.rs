@@ -29,7 +29,7 @@ pub struct Ground {
 }
 
 /// Sizes at 100%.
-pub const HEIGHT: f32 = 30.0;
+pub const HEIGHT: f32 = 32.0;
 const TEXT: f32 = 13.0;
 const ICON: f32 = 16.0;
 /// Space inside a piece, on each side, and between the icon and its text.
@@ -81,6 +81,8 @@ pub struct View<'a> {
     pub battery: Option<Battery>,
     pub day: &'a str,
     pub time: &'a str,
+    /// 1: the clock is in the corner; 0: the island has it.
+    pub clock: f32,
 }
 
 pub struct Canvas {
@@ -227,6 +229,9 @@ impl Canvas {
             if let Some((_, tw)) = &text {
                 pw += tw + if icon.is_some() { GAP * u } else { 0.0 };
             }
+            if part == Part::Clock {
+                pw *= v.clock;
+            }
             x -= pw;
             spots.push(Spot {
                 part,
@@ -335,7 +340,14 @@ impl Canvas {
                         x: x.round(),
                         y: 0.0,
                     };
-                    ctx.DrawTextLayout(at, t, &main, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    if s.part == Part::Clock {
+                        // It slides in from the edge of the screen, and fades.
+                        let seen = ((v.clock - 0.4) / 0.6).clamp(0.0, 1.0);
+                        let ink = solid(&ctx, right, 0.95 * seen)?;
+                        ctx.DrawTextLayout(at, t, &ink, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    } else {
+                        ctx.DrawTextLayout(at, t, &main, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
                 }
             }
             let at = Vector2 {
