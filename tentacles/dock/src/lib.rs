@@ -1218,6 +1218,7 @@ fn on_beat(beat: ears::Beat) -> bool {
         && let Some(h) = first_dock()
     {
         check_screens(h);
+        with_state(|st| st.taskbar.check());
     }
     tick(beat.slow);
     with_state(|st| st.docks.iter().any(DockWin::waiting)).unwrap_or(false)
