@@ -2,6 +2,25 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.6.0 (2026-12-18)
+
+### Novo
+- Página de Wi-Fi: liga e desliga o adaptador, mostra as redes por perto (as 8 mais fortes) com a conectada marcada, conecta numa rede já salva e tem o botão Desconectar. Rede nova abre a tela do Windows, que pede a senha.
+- Página de Bluetooth: liga e desliga o adaptador e lista os dispositivos pareados. Fone e caixa de som conectam ou soltam com um toque.
+- O botão do Wi-Fi e o do Bluetooth ligam e desligam direto; a seta abre a página.
+- A pergunta ao Windows roda numa thread só quando há um toque ou a página abre. O resultado volta por mensagem; a lista de redes é lida de novo depois de uns 4 segundos, quando a busca termina.
+
+## 0.5.0 (2026-12-18)
+
+### Novo
+- Botões de modo escuro (troca o tema de apps e do sistema e avisa as janelas abertas) e de luz noturna.
+- A seta do volume abre a página de som: escolher por onde sai e por onde entra o som, e conectar ou soltar fones e caixas Bluetooth.
+
+### Como funciona
+- A troca da saída de som não tem função aberta no Windows: usa `IPolicyConfig`, a mesma interface das configurações de som do Windows. Vale para som, jogos e chamadas.
+- A luz noturna também não tem função: o estado é um bloco pequeno no registro que as configurações do Windows alteram (43 bytes ligado, 41 desligado). Só mexe se o bloco tem um desses dois formatos; senão o botão nem aparece. Não confirmei com os olhos que a tela esquenta ou esfria: o capturador de tela não registra esse filtro.
+- Conectar um fone liga os serviços de áudio dele (`BluetoothSetServiceState`); soltar desliga e religa em seguida, para ele poder conectar sozinho depois.
+
 ## 0.4.0 (2026-12-18)
 
 ### Novo
