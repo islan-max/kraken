@@ -9,3 +9,8 @@ A Central tem versão própria, separada da do Kraken. O número do meio sobe qu
 - Abre na tela onde está o mouse e sobe pela direita. Fechado, não desenha nada e não gasta CPU.
 - Vidro ao vivo só no painel, cantos arredondados e a cor de destaque do Windows.
 - Por enquanto vazio: só os rótulos provisórios Controles, Notificações e Calendário, para ver a divisão.
+
+### Consumo medido (versão de release, sem administrador, Windows 11)
+- Fechada: sem janela, sem timer e sem desenho; 0 ms de CPU em 10 s. Só fica o aviso de teclado.
+- Aberta e parada: 0 ms de CPU em 10 s. O deslize é a placa de vídeo movendo uma imagem pronta (0,3 s).
+- Memória do programa de teste sozinho: 9,5 MB antes da primeira abertura e cerca de 29 MB (14 MB privados) depois. Isso inclui a placa de vídeo e o vidro, que ficam guardados depois de fechar. Dentro do Kraken a placa e o vidro já existem por causa das outras peças, então o custo real da Central ainda será medido lá.
