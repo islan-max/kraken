@@ -5,6 +5,13 @@
 use std::ffi::c_void;
 
 use kraken_core::win::{WideStr, from_wide};
+use windows::Win32::Devices::Display::{
+    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST, DISPLAYCONFIG_PATH_INFO,
+    DISPLAYCONFIG_TOPOLOGY_CLONE, DISPLAYCONFIG_TOPOLOGY_EXTERNAL, DISPLAYCONFIG_TOPOLOGY_ID,
+    DISPLAYCONFIG_TOPOLOGY_INTERNAL, GetDisplayConfigBufferSizes, QDC_ALL_PATHS,
+    QDC_DATABASE_CURRENT, QDC_ONLY_ACTIVE_PATHS, QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig,
+};
 use windows::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
     GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
@@ -35,6 +42,14 @@ pub enum Kind {
     Protection,
     /// The microphone is muted for the whole of Windows.
     Mic,
+    /// The screen goes to a TV or a screen without a cable (Win+K).
+    Cast,
+    /// Both screens show the same thing.
+    Mirror,
+    /// Only the screen of the PC is on, with another one plugged.
+    PcOnly,
+    /// Only the second screen is on.
+    SecondOnly,
     /// An update waits for the PC to restart.
     Restart,
     /// A disk with less than a tenth free.
@@ -50,9 +65,13 @@ pub enum Kind {
     Rain,
 }
 
-pub const ALL: [Kind; 9] = [
+pub const ALL: [Kind; 13] = [
     Kind::Protection,
     Kind::Mic,
+    Kind::Cast,
+    Kind::Mirror,
+    Kind::PcOnly,
+    Kind::SecondOnly,
     Kind::Restart,
     Kind::Disk,
     Kind::Location,
@@ -76,6 +95,9 @@ impl Kind {
         match self {
             Kind::Protection => '\u{EA18}',
             Kind::Mic => '\u{F781}',
+            Kind::Cast => '\u{EC15}',
+            Kind::Mirror => '\u{EBC6}',
+            Kind::PcOnly | Kind::SecondOnly => '\u{E7F4}',
             Kind::Restart => '\u{E777}',
             Kind::Disk => '\u{EDA2}',
             Kind::Location => '\u{E707}',
@@ -100,6 +122,10 @@ impl Kind {
             (Kind::Protection, _) => ("Proteção", "Desligada"),
             (Kind::Mic, true) => ("Microfone", "Mudo"),
             (Kind::Mic, false) => ("Microfone", "Ligado"),
+            (Kind::Cast, _) => ("Transmitindo", "Sem fio"),
+            (Kind::Mirror, _) => ("Telas", "Duplicadas"),
+            (Kind::PcOnly, _) => ("Tela", "Só a do PC"),
+            (Kind::SecondOnly, _) => ("Tela", "Só a segunda"),
             (Kind::Restart, _) => ("Atualização", "Reiniciar"),
             (Kind::Disk, _) => ("Disco", "Quase cheio"),
             (Kind::Location, _) => ("Localização", "Em uso"),
@@ -138,6 +164,15 @@ impl Set {
         Set(v as u16 & ((1 << ALL.len()) - 1))
     }
 
+    /// How the screens are used, as Win+P says: only the unusual ways show.
+    fn with_screens(self) -> Set {
+        let (layout, wireless) = screens();
+        self.with(Kind::Cast, wireless)
+            .with(Kind::Mirror, layout == Layout::Mirror)
+            .with(Kind::PcOnly, layout == Layout::PcOnly)
+            .with(Kind::SecondOnly, layout == Layout::SecondOnly)
+    }
+
     pub fn has(self, k: Kind) -> bool {
         self.0 & (1 << k as u16) != 0
     }
@@ -170,6 +205,7 @@ pub fn read() -> Set {
         .with(Kind::Vpn, vpn_up())
         .with(Kind::Saver, saver_on())
         .with(Kind::Drive, drive_plugged())
+        .with_screens()
 }
 
 // ---------------------------------------------------------------- registry
@@ -353,6 +389,70 @@ unsafe fn from_wide_ptr(p: PWSTR) -> String {
     from_wide(s)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Layout {
+    /// Extended (the usual) or a single screen: nothing to say.
+    Usual,
+    Mirror,
+    PcOnly,
+    SecondOnly,
+}
+
+/// The paths (screen to cable to screen) of one kind of look at the display settings.
+fn paths(
+    flags: QUERY_DISPLAY_CONFIG_FLAGS,
+) -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, DISPLAYCONFIG_TOPOLOGY_ID)> {
+    unsafe {
+        let (mut np, mut nm) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(flags, &mut np, &mut nm) != ERROR_SUCCESS {
+            return None;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        let mut topology = DISPLAYCONFIG_TOPOLOGY_ID::default();
+        // The topology only comes with the saved settings.
+        let ask = (flags == QDC_DATABASE_CURRENT).then_some(&mut topology as *mut _);
+        let got = QueryDisplayConfig(
+            flags,
+            &mut np,
+            paths.as_mut_ptr(),
+            &mut nm,
+            modes.as_mut_ptr(),
+            ask,
+        );
+        (got == ERROR_SUCCESS).then(|| {
+            paths.truncate(np as usize);
+            (paths, topology)
+        })
+    }
+}
+
+/// How the screens are used, and whether one of them is wireless.
+fn screens() -> (Layout, bool) {
+    let wireless = paths(QDC_ONLY_ACTIVE_PATHS).is_some_and(|(p, _)| {
+        p.iter()
+            .any(|p| p.targetInfo.outputTechnology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST)
+    });
+    let layout = match paths(QDC_DATABASE_CURRENT) {
+        Some((active, t)) if t == DISPLAYCONFIG_TOPOLOGY_CLONE && active.len() > 1 => {
+            Layout::Mirror
+        }
+        Some((_, t)) if t == DISPLAYCONFIG_TOPOLOGY_EXTERNAL => Layout::SecondOnly,
+        // Only the PC, but is there another one to use?
+        Some((_, t)) if t == DISPLAYCONFIG_TOPOLOGY_INTERNAL => {
+            let other = paths(QDC_ALL_PATHS).is_some_and(|(all, _)| {
+                all.iter().any(|p| {
+                    p.targetInfo.targetAvailable.as_bool()
+                        && p.targetInfo.outputTechnology != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+                })
+            });
+            if other { Layout::PcOnly } else { Layout::Usual }
+        }
+        _ => Layout::Usual,
+    };
+    (layout, wireless)
+}
+
 /// The antivirus or the firewall that Windows watches is bad or snoozed.
 fn protection_off() -> bool {
     let bad = |what: WSC_SECURITY_PROVIDER| {
@@ -372,8 +472,8 @@ mod tests {
     fn the_first_three_show_and_the_rest_count() {
         let all = ALL.iter().fold(Set::default(), |s, k| s.with(*k, true));
         let (shown, hidden) = all.visible();
-        assert_eq!(shown, [Kind::Protection, Kind::Mic, Kind::Restart]);
-        assert_eq!(hidden, 6);
+        assert_eq!(shown, [Kind::Protection, Kind::Mic, Kind::Cast]);
+        assert_eq!(hidden, 10);
         let two = Set::default().with(Kind::Rain, true).with(Kind::Vpn, true);
         assert_eq!(two.visible(), (vec![Kind::Vpn, Kind::Rain], 0));
         assert_eq!(Set::default().visible(), (vec![], 0));
@@ -412,9 +512,10 @@ mod tests {
         let t = std::time::Instant::now();
         let now = read();
         println!(
-            "agora: {:?} em {:?}; discos {:?}; vpn {}; economia {}; protecao {}",
+            "agora: {:?} em {:?}; telas {:?}; discos {:?}; vpn {}; economia {}; protecao {}",
             now.on().collect::<Vec<_>>(),
             t.elapsed(),
+            screens(),
             drives(3),
             vpn_up(),
             saver_on(),

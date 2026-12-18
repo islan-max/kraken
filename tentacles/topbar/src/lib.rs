@@ -1105,6 +1105,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_DISPLAYCHANGE => {
+            // The way the screens are used may be one of the notices.
+            status::read_alerts();
             SCREENS.with(|s| s.borrow_mut().tell());
             unsafe { SetTimer(Some(hwnd), TIMER_SCREENS, SCREENS_MS, None) };
             return LRESULT(0);
