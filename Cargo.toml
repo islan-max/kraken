@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/head", "crates/core", "crates/panel", "crates/watcher", "tentacles/dock", "tentacles/topbar", "tentacles/island", "tentacles/central", "tentacles/launchpad"]
 
 [workspace.package]
-version = "0.14.0-alpha"
+version = "0.15.0-alpha"
 edition = "2024"
 license = "MIT"
 
@@ -51,6 +51,7 @@ windows = { version = "0.101", features = [
     "Win32_System_Power",
     "Win32_System_IO",
     "Win32_System_Shutdown",
+    "Win32_System_Time",
     "Win32_System_ProcessStatus",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
