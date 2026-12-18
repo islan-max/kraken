@@ -18,6 +18,7 @@ pub mod pins;
 mod preview;
 pub mod progress;
 pub mod render;
+pub mod set;
 pub mod settings;
 mod taskbar;
 

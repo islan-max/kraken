@@ -2,6 +2,14 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.8.0 (2026-12-18)
+
+### Mudado
+- Todos os ícones da barra e dos avisos trocaram o Segoe Fluent pelo Material Symbols Rounded: traço arredondado e uma espessura só.
+- Bluetooth conectado: o símbolo inteiro fica na cor de destaque, sem o pontinho.
+- A bateria passou a ter 7 níveis (formato de celular), com raio enquanto carrega.
+- O Wi-Fi tem 3 níveis (antes 4).
+
 ## 0.7.1 (2026-12-18)
 
 ### Corrigido

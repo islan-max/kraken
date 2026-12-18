@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.5.0 (2026-12-18)
+
+### Novo
+- O módulo de ícones em duas cores (`duo`) lê também a fonte de ícones do Kraken (Material Symbols Rounded, Apache 2.0, só os ícones usados: cerca de 20 KB). Os caracteres do Kraken ficam numa faixa própria, e o resto continua vindo do Segoe Fluent. As cópias da fonte ficam em `%LOCALAPPDATA%\Kraken\fonts`.
+
 ## 1.4.1 (2026-12-17)
 
 ### Mudado
