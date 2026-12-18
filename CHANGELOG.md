@@ -5,10 +5,14 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Ilha | 0.4.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
+| Launchpad | 0.1.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.4.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.4.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.5 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.12.0-alpha (2026-12-18)
+- Launchpad 0.1.0: tela cheia com desfoque e os apps do menu Iniciar. A tecla Windows abre, a pesquisa já vem pronta, o primeiro resultado fica em foco e o Enter abre.
 
 ## 0.11.1-alpha (2026-12-17)
 - Barra de tarefas 1.4.0: Reiniciar encerra também o que sobra do app antes de abrir de novo.
