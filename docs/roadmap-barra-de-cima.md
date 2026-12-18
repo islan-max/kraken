@@ -136,7 +136,7 @@ Depois de cada etapa: medir consumo, testar em dois monitores e mostrar o result
 
 ### Situação (17/12/2026)
 - **Etapa 1, feita:** Wi-Fi sem internet e símbolo do som por saída (fone de ouvido e TV; falta caixa e fone in-ear).
-- **Etapa 2, feita na maior parte:** microfone mudo, atualização esperando reinício, disco, localização, VPN, economia de energia, pendrive e proteção desligada, com aviso na ilha. Falta: algo impede o PC de dormir (precisa ler os pedidos de energia), chuva (vem do clima da ilha) e não perturbe (modo da ilha).
+- **Etapa 2, feita na maior parte:** microfone mudo, atualização esperando reinício, disco, localização, VPN, economia de energia, pendrive e proteção desligada, com aviso na ilha. Chuva também está feita (previsão da próxima hora, pelo clima da ilha). Falta: algo impede o PC de dormir (precisa ler os pedidos de energia) e não perturbe (modo da ilha).
 - **Etapa 3, feita:** transmissão sem fio, telas duplicadas, só a tela do PC e só a segunda tela. Só foi testado o modo estendido, que é o do dono; os outros modos ainda não foram trocados de verdade.
 - **Etapa 4:** a bolinha de notificação depende de um histórico de notificações, que é da Central. A bateria que ainda dura, ao passar o mouse, precisa de uma dica flutuante da barra, que ainda não existe.
 - **Etapas 5 e 6:** esperam a agenda e o teste com o fone.

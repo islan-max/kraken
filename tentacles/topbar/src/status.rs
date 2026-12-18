@@ -42,6 +42,8 @@ pub const WM_NETWORK_READ: u32 = WM_APP + 4;
 pub const WM_INK: u32 = WM_APP + 5;
 /// The Bluetooth was read; wParam is the [`Bluetooth`] as a number.
 pub const WM_BLUETOOTH_READ: u32 = WM_APP + 6;
+/// The island says if rain is coming; wParam is 1 or 0.
+pub const WM_RAIN: u32 = WM_APP + 8;
 /// The small notices were read; wParam is the [`alerts::Set`] as bits.
 pub const WM_ALERTS_READ: u32 = WM_APP + 7;
 
@@ -135,6 +137,11 @@ pub fn read_network() {
             CoUninitialize();
         }
     });
+}
+
+/// For the island, which knows the forecast.
+pub fn tell_rain(on: bool) {
+    tell(WM_RAIN, on as usize);
 }
 
 /// Reads the small notices away from the bar's thread, like [`read_network`].

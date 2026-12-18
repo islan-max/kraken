@@ -104,6 +104,8 @@ struct State {
     volume: Option<Volume>,
     /// The microphone is muted.
     mic: bool,
+    /// The island says rain is coming.
+    rain: bool,
     /// What the last look at the system found; the microphone comes apart.
     polled: alerts::Set,
     battery: Option<Battery>,
@@ -174,6 +176,7 @@ impl Tentacle for TopBar {
             network: Network::Off,
             volume: None,
             mic: false,
+            rain: false,
             polled: alerts::Set::default(),
             battery: status::battery(),
             day,
@@ -520,7 +523,10 @@ fn paint(st: &mut State, i: usize) {
         network: st.network,
         volume: st.volume,
         alerts: match PRETEND.load(std::sync::atomic::Ordering::Relaxed) {
-            -1 => st.polled.with(alerts::Kind::Mic, st.mic),
+            -1 => st
+                .polled
+                .with(alerts::Kind::Mic, st.mic)
+                .with(alerts::Kind::Rain, st.rain),
             bits => alerts::Set::from_bits(bits as usize),
         },
         battery: st.battery,
@@ -1080,6 +1086,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         status::WM_NETWORK_READ => {
             let now = Network::unpack(wp.0);
             update(|st| std::mem::replace(&mut st.network, now) != now);
+            return LRESULT(0);
+        }
+        status::WM_RAIN => {
+            let now = wp.0 == 1;
+            update(|st| std::mem::replace(&mut st.rain, now) != now);
             return LRESULT(0);
         }
         status::WM_ALERTS_READ => {

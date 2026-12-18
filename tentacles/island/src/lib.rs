@@ -269,6 +269,8 @@ struct State {
     /// The small notices at the last look, and when each one was last announced: the same one
     /// coming and going is told once in a while, not every time.
     notices: Option<kraken_topbar::alerts::Set>,
+    /// The forecast said rain at the last look.
+    rain: bool,
     announced: [u64; kraken_topbar::alerts::ALL.len()],
     accent: [u8; 3],
 
@@ -381,6 +383,7 @@ impl Tentacle for Island {
             plugged_at: now,
             caps: caps_on(),
             notices: None,
+            rain: false,
             announced: [0; kraken_topbar::alerts::ALL.len()],
             accent: accent(),
             open: None,
@@ -1332,10 +1335,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_WEATHER => {
             let worked = wp.0 == 1;
-            with_state(|st| {
+            let tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+            let rain = with_state(|st| {
                 st.weather = weather::now();
                 wake(st);
+                // Only a look that worked says anything about the rain.
+                let now = match (&st.weather, worked) {
+                    (Some(w), true) => w.rain_soon,
+                    _ => st.rain,
+                };
+                let was = std::mem::replace(&mut st.rain, now);
+                let slot = kraken_topbar::alerts::Kind::Rain.number();
+                let first =
+                    was != now && now && tick.saturating_sub(st.announced[slot]) > NOTICE_AGAIN_MS;
+                if first {
+                    st.announced[slot] = tick;
+                }
+                (now, first)
             });
+            if let Some((now, first)) = rain {
+                status::tell_rain(now);
+                if first {
+                    show_alert(Alert::Notice {
+                        kind: kraken_topbar::alerts::Kind::Rain,
+                        on: true,
+                    });
+                }
+            }
             let next = if worked { WEATHER_MS } else { WEATHER_AGAIN_MS };
             unsafe { SetTimer(Some(hwnd), TIMER_WEATHER, next, None) };
             return LRESULT(0);
@@ -1494,6 +1520,7 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
         wind: 13,
         code: 63,
         day: true,
+        rain_soon: true,
     };
     let lit = HashMap::new();
     let device = |on, battery| Alert::Device {
