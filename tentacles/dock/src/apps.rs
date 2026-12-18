@@ -80,6 +80,11 @@ pub fn windows_of(exe: &str) -> Vec<HWND> {
         .collect()
 }
 
+/// Processes with an app window, of any app.
+pub fn windowed_pids() -> std::collections::HashSet<u32> {
+    app_windows().into_iter().map(|w| w.pid).collect()
+}
+
 /// Processes with a window of the app, on any monitor.
 pub fn pids_of(exe: &str) -> Vec<u32> {
     let mut pids: Vec<u32> = app_windows()
