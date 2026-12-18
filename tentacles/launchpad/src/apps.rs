@@ -24,7 +24,7 @@ pub struct App {
 }
 
 impl App {
-    fn new(name: String, id: String) -> Self {
+    pub(crate) fn new(name: String, id: String) -> Self {
         App {
             lower: name.to_lowercase(),
             name,

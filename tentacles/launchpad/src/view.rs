@@ -7,8 +7,8 @@ use kraken_core::win::WideStr;
 use kraken_dock::gpu::{Gpu, WindowTarget, color, context, rect, solid, upload};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT,
-    ID2D1Bitmap1, ID2D1DeviceContext,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -99,12 +99,122 @@ impl Layout {
     }
 }
 
+/// What a place of the grid shows.
+pub enum Tile<'a> {
+    App(&'a App),
+    Folder { name: &'a str, apps: Vec<&'a App> },
+}
+
+impl Tile<'_> {
+    pub fn name(&self) -> &str {
+        match self {
+            Tile::App(a) => &a.name,
+            Tile::Folder { name, .. } => name,
+        }
+    }
+}
+
+/// Where a dragged app would land on the tile under it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Drop {
+    /// Into it (or together, making a folder).
+    Merge,
+    Before,
+    After,
+}
+
+/// What is being dragged.
+pub struct Drag<'a> {
+    pub ghost: Tile<'a>,
+    pub at: (f32, f32),
+    /// The tile it came from, shown faint.
+    pub hole: Option<usize>,
+    /// The tile of the page under it and what would happen.
+    pub target: Option<(usize, Drop)>,
+}
+
+/// The folder that is open over the grid.
+pub struct FolderView<'a> {
+    pub name: &'a str,
+    pub apps: Vec<&'a App>,
+    pub focus: usize,
+    pub hole: Option<usize>,
+}
+
+/// Where the open folder and its apps are.
+#[derive(Clone, Copy)]
+pub struct FolderLayout {
+    pub panel: D2D_RECT_F,
+    pub title: D2D_RECT_F,
+    cols: usize,
+    tile: (f32, f32),
+    origin: (f32, f32),
+    pub icon: f32,
+}
+
+impl FolderLayout {
+    pub fn new(w: f32, h: f32, scale: f32, n: usize) -> Self {
+        let s = scale;
+        let cols = if w < 900.0 * s { 3 } else { 4 };
+        let tile = (150.0 * s, 136.0 * s);
+        let rows = n.div_ceil(cols).clamp(1, 4);
+        let pad = 30.0 * s;
+        let head = 84.0 * s;
+        let (pw, ph) = (
+            cols as f32 * tile.0 + 2.0 * pad,
+            rows as f32 * tile.1 + head + pad,
+        );
+        let (px, py) = ((w - pw) / 2.0, ((h - ph) / 2.0).max(10.0 * s));
+        FolderLayout {
+            panel: rect(px, py, pw, ph),
+            title: rect(px + pad, py + 22.0 * s, pw - 2.0 * pad, 44.0 * s),
+            cols,
+            tile,
+            origin: (px + pad, py + head),
+            icon: 64.0 * s,
+        }
+    }
+
+    pub fn tile_rect(&self, n: usize) -> D2D_RECT_F {
+        let (col, row) = (n % self.cols, n / self.cols);
+        rect(
+            self.origin.0 + col as f32 * self.tile.0,
+            self.origin.1 + row as f32 * self.tile.1,
+            self.tile.0,
+            self.tile.1,
+        )
+    }
+
+    pub fn tile_at(&self, x: f32, y: f32, n: usize) -> Option<usize> {
+        let (dx, dy) = (x - self.origin.0, y - self.origin.1);
+        if dx < 0.0 || dy < 0.0 {
+            return None;
+        }
+        let (col, row) = ((dx / self.tile.0) as usize, (dy / self.tile.1) as usize);
+        let i = row * self.cols + col;
+        (col < self.cols && i < n).then_some(i)
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.panel.left
+            && x <= self.panel.right
+            && y >= self.panel.top
+            && y <= self.panel.bottom
+    }
+
+    pub fn cols(&self) -> usize {
+        self.cols
+    }
+}
+
 /// What one frame shows.
 pub struct View<'a> {
-    pub items: &'a [&'a App],
+    pub tiles: &'a [Tile<'a>],
     pub query: &'a str,
     pub focus: usize,
     pub glass: bool,
+    pub drag: Option<Drag<'a>>,
+    pub folder: Option<FolderView<'a>>,
 }
 
 pub struct Canvas {
@@ -113,6 +223,7 @@ pub struct Canvas {
     dw: IDWriteFactory,
     label: IDWriteTextFormat,
     field: IDWriteTextFormat,
+    title: IDWriteTextFormat,
     bitmaps: HashMap<(String, usize), ID2D1Bitmap1>,
     scale: f32,
 }
@@ -147,12 +258,17 @@ impl Canvas {
             field.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             field.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             field.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            let title = format(22.0)?;
+            title.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            title.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            title.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             Ok(Canvas {
                 win: Some(WindowTarget::new(gpu, hwnd, w, h)?),
                 ctx,
                 dw,
                 label,
                 field,
+                title,
                 bitmaps: HashMap::new(),
                 scale,
             })
@@ -206,89 +322,201 @@ impl Canvas {
         Ok(())
     }
 
-    fn paint(&mut self, w: f32, h: f32, v: &View) -> Result<()> {
-        let l = Layout::new(w, h, self.scale);
-        let s = self.scale;
-        let round = |r: D2D_RECT_F, radius: f32| D2D1_ROUNDED_RECT {
+    fn round(&self, r: D2D_RECT_F, radius: f32, c: [u8; 3], a: f32) -> Result<()> {
+        let shape = D2D1_ROUNDED_RECT {
             rect: r,
             radiusX: radius,
             radiusY: radius,
         };
         unsafe {
+            self.ctx
+                .FillRoundedRectangle(&shape, &solid(&self.ctx, c, a)?)
+        };
+        Ok(())
+    }
+
+    fn picture(&mut self, app: &App, x: f32, y: f32, size: f32, alpha: f32) -> Result<()> {
+        // An app whose icon Windows cannot give is shown by its name alone.
+        if let Ok(bmp) = self.bitmap(&app.id, size.round() as usize) {
+            unsafe {
+                self.ctx.DrawBitmap(
+                    &bmp,
+                    Some(&rect(x, y, size, size)),
+                    alpha,
+                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                    None,
+                    None,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The icon of a tile at (x, y): the app's own, or a square with the first apps inside.
+    fn icon_of(&mut self, t: &Tile, x: f32, y: f32, size: f32, alpha: f32) -> Result<()> {
+        match t {
+            Tile::App(a) => self.picture(a, x, y, size, alpha),
+            Tile::Folder { apps, .. } => {
+                self.round(rect(x, y, size, size), size * 0.22, WHITE, 0.22 * alpha)?;
+                let (pad, gap) = (size * 0.1, size * 0.06);
+                let small = (size - 2.0 * pad - gap) / 2.0;
+                for (i, a) in apps.iter().take(4).enumerate() {
+                    let (cx, cy) = (
+                        x + pad + (i % 2) as f32 * (small + gap),
+                        y + pad + (i / 2) as f32 * (small + gap),
+                    );
+                    self.picture(a, cx, cy, small, alpha)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn paint(&mut self, w: f32, h: f32, v: &View) -> Result<()> {
+        let l = Layout::new(w, h, self.scale);
+        let s = self.scale;
+        unsafe {
             // A light veil over the glass, so that white text reads on any wallpaper.
             let veil = if v.glass { 0.28 } else { 0.82 };
             self.ctx.Clear(Some(&color([0, 0, 0], veil)));
+        }
+        let field = l.search;
+        let radius = (field.bottom - field.top) / 2.0;
+        self.round(field, radius, WHITE, 0.16)?;
+        if v.query.is_empty() {
+            self.text("Pesquisar", &self.field, field, WHITE, 0.6)?;
+        } else {
+            self.text(v.query, &self.field, field, WHITE, 1.0)?;
+        }
 
-            let field = l.search;
-            let radius = (field.bottom - field.top) / 2.0;
-            self.ctx
-                .FillRoundedRectangle(&round(field, radius), &solid(&self.ctx, WHITE, 0.16)?);
-            if v.query.is_empty() {
-                self.text("Pesquisar", &self.field, field, WHITE, 0.6)?;
-            } else {
-                self.text(v.query, &self.field, field, WHITE, 1.0)?;
+        let per = l.per_page();
+        let page = v.focus / per;
+        let first = page * per;
+        let hole = v.drag.as_ref().and_then(|d| d.hole);
+        for n in 0..per {
+            let Some(tile) = v.tiles.get(first + n) else {
+                break;
+            };
+            let t = l.tile_rect(n);
+            let faint = hole == Some(first + n);
+            let pad = 6.0 * s;
+            let around = rect(
+                t.left + pad,
+                t.top + pad / 2.0,
+                l.tile.0 - 2.0 * pad,
+                l.tile.1 - pad,
+            );
+            if first + n == v.focus && v.folder.is_none() {
+                self.round(around, 18.0 * s, WHITE, 0.2)?;
             }
-
-            let per = l.per_page();
-            let page = v.focus / per;
-            let first = page * per;
-            for n in 0..per {
-                let Some(app) = v.items.get(first + n) else {
-                    break;
+            if let Some((target, Drop::Merge)) = v.drag.as_ref().and_then(|d| d.target)
+                && target == n
+            {
+                self.round(around, 18.0 * s, WHITE, 0.34)?;
+            }
+            let size = l.icon;
+            let (x, y) = (t.left + (l.tile.0 - size) / 2.0, t.top + 14.0 * s);
+            let a = if faint { 0.25 } else { 1.0 };
+            self.icon_of(tile, x, y, size, a)?;
+            let name = rect(
+                t.left + 8.0 * s,
+                y + size + 8.0 * s,
+                l.tile.0 - 16.0 * s,
+                38.0 * s,
+            );
+            self.text(tile.name(), &self.label, name, WHITE, a)?;
+            if let Some((target, mark)) = v.drag.as_ref().and_then(|d| d.target)
+                && target == n
+                && mark != Drop::Merge
+            {
+                let bar = 4.0 * s;
+                let at = if mark == Drop::Before {
+                    t.left + pad
+                } else {
+                    t.right - pad - bar
                 };
-                let t = l.tile_rect(n);
-                if first + n == v.focus {
-                    let pad = 6.0 * s;
-                    let r = rect(
-                        t.left + pad,
-                        t.top + pad / 2.0,
-                        l.tile.0 - 2.0 * pad,
-                        l.tile.1 - pad,
-                    );
-                    self.ctx
-                        .FillRoundedRectangle(&round(r, 18.0 * s), &solid(&self.ctx, WHITE, 0.2)?);
-                }
-                let size = l.icon.round() as usize;
-                // An app whose icon Windows cannot give is shown by its name alone.
-                let bmp = self.bitmap(&app.id, size).ok();
-                let (x, y) = (t.left + (l.tile.0 - size as f32) / 2.0, t.top + 14.0 * s);
-                if let Some(bmp) = bmp {
-                    self.ctx.DrawBitmap(
-                        &bmp,
-                        Some(&rect(x, y, size as f32, size as f32)),
-                        1.0,
-                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                        None,
-                        None,
-                    );
-                }
-                let name = rect(
-                    t.left + 8.0 * s,
-                    y + size as f32 + 8.0 * s,
-                    l.tile.0 - 16.0 * s,
-                    38.0 * s,
-                );
-                self.text(&app.name, &self.label, name, WHITE, 1.0)?;
+                self.round(rect(at, y, bar, size), bar / 2.0, WHITE, 0.95)?;
             }
+        }
 
-            let pages = v.items.len().div_ceil(per);
-            if pages > 1 {
-                let gap = 24.0 * s;
-                let start = (w - gap * (pages as f32 - 1.0)) / 2.0;
-                for p in 0..pages {
-                    let alpha = if p == page { 0.95 } else { 0.35 };
-                    let r = 4.5 * s;
-                    let dot = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                        point: Vector2 {
-                            x: start + p as f32 * gap,
-                            y: l.dots_y,
-                        },
-                        radiusX: r,
-                        radiusY: r,
-                    };
+        let pages = v.tiles.len().div_ceil(per);
+        if pages > 1 {
+            let gap = 24.0 * s;
+            let start = (w - gap * (pages as f32 - 1.0)) / 2.0;
+            for p in 0..pages {
+                let alpha = if p == page { 0.95 } else { 0.35 };
+                let r = 4.5 * s;
+                let dot = D2D1_ELLIPSE {
+                    point: Vector2 {
+                        x: start + p as f32 * gap,
+                        y: l.dots_y,
+                    },
+                    radiusX: r,
+                    radiusY: r,
+                };
+                unsafe {
                     self.ctx.FillEllipse(&dot, &solid(&self.ctx, WHITE, alpha)?);
                 }
             }
+        }
+
+        if let Some(f) = &v.folder {
+            self.paint_folder(w, h, f, v.drag.as_ref())?;
+        }
+        if let Some(d) = &v.drag {
+            let size = l.icon;
+            self.icon_of(
+                &d.ghost,
+                d.at.0 - size / 2.0,
+                d.at.1 - size / 2.0,
+                size,
+                0.9,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn paint_folder(&mut self, w: f32, h: f32, f: &FolderView, drag: Option<&Drag>) -> Result<()> {
+        let fl = FolderLayout::new(w, h, self.scale, f.apps.len());
+        let s = self.scale;
+        // Dims the grid behind, then the panel.
+        self.round(rect(0.0, 0.0, w, h), 0.0, [0, 0, 0], 0.35)?;
+        self.round(fl.panel, 26.0 * s, [34, 34, 38], 0.92)?;
+        if f.name.is_empty() {
+            self.text("Nome da pasta", &self.title, fl.title, WHITE, 0.45)?;
+        } else {
+            self.text(f.name, &self.title, fl.title, WHITE, 1.0)?;
+        }
+        for (i, app) in f.apps.iter().enumerate() {
+            let t = fl.tile_rect(i);
+            if i == f.focus {
+                let pad = 6.0 * s;
+                self.round(
+                    rect(
+                        t.left + pad,
+                        t.top + pad / 2.0,
+                        150.0 * s - 2.0 * pad,
+                        136.0 * s - pad,
+                    ),
+                    16.0 * s,
+                    WHITE,
+                    0.2,
+                )?;
+            }
+            let a = if f.hole == Some(i) && drag.is_some() {
+                0.25
+            } else {
+                1.0
+            };
+            let (x, y) = (t.left + (150.0 * s - fl.icon) / 2.0, t.top + 12.0 * s);
+            self.picture(app, x, y, fl.icon, a)?;
+            let name = rect(
+                t.left + 6.0 * s,
+                y + fl.icon + 8.0 * s,
+                150.0 * s - 12.0 * s,
+                38.0 * s,
+            );
+            self.text(&app.name, &self.label, name, WHITE, a)?;
         }
         Ok(())
     }
@@ -312,6 +540,20 @@ mod tests {
                 assert_eq!(hit, Some(n));
             }
             assert_eq!(l.tile_at(1.0, 1.0), None);
+        }
+    }
+
+    #[test]
+    fn folder_tiles_are_found_inside_the_panel() {
+        for n in [2, 5, 9, 20] {
+            let f = FolderLayout::new(1920.0, 1080.0, 1.0, n);
+            for i in 0..n {
+                let t = f.tile_rect(i);
+                let hit = f.tile_at((t.left + t.right) / 2.0, (t.top + t.bottom) / 2.0, n);
+                assert_eq!(hit, Some(i), "{n} apps, tile {i}");
+                assert!(f.contains(t.left + 1.0, t.top + 1.0));
+            }
+            assert!(!f.contains(1.0, 1.0));
         }
     }
 
