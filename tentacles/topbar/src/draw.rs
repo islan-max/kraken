@@ -31,7 +31,7 @@ pub struct Ground {
 /// Sizes at 100%.
 pub const HEIGHT: f32 = 32.0;
 const TEXT: f32 = 13.0;
-const ICON: f32 = 16.0;
+const ICON: f32 = 14.5;
 /// Space inside a piece, on each side, and between the icon and its text.
 const INSET: f32 = 8.0;
 const GAP: f32 = 5.0;

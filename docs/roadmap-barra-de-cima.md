@@ -85,3 +85,57 @@ Ideias novas, também aprovadas:
 - Quem está pesando: com o PC no limite por um tempo, mostra qual app é o culpado.
 
 Recusada: timer de foco.
+
+## Itens novos da barra (escolhidos em 17/12/2026, issue 54)
+
+A barra **só mostra**. Ligar, desligar e configurar fica na Central. A ilha faz o papel de **feedback**: tudo o que der para avisar nela sem pesar, avisa.
+
+### Regras de organização
+- Esquerda é do app, direita é do PC, ilha no meio.
+- O que muda o tempo todo (Wi-Fi, Bluetooth, som, bateria) fica sempre à vista, só como símbolo. Os estados mudam o próprio símbolo: nada de texto.
+- O que só importa às vezes aparece **quando acontece** e some sozinho.
+- No máximo 3 avisos desse tipo por vez. Passou disso, os menos urgentes viram um "+2", e o mouse em cima mostra quais são.
+- Cor só em atenção (laranja) e problema (vermelho). O resto segue a cor do texto.
+- Todo aviso que acende na barra também dá um aviso simples e curto na ilha.
+- Tamanho: barra e ícones um pouco menores que na 0.11.0, 47 px no monitor de 27 e 45 no notebook. A ilha acompanha a barra (no monitor de 27 ficou uns 10% menor).
+
+### O que entra
+| Item | Como aparece | De onde vem | Etapa |
+| --- | --- | --- | --- |
+| Wi-Fi sem internet ou desligado | O próprio símbolo muda | Perfil de rede do Windows | 1 |
+| Bluetooth desligado, ligado, conectado | O próprio símbolo (já existe) | Rádio e dispositivos | 1 |
+| Por onde o som sai | O símbolo do volume vira fone, fone de ouvido, TV, caixa ou alto-falante, sem texto | Tipo da saída de áudio do Windows | 1 |
+| Microfone mudo | Vermelho, só enquanto estiver mudo | Áudio do Windows (já existe) | 2 |
+| Não perturbe | Só ligado | Modo da ilha (a sessão da ilha faz) | 2 |
+| Localização em uso | Só em uso | Registro de privacidade do Windows | 2 |
+| VPN | Só conectada | Conexões de rede | 2 |
+| Modo de energia | Folha na economia, só quando ligado | Plano de energia | 2 |
+| Algo impede o PC de dormir | Só enquanto acontece; o mouse mostra qual app | Pedidos de energia | 2 |
+| Reinício pendente | Laranja, só quando houver | Registro do Windows Update | 2 |
+| Disco quase cheio | Abaixo de 10% livre | Espaço livre dos discos | 2 |
+| Pendrive ou disco externo | Só conectado | Dispositivos de armazenamento | 2 |
+| Vai chover | Gota, só quando a previsão marca chuva próxima | Clima da ilha | 2 |
+| Proteção desligada | Vermelho, só quando antivírus ou firewall estiver desligado | Central de Segurança do Windows | 2 |
+| Transmissão de tela | Só em uso: sem fio (Win+K) ou por cabo, com o tipo (só a primeira tela, só a segunda, duplicar ou estender) | Configuração de telas do Windows | 3 |
+| Notificação esperando | Uma bolinha perto da data e hora, sem ícone de app | Leitor de notificações da ilha | 4 |
+| Bateria que ainda dura | Aparece quando o mouse passa na bateria | Bateria do Windows | 4 |
+| Próximo compromisso | Só perto da hora, com cor; o tempo é escolhido por ele. Clicar: lembrar em tantos minutos ou não lembrar mais | Precisa de fonte de agenda (pergunta abaixo) | 5 |
+| Bateria do fone | Algo discreto junto do símbolo do som, só com fone conectado; nunca parecido com a bateria do PC | Bluetooth (nem todo fone informa) | 6 |
+
+Recusados: velocidade da internet, processador e memória, internet gasta no mês, ícone de cada app com notificação.
+
+### Etapas
+1. **Estados por símbolo.** Wi-Fi, Bluetooth e saída de som.
+2. **Avisos que só aparecem quando importam.** Uma fila só, com o limite de 3 e o "+N". Cada aviso tem a sua leitura, com consumo medido: o Windows avisa e nada fica perguntando de tempos em tempos. Cada um também avisa na ilha.
+3. **Transmissão de tela.** Leitura por `QueryDisplayConfig`; o tipo de saída diz se é sem fio. Avisa na ilha ao trocar de modo.
+4. **Bolinha de notificação e bateria no mouse.**
+5. **Próximo compromisso**, depois de ele escolher a fonte da agenda.
+6. **Bateria do fone**, depois de testar com o fone dele.
+
+Depois de cada etapa: medir consumo, testar em dois monitores e mostrar o resultado.
+
+### Perguntas em aberto
+- Agenda: de onde vêm os compromissos? Google Agenda (precisa ligar a conta), a agenda do Windows ou só o Calendário da Samsung recriado, que ainda não existe.
+- Transmissão de tela: com os dois monitores estendidos (o jeito normal dele), o ícone fica escondido? Sugestão: aparece só em duplicar, só uma tela, ou sem fio, e uma vez na ilha ao trocar.
+- Fone de ouvido do tipo in-ear: o Windows não diferencia fone de fone in-ear. Sugestão: pelo nome do aparelho ("buds", "pods").
+- Bolinha de notificação: sugestão é à esquerda da data e hora.
