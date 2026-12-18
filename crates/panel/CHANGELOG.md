@@ -2,6 +2,11 @@
 
 O painel de configurações tem versão própria, separada da do Kraken.
 
+## 0.2.5 (2026-12-17)
+
+### Mudado
+- A folha de dentro tem o canto na mesma curva da janela.
+
 ## 0.2.4 (2026-12-16)
 
 ### Mudado

@@ -6,9 +6,13 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | --- | --- | --- |
 | Ilha | 0.4.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Barra de cima | 0.4.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.3.8 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
-| Painel | 0.2.4 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+| Barra de tarefas | 1.4.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Painel | 0.2.5 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.11.1-alpha (2026-12-17)
+- Barra de tarefas 1.4.0: Reiniciar encerra também o que sobra do app antes de abrir de novo.
+- Painel 0.2.5: a folha de dentro acompanha o canto da janela.
 
 ## 0.11.0-alpha (2026-12-17)
 - Barra de cima 0.4.0 e ilha 0.4.0: maiores, e mais ainda em monitores grandes.

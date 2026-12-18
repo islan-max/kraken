@@ -35,6 +35,11 @@ const PAD: f32 = 26.0;
 pub const SHEET_RADIUS: f32 = 10.0;
 /// Corners of the window itself.
 pub const WINDOW_RADIUS: f32 = 25.0;
+
+/// Corners of the sheet in a window with these corners: the same curve, `EDGE` further in.
+pub fn sheet_radius(window: f32) -> f32 {
+    (window - EDGE).max(SHEET_RADIUS)
+}
 /// Size of one square of the octopus.
 const LOGO: f32 = 5.0;
 const SAMPLE: f32 = 124.0;
@@ -421,8 +426,9 @@ impl App {
 
         let right = self.now.config.look.panel_side == Side::Right;
         let (side, sheet) = self.places(w, h);
-        ui.fill(sheet, SHEET_RADIUS, ui.pal.sheet);
-        ui.outline(sheet, SHEET_RADIUS, ui.pal.line, 1.0);
+        let round = sheet_radius(radius);
+        ui.fill(sheet, round, ui.pal.sheet);
+        ui.outline(sheet, round, ui.pal.line, 1.0);
         let title = Rect::new(0.0, 10.0, w, 22.0);
         let text = "Configurações do Kraken";
         ui.text(title, text, Font::Strong, ui.pal.text, Align::Center);
