@@ -4,6 +4,8 @@
 //! swap chain, and it costs no processor, because it only wakes with the Windows key.
 
 mod apps;
+mod ears;
+mod icon;
 mod view;
 
 use std::cell::RefCell;
@@ -21,6 +23,7 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, SetFocus, VIRTUAL_KEY,
@@ -45,12 +48,17 @@ static WIN_DOWN: AtomicBool = AtomicBool::new(false);
 static WIN_WITH_KEY: AtomicBool = AtomicBool::new(false);
 
 pub struct Launchpad {
-    hook: Option<HHOOK>,
+    /// The thread that hears the Windows key, and its id (to tell it to stop).
+    key: Option<(std::thread::JoinHandle<()>, u32)>,
+    ears: Option<ears::Ears>,
 }
 
 impl Launchpad {
     pub fn new() -> Self {
-        Launchpad { hook: None }
+        Launchpad {
+            key: None,
+            ears: None,
+        }
     }
 }
 
@@ -82,29 +90,25 @@ impl Tentacle for Launchpad {
 
     fn enable(&mut self) -> windows::core::Result<()> {
         let hwnd = make_window()?;
+        self.ears = ears::Ears::new()
+            .inspect_err(|e| info!("launchpad: sem aviso de apps novos ({e})"))
+            .ok();
         WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
         // Without the hook the Windows key keeps opening the Start menu: nothing is lost.
-        self.hook = unsafe {
-            SetWindowsHookExW(
-                WH_KEYBOARD_LL,
-                Some(hook),
-                GetModuleHandleW(None).ok().map(|h| h.into()),
-                0,
-            )
-        }
-        .inspect_err(|e| info!("launchpad: sem a tecla Windows ({e})"))
-        .ok();
+        self.key = hear_key();
         Ok(())
     }
 
     fn disable(&mut self) {
         // The key goes back to Windows first: whatever happens next, it opens the Start menu.
-        if let Some(h) = self.hook.take() {
+        if let Some((thread, id)) = self.key.take() {
             unsafe {
-                let _ = UnhookWindowsHookEx(h);
+                let _ = PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0));
             }
+            let _ = thread.join();
         }
         close();
+        self.ears = None;
         let hwnd = WINDOW.swap(0, Ordering::SeqCst);
         if hwnd != 0 {
             unsafe {
@@ -139,6 +143,38 @@ fn make_window() -> windows::core::Result<HWND> {
             Some(instance.into()),
             None,
         )
+    }
+}
+
+/// The hook lives in a thread of its own, that does nothing else: Windows takes away a hook
+/// that is slow to answer, and the thread of the screen is busy while the list is read.
+fn hear_key() -> Option<(std::thread::JoinHandle<()>, u32)> {
+    let (sent, got) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("launchpad-tecla".into())
+        .stack_size(64 * 1024)
+        .spawn(move || unsafe {
+            let hook = SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(hook),
+                GetModuleHandleW(None).ok().map(|h| h.into()),
+                0,
+            )
+            .inspect_err(|e| info!("launchpad: sem a tecla Windows ({e})"));
+            let _ = sent.send((hook.is_ok(), GetCurrentThreadId()));
+            let mut msg = MSG::default();
+            while hook.is_ok() && GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+            if let Ok(h) = hook {
+                let _ = UnhookWindowsHookEx(h);
+            }
+        })
+        .ok()?;
+    match got.recv() {
+        Ok((true, id)) => Some((thread, id)),
+        _ => {
+            let _ = thread.join();
+            None
+        }
     }
 }
 
@@ -319,7 +355,7 @@ impl Open {
         let Some(app) = found.get(self.focus.min(found.len().saturating_sub(1))) else {
             return false;
         };
-        actions::ask_explorer(&format!("\"{}\"", app.path));
+        actions::ask_explorer(&format!(r"shell:AppsFolder\{}", app.id));
         true
     }
 
