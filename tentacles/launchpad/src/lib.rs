@@ -4,6 +4,7 @@
 //! swap chain, and it costs no processor, because it only wakes with the Windows key.
 
 mod apps;
+mod arrange;
 mod ears;
 mod icon;
 mod view;
@@ -12,12 +13,13 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use apps::App;
+use arrange::Slot;
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
 use kraken_dock::actions;
 use kraken_dock::glass::{Composer, Glass};
 use kraken_dock::gpu::Gpu;
-use view::{Canvas, Layout, View};
+use view::{Canvas, Drag, Drop, FolderLayout, FolderView, Layout, Tile, View};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -26,9 +28,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, SetFocus, VIRTUAL_KEY,
-    VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN,
-    VK_UP,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, ReleaseCapture, SendInput,
+    SetCapture, SetFocus, VIRTUAL_KEY, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_NEXT,
+    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_UP,
 };
 use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -71,13 +73,42 @@ impl Default for Launchpad {
 /// What exists only while the Launchpad is open.
 struct Open {
     apps: Vec<App>,
+    slots: Vec<Slot>,
     query: String,
+    /// The tile in focus (among the ones shown).
     focus: usize,
+    /// The slot of the folder that is open, and the app in focus inside it.
+    folder: Option<usize>,
+    inside: usize,
+    press: Option<Press>,
     size: (u32, u32),
     scale: f32,
-    canvas: Canvas,
+    /// Drawn through a shared reference: what it shows borrows the rest of the state.
+    canvas: RefCell<Canvas>,
     glass: Option<Glass>,
 }
+
+/// The button is down on an app: a click if it comes up in place, a drag if it moves.
+struct Press {
+    source: Source,
+    down: (f32, f32),
+    at: (f32, f32),
+    dragging: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    /// A tile of the grid (a slot, or a result of the search).
+    Tile(usize),
+    /// An app inside the open folder.
+    Member(usize),
+}
+
+/// Moves of the mouse smaller than this (in units of 1.0 scale) are still a click.
+const DRAG: f32 = 8.0;
+/// The drag waits this long at the edge of the screen before it turns the page.
+const FLIP_MS: u32 = 650;
+const TIMER_FLIP: usize = 1;
 
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
@@ -295,13 +326,18 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         let _ = g.place(0.0, 0.0, w as f32, h as f32, 0.0);
     }
     let apps = apps::installed();
-    let mut state = Open {
+    let slots = arrange::load(&apps);
+    let state = Open {
         apps,
+        slots,
         query: String::new(),
+        folder: None,
+        inside: 0,
+        press: None,
         focus: 0,
         size: (w, h),
         scale,
-        canvas,
+        canvas: RefCell::new(canvas),
         glass,
     };
     state.draw()?;
@@ -332,36 +368,367 @@ impl Open {
         Layout::new(self.size.0 as f32, self.size.1 as f32, self.scale)
     }
 
-    fn found(&self) -> Vec<&App> {
-        apps::filter(&self.apps, &self.query)
+    fn searching(&self) -> bool {
+        !self.query.is_empty()
     }
 
-    fn draw(&mut self) -> windows::core::Result<()> {
-        let found = apps::filter(&self.apps, &self.query);
-        let focus = self.focus.min(found.len().saturating_sub(1));
+    /// How many tiles the grid shows now.
+    fn count(&self) -> usize {
+        if self.searching() {
+            apps::filter(&self.apps, &self.query).len()
+        } else {
+            self.slots.len()
+        }
+    }
+
+    fn members(&self) -> &[usize] {
+        match self.folder.and_then(|f| self.slots.get(f)) {
+            Some(Slot::Folder(f)) => &f.apps,
+            _ => &[],
+        }
+    }
+
+    fn folder_layout(&self) -> FolderLayout {
         let (w, h) = self.size;
+        FolderLayout::new(w as f32, h as f32, self.scale, self.members().len())
+    }
+
+    fn save(&self) {
+        arrange::save(&self.apps, &self.slots);
+    }
+
+    fn draw(&self) -> windows::core::Result<()> {
+        let (w, h) = self.size;
+        let focus = self.focus.min(self.count().saturating_sub(1));
+        let found;
+        let tiles: Vec<Tile> = if self.searching() {
+            found = apps::filter(&self.apps, &self.query);
+            found.iter().map(|a| Tile::App(a)).collect()
+        } else {
+            self.slots.iter().map(|s| tile_of(&self.apps, s)).collect()
+        };
+        let folder = self.folder.and_then(|i| match self.slots.get(i)? {
+            Slot::Folder(f) => Some(FolderView {
+                name: &f.name,
+                apps: f.apps.iter().map(|&a| &self.apps[a]).collect(),
+                focus: self.inside,
+                hole: self.press.as_ref().and_then(|p| match p.source {
+                    Source::Member(m) => Some(m),
+                    Source::Tile(_) => None,
+                }),
+            }),
+            Slot::App(_) => None,
+        });
+        let drag = self.press.as_ref().filter(|p| p.dragging).and_then(|p| {
+            let ghost = match p.source {
+                Source::Tile(i) => tiles.get(i).map(|t| clone_tile(t))?,
+                Source::Member(m) => Tile::App(&self.apps[*self.members().get(m)?]),
+            };
+            let from = match p.source {
+                Source::Tile(i) => Some(i),
+                Source::Member(_) => None,
+            };
+            Some(Drag {
+                ghost,
+                at: p.at,
+                hole: from,
+                target: from
+                    .and_then(|f| self.target_at(p.at.0, p.at.1, f))
+                    .map(|(i, d)| {
+                        let per = self.layout().per_page();
+                        (i - i / per * per, d)
+                    }),
+            })
+        });
         let v = View {
-            items: &found,
+            tiles: &tiles,
             query: &self.query,
             focus,
             glass: self.glass.is_some(),
+            drag,
+            folder,
         };
-        self.canvas.draw(w, h, &v)
+        self.canvas.borrow_mut().draw(w, h, &v)
     }
 
-    /// Opens the app in focus and leaves.
-    fn launch(&self) -> bool {
-        let found = self.found();
-        let Some(app) = found.get(self.focus.min(found.len().saturating_sub(1))) else {
+    /// Where a drop at (x, y) would land: the slot under it and what would happen.
+    fn target_at(&self, x: f32, y: f32, from: usize) -> Option<(usize, Drop)> {
+        let l = self.layout();
+        let per = l.per_page();
+        let page = self.focus.min(self.count().saturating_sub(1)) / per;
+        let n = l.tile_at(x, y)?;
+        let slot = page * per + n;
+        if slot >= self.slots.len() {
+            // The empty part of the grid after the last one: it goes last.
+            return Some((self.slots.len(), Drop::Before));
+        }
+        let fx = (x - (l.origin.0 + (n % l.cols) as f32 * l.tile.0)) / l.tile.0;
+        let moving_folder = matches!(self.slots.get(from), Some(Slot::Folder(_)));
+        let mark = if moving_folder {
+            if fx < 0.5 { Drop::Before } else { Drop::After }
+        } else if slot == from {
+            return None;
+        } else if fx < 0.25 {
+            Drop::Before
+        } else if fx > 0.75 {
+            Drop::After
+        } else {
+            Drop::Merge
+        };
+        (slot != from).then_some((slot, mark))
+    }
+
+    fn open_app(&self, app: usize) {
+        actions::ask_explorer(&format!(r"shell:AppsFolder\{}", self.apps[app].id));
+    }
+
+    /// Enter or a click on the tile in focus. True if an app was opened.
+    fn activate(&mut self) -> bool {
+        let focus = self.focus.min(self.count().saturating_sub(1));
+        if self.searching() {
+            let found = apps::filter(&self.apps, &self.query);
+            let Some(app) = found.get(focus) else {
+                return false;
+            };
+            actions::ask_explorer(&format!(r"shell:AppsFolder\{}", app.id));
+            return true;
+        }
+        match self.slots.get(focus) {
+            Some(&Slot::App(a)) => {
+                self.open_app(a);
+                true
+            }
+            Some(Slot::Folder(_)) => {
+                self.folder = Some(focus);
+                self.inside = 0;
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn open_member(&self) -> bool {
+        let Some(&a) = self.members().get(self.inside) else {
             return false;
         };
-        actions::ask_explorer(&format!(r"shell:AppsFolder\{}", app.id));
+        self.open_app(a);
         true
     }
 
     fn go_to(&mut self, focus: usize) {
-        let last = self.found().len().saturating_sub(1);
-        self.focus = focus.min(last);
+        self.focus = focus.min(self.count().saturating_sub(1));
+    }
+
+    fn key(&mut self, key: VIRTUAL_KEY) -> bool {
+        if self.folder.is_some() {
+            let cols = self.folder_layout().cols();
+            let per = self.folder_layout().per_page();
+            let last = self.members().len().saturating_sub(1);
+            match key {
+                VK_ESCAPE => self.folder = None,
+                VK_RETURN => return self.open_member(),
+                VK_BACK => self.rename(None),
+                VK_LEFT => self.inside = self.inside.saturating_sub(1),
+                VK_RIGHT => self.inside = (self.inside + 1).min(last),
+                VK_UP => self.inside = self.inside.saturating_sub(cols),
+                VK_DOWN => self.inside = (self.inside + cols).min(last),
+                VK_PRIOR => self.inside = self.inside.saturating_sub(per),
+                VK_NEXT => self.inside = (self.inside + per).min(last),
+                _ => {}
+            }
+            return false;
+        }
+        let cols = self.layout().cols;
+        let per = self.layout().per_page();
+        match key {
+            VK_ESCAPE => {
+                if self.query.is_empty() {
+                    return true;
+                }
+                self.query.clear();
+                self.focus = 0;
+            }
+            VK_RETURN => return self.activate(),
+            VK_BACK => {
+                self.query.pop();
+                self.focus = 0;
+            }
+            VK_LEFT => self.go_to(self.focus.saturating_sub(1)),
+            VK_RIGHT => self.go_to(self.focus + 1),
+            VK_UP => self.go_to(self.focus.saturating_sub(cols)),
+            VK_DOWN => self.go_to(self.focus + cols),
+            VK_PRIOR => self.go_to(self.focus.saturating_sub(per)),
+            VK_NEXT => self.go_to(self.focus + per),
+            _ => {}
+        }
+        false
+    }
+
+    /// A letter: goes to the search, or to the name of the folder that is open.
+    fn typed(&mut self, c: char) {
+        if self.folder.is_some() {
+            self.rename(Some(c));
+        } else {
+            self.query.push(c);
+            self.focus = 0;
+        }
+    }
+
+    fn rename(&mut self, add: Option<char>) {
+        if let Some(Slot::Folder(f)) = self.folder.and_then(|i| self.slots.get_mut(i)) {
+            match add {
+                Some(c) if f.name.chars().count() < 40 => f.name.push(c),
+                Some(_) => {}
+                None => {
+                    f.name.pop();
+                }
+            }
+            self.save();
+        }
+    }
+
+    fn page(&mut self, by: isize) {
+        let per = self.layout().per_page();
+        let page = (self.focus / per) as isize + by;
+        self.go_to(page.max(0) as usize * per);
+    }
+
+    fn press_at(&mut self, x: f32, y: f32) -> bool {
+        let down = Some(Press {
+            source: Source::Tile(0),
+            down: (x, y),
+            at: (x, y),
+            dragging: false,
+        });
+        if self.folder.is_some() {
+            let fl = self.folder_layout();
+            let n = self.members().len();
+            if let Some(i) = fl.tile_at(x, y, n, self.inside / fl.per_page()) {
+                self.inside = i;
+                self.press = down.map(|p| Press {
+                    source: Source::Member(i),
+                    ..p
+                });
+            } else if !fl.contains(x, y) {
+                self.folder = None;
+            }
+            return false;
+        }
+        let l = self.layout();
+        let per = l.per_page();
+        let items = self.count();
+        let first = self.focus.min(items.saturating_sub(1)) / per * per;
+        if let Some(n) = l.tile_at(x, y).filter(|n| first + n < items) {
+            self.focus = first + n;
+            self.press = down.map(|p| Press {
+                source: Source::Tile(first + n),
+                ..p
+            });
+            return false;
+        }
+        if let Some(p) = l.dot_at(x, y, self.size.0 as f32, items.div_ceil(per)) {
+            self.go_to(p * per);
+            return false;
+        }
+        // The empty part of the screen closes it, like in the other Launchpad.
+        let field = l.search;
+        !(x >= field.left && x <= field.right && y >= field.top && y <= field.bottom)
+    }
+
+    fn moved(&mut self, x: f32, y: f32) {
+        let scale = self.scale;
+        let searching = self.searching();
+        let Some(p) = &mut self.press else {
+            return;
+        };
+        p.at = (x, y);
+        if !p.dragging && !searching && (x - p.down.0).hypot(y - p.down.1) > DRAG * scale {
+            p.dragging = true;
+        }
+    }
+
+    fn released(&mut self, x: f32, y: f32) -> bool {
+        let Some(p) = self.press.take() else {
+            return false;
+        };
+        if !p.dragging {
+            return match p.source {
+                Source::Tile(i) => {
+                    self.focus = i;
+                    self.activate()
+                }
+                Source::Member(i) => {
+                    self.inside = i;
+                    self.open_member()
+                }
+            };
+        }
+        match p.source {
+            Source::Tile(from) => {
+                let per = self.layout().per_page();
+                if let Some((to, mark)) = self.target_at(x, y, from) {
+                    let at = match mark {
+                        Drop::Merge => arrange::merge(&mut self.slots, from, to),
+                        Drop::Before => Some(arrange::reorder(&mut self.slots, from, to)),
+                        Drop::After => Some(arrange::reorder(&mut self.slots, from, to + 1)),
+                    };
+                    if let Some(at) = at {
+                        self.focus = at;
+                        self.save();
+                    }
+                } else {
+                    self.focus = self.focus.min(per * (self.count().div_ceil(per)));
+                }
+            }
+            Source::Member(pos) => {
+                if !self.folder_layout().contains(x, y)
+                    && let Some(f) = self.folder
+                    && let Some(at) = arrange::take_out(&mut self.slots, f, pos)
+                {
+                    self.folder = None;
+                    self.focus = at;
+                    self.save();
+                }
+            }
+        }
+        false
+    }
+
+    /// While an app is held at the edge of the screen the page turns.
+    fn flip(&mut self) {
+        let Some(p) = self.press.as_ref().filter(|p| p.dragging) else {
+            return;
+        };
+        let edge = 60.0 * self.scale;
+        let x = p.at.0;
+        if self.folder.is_some() {
+            return;
+        }
+        if x < edge {
+            self.page(-1);
+        } else if x > self.size.0 as f32 - edge {
+            self.page(1);
+        }
+    }
+}
+
+fn tile_of<'a>(apps: &'a [App], slot: &'a Slot) -> Tile<'a> {
+    match slot {
+        Slot::App(a) => Tile::App(&apps[*a]),
+        Slot::Folder(f) => Tile::Folder {
+            name: &f.name,
+            apps: f.apps.iter().map(|&a| &apps[a]).collect(),
+        },
+    }
+}
+
+fn clone_tile<'a>(t: &Tile<'a>) -> Tile<'a> {
+    match t {
+        Tile::App(a) => Tile::App(a),
+        Tile::Folder { name, apps } => Tile::Folder {
+            name,
+            apps: apps.clone(),
+        },
     }
 }
 
@@ -383,6 +750,17 @@ fn act(f: impl FnOnce(&mut Open) -> bool) {
     }
 }
 
+fn point(lp: LPARAM) -> (f32, f32) {
+    (
+        (lp.0 & 0xFFFF) as i16 as f32,
+        ((lp.0 >> 16) & 0xFFFF) as i16 as f32,
+    )
+}
+
+fn pressing() -> bool {
+    OPEN.with(|o| o.borrow().as_ref().is_some_and(|s| s.press.is_some()))
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TOGGLE => {
@@ -399,39 +777,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_KEYDOWN => {
             let key = VIRTUAL_KEY(wp.0 as u16);
-            act(|s| {
-                let cols = s.layout().cols;
-                let per = s.layout().per_page();
-                match key {
-                    VK_ESCAPE => {
-                        if s.query.is_empty() {
-                            return true;
-                        }
-                        s.query.clear();
-                        s.focus = 0;
-                    }
-                    VK_RETURN => return s.launch(),
-                    VK_BACK => {
-                        s.query.pop();
-                        s.focus = 0;
-                    }
-                    VK_LEFT => s.go_to(s.focus.saturating_sub(1)),
-                    VK_RIGHT => s.go_to(s.focus + 1),
-                    VK_UP => s.go_to(s.focus.saturating_sub(cols)),
-                    VK_DOWN => s.go_to(s.focus + cols),
-                    VK_PRIOR => s.go_to(s.focus.saturating_sub(per)),
-                    VK_NEXT => s.go_to(s.focus + per),
-                    _ => {}
-                }
-                false
-            });
+            act(|s| s.key(key));
             return LRESULT(0);
         }
         WM_CHAR => {
             if let Some(c) = char::from_u32(wp.0 as u32).filter(|c| !c.is_control()) {
                 act(|s| {
-                    s.query.push(c);
-                    s.focus = 0;
+                    s.typed(c);
                     false
                 });
             }
@@ -440,39 +792,65 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEWHEEL => {
             let delta = ((wp.0 >> 16) as u16 as i16) / 120;
             act(|s| {
-                let per = s.layout().per_page();
-                let page = s.focus / per;
-                let to = if delta < 0 {
-                    page + 1
+                if s.folder.is_some() {
+                    let per = s.folder_layout().per_page();
+                    let last = s.members().len().saturating_sub(1);
+                    s.inside = if delta < 0 {
+                        (s.inside + per).min(last)
+                    } else {
+                        s.inside.saturating_sub(per)
+                    };
                 } else {
-                    page.saturating_sub(1)
-                };
-                s.go_to(to * per);
+                    s.page(if delta < 0 { 1 } else { -1 });
+                }
                 false
             });
             return LRESULT(0);
         }
         WM_LBUTTONDOWN => {
-            let (x, y) = (
-                (lp.0 & 0xFFFF) as i16 as f32,
-                ((lp.0 >> 16) & 0xFFFF) as i16 as f32,
-            );
+            let (x, y) = point(lp);
+            unsafe { SetCapture(hwnd) };
+            act(|s| s.press_at(x, y));
+            return LRESULT(0);
+        }
+        WM_MOUSEMOVE => {
+            if pressing() {
+                let (x, y) = point(lp);
+                let started = OPEN.with(|o| {
+                    o.borrow()
+                        .as_ref()
+                        .is_some_and(|s| s.press.as_ref().is_some_and(|p| p.dragging))
+                });
+                act(|s| {
+                    s.moved(x, y);
+                    false
+                });
+                if !started {
+                    let now = OPEN.with(|o| {
+                        o.borrow()
+                            .as_ref()
+                            .is_some_and(|s| s.press.as_ref().is_some_and(|p| p.dragging))
+                    });
+                    if now {
+                        unsafe { SetTimer(Some(hwnd), TIMER_FLIP, FLIP_MS, None) };
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = point(lp);
+            unsafe {
+                let _ = ReleaseCapture();
+                let _ = KillTimer(Some(hwnd), TIMER_FLIP);
+            }
+            act(|s| s.released(x, y));
+            return LRESULT(0);
+        }
+        WM_TIMER if wp.0 == TIMER_FLIP => {
             act(|s| {
-                let l = s.layout();
-                let per = l.per_page();
-                let items = s.found().len();
-                let first = s.focus.min(items.saturating_sub(1)) / per * per;
-                if let Some(n) = l.tile_at(x, y).filter(|n| first + n < items) {
-                    s.focus = first + n;
-                    return s.launch();
-                }
-                if let Some(p) = l.dot_at(x, y, s.size.0 as f32, items.div_ceil(per)) {
-                    s.go_to(p * per);
-                    return false;
-                }
-                // The empty part of the screen closes it, like in the other Launchpad.
-                let field = l.search;
-                !(x >= field.left && x <= field.right && y >= field.top && y <= field.bottom)
+                s.flip();
+                false
             });
             return LRESULT(0);
         }
