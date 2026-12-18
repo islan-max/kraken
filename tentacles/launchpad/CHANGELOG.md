@@ -2,6 +2,11 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.3.1 (2026-12-18)
+
+### Consertado
+- Pasta com mais apps do que cabem na tela (muitos apps, ou tela baixa com escala alta) ganha páginas, com bolinhas, PageUp, PageDown e a roda do mouse. Antes os últimos ficavam fora da tela e não dava para abrir.
+
 ## 0.3.0 (2026-12-18)
 
 ### Novo
