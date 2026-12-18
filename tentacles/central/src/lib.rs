@@ -26,7 +26,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
-    QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+    QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -208,13 +208,14 @@ fn toggle() {
     }
 }
 
-/// A game, a full screen video or a presentation is in front: the panel stays out of the way.
+/// A full screen game or a presentation is in front: the panel stays out of the way. QUNS_BUSY is
+/// left out on purpose: here Windows answers it with the ordinary maximised Claude window.
 /// Asked only when Win+A is pressed, so it costs nothing the rest of the time.
 fn game_or_full_screen() -> bool {
     let state = unsafe { SHQueryUserNotificationState() };
     matches!(
         state,
-        Ok(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+        Ok(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
     )
 }
 
