@@ -5,6 +5,9 @@
 
 mod bright;
 mod calendar;
+mod devices;
+mod looks;
+mod net;
 mod notify;
 mod paint;
 mod power;
@@ -70,6 +73,8 @@ pub(crate) const WM_BRIGHT: u32 = WM_APP + 6;
 pub(crate) const WM_NOTES: u32 = WM_APP + 7;
 /// The mouse hook says that the wheel turned over the panel (Windows may send it to the focus).
 const WM_WHEEL: u32 = WM_APP + 8;
+/// A Wi-Fi or Bluetooth question has its answer.
+pub(crate) const WM_NET: u32 = WM_APP + 9;
 
 /// Sizes at 100%.
 pub(crate) const WIDTH: f32 = 440.0;
@@ -519,6 +524,11 @@ fn open_window(
         model.project = project::read();
         model.screens.clear();
         model.notes.clear();
+        model.dark = looks::dark();
+        model.night = looks::night();
+        model.nets.clear();
+        model.bts.clear();
+        net::spawn(control, net::Job::Radios);
         let now = unsafe { GetLocalTime() };
         model.today = (now.wYear as i32, now.wMonth as u32, now.wDay as u32);
         model.month = (model.today.0, model.today.1);
@@ -568,7 +578,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_CLOSE_PANEL => hide(),
         WM_TIMER if wp.0 == TIMER_SLIDE => step(),
         WM_TIMER if wp.0 == TIMER_AWAKE => awake_ended(),
-        WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT | WM_NOTES => told(msg),
+        WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT | WM_NOTES | WM_NET => told(msg),
         WM_MOUSEWHEEL => wheel(((wp.0 >> 16) & 0xffff) as i16),
         WM_WHEEL => wheel(wp.0 as i16),
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSELEAVE | WM_CAPTURECHANGED => {
@@ -598,6 +608,19 @@ fn told(msg: u32) {
             }
             WM_MIC => model.mic = o.sound.mic.as_ref().and_then(|e| e.muted()),
             WM_POWER => model.power = power::read(),
+            WM_NET => {
+                let found = net::take();
+                if let Some((wifi, bt)) = found.radios {
+                    model.wifi = wifi;
+                    model.bluetooth = bt;
+                }
+                if let Some(n) = found.nets {
+                    model.nets = n;
+                }
+                if let Some(b) = found.bts {
+                    model.bts = b;
+                }
+            }
             WM_NOTES => {
                 if let Some(found) = o.notify.found.lock().unwrap().take() {
                     model.notes = if NO_NOTES.load(std::sync::atomic::Ordering::Relaxed) {
@@ -724,7 +747,85 @@ fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool
     let Some(a) = item.act else { return false };
     let level = ((x - item.rect.x) / item.rect.w).clamp(0.0, 1.0);
     match a {
-        Act::Open(p) => m.page = p,
+        Act::Open(p) => {
+            m.page = p;
+            m.scroll = 0.0;
+            let control = CONTROL.get();
+            match p {
+                Page::Wifi => net::spawn(control, net::Job::Nets),
+                Page::Bluetooth => net::spawn(control, net::Job::Bts),
+                Page::Sound => {
+                    m.outs = devices::list(true);
+                    m.ins = devices::list(false);
+                    net::spawn(control, net::Job::Bts);
+                }
+                _ => {}
+            }
+        }
+        Act::Wifi => {
+            if let Some(on) = m.wifi {
+                net::spawn(CONTROL.get(), net::Job::SetRadio(net::Which::Wifi, !on));
+                m.wifi = Some(!on);
+            }
+        }
+        Act::Bluetooth => {
+            if let Some(on) = m.bluetooth {
+                net::spawn(
+                    CONTROL.get(),
+                    net::Job::SetRadio(net::Which::Bluetooth, !on),
+                );
+                m.bluetooth = Some(!on);
+            }
+        }
+        Act::Dark => {
+            if let Some(dark) = m.dark
+                && looks::set_dark(!dark)
+            {
+                m.dark = looks::dark();
+            }
+        }
+        Act::Night => {
+            if let Some(on) = m.night
+                && looks::set_night(!on)
+            {
+                m.night = Some(!on);
+            }
+        }
+        Act::Network(i) => {
+            if let Some(n) = m.nets.get(i).cloned() {
+                match n.profile {
+                    Some(p) if !n.connected => net::spawn(CONTROL.get(), net::Job::Connect(p)),
+                    Some(_) => {}
+                    None => {
+                        // A network that Windows does not know asks for a password: its own
+                        // screen does that.
+                        open_url("ms-settings:network-wifi");
+                        *hide_now = true;
+                    }
+                }
+            }
+        }
+        Act::Disconnect => net::spawn(CONTROL.get(), net::Job::Disconnect),
+        Act::Device(i) => {
+            if let Some(b) = m.bts.get_mut(i) {
+                net::spawn(CONTROL.get(), net::Job::Link(b.address, !b.connected));
+                b.connected = !b.connected;
+            }
+        }
+        Act::Output(i) => {
+            if let Some(d) = m.outs.get(i)
+                && devices::set_default(&d.id)
+            {
+                m.outs = devices::list(true);
+            }
+        }
+        Act::Input(i) => {
+            if let Some(d) = m.ins.get(i)
+                && devices::set_default(&d.id)
+            {
+                m.ins = devices::list(false);
+            }
+        }
         Act::Back => m.page = Page::Main,
         Act::Volume => {
             if let Some(e) = &o.sound.out {
@@ -991,6 +1092,17 @@ pub fn probe() -> String {
         project::read(),
         project::MODES
     );
+    let _ = writeln!(
+        out,
+        "escuro: {:?}  luz noturna: {:?}",
+        looks::dark(),
+        looks::night()
+    );
+    let _ = writeln!(out, "radios: {:?}", net::radios());
+    let _ = writeln!(out, "wifi: {:?}", net::nets(false));
+    let _ = writeln!(out, "bluetooth: {:?}", net::paired());
+    let _ = writeln!(out, "saidas: {:?}", devices::list(true));
+    let _ = writeln!(out, "entradas: {:?}", devices::list(false));
     let s = sound::Sound::open(HWND::default());
     let level = |e: &Option<sound::Endpoint>| e.as_ref().map(|e| (e.level(), e.muted()));
     let _ = writeln!(

@@ -5,6 +5,8 @@
 use std::sync::Arc;
 
 use crate::bright::Screen;
+use crate::devices::Device;
+use crate::net::{Bt, Net};
 use crate::notify::{Group, Icon};
 
 pub const TILE_H: f32 = 58.0;
@@ -23,6 +25,9 @@ pub enum Page {
     Awake,
     Project,
     Bright,
+    Wifi,
+    Bluetooth,
+    Sound,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -39,6 +44,18 @@ pub enum Act {
     Capture,
     Lock,
     ClearAll,
+    Wifi,
+    Bluetooth,
+    Dark,
+    Night,
+    /// A network of the list.
+    Network(usize),
+    Disconnect,
+    /// A Bluetooth device of the list.
+    Device(usize),
+    /// A sound device that comes out / goes in.
+    Output(usize),
+    Input(usize),
     /// Another month, before (-1) or after (+1).
     Month(i32),
     ClearGroup(usize),
@@ -90,6 +107,14 @@ pub struct Model {
     /// How far the list is scrolled, in pixels.
     pub scroll: f32,
     /// Today, and the month that the calendar shows.
+    pub wifi: Option<bool>,
+    pub bluetooth: Option<bool>,
+    pub dark: Option<bool>,
+    pub night: Option<bool>,
+    pub nets: Vec<Net>,
+    pub bts: Vec<Bt>,
+    pub outs: Vec<Device>,
+    pub ins: Vec<Device>,
     pub today: (i32, u32, u32),
     pub month: (i32, u32),
 }
@@ -111,6 +136,14 @@ impl Model {
             notes: Vec::new(),
             hide: false,
             scroll: 0.0,
+            wifi: None,
+            bluetooth: None,
+            dark: None,
+            night: None,
+            nets: Vec::new(),
+            bts: Vec::new(),
+            outs: Vec::new(),
+            ins: Vec::new(),
             today: (2026, 1, 1),
             month: (2026, 1),
         }
@@ -139,7 +172,7 @@ pub enum Look {
     },
     /// One line of a page: a choice (with a check) or a switch.
     Choice {
-        label: &'static str,
+        label: String,
         checked: bool,
     },
     Switch {
@@ -197,6 +230,10 @@ pub const LOCK: char = '\u{E72E}';
 pub const BACK: char = '\u{E72B}';
 pub const GO: char = '\u{E76C}';
 pub const CHECK: char = '\u{E73E}';
+pub const WIFI: char = '\u{E701}';
+pub const BLUETOOTH: char = '\u{E702}';
+pub const DARK: char = '\u{E708}';
+pub const NIGHT: char = '\u{F08C}';
 
 fn power_sub(m: &Model) -> String {
     m.power.map_or("—", |i| crate::power::MODES[i]).to_string()
@@ -218,9 +255,122 @@ fn awake_sub(a: &Awake) -> String {
 
 /// What the main page needs in height (without the title line of the area): for the layout.
 pub fn main_height(m: &Model, u: f32) -> f32 {
-    let tiles = 2.0 * TILE_H + GAP;
+    let tiles = tile_rows(m) * TILE_H + (tile_rows(m) - 1.0) * GAP;
     let sliders = (m.volume.is_some() as u32 + !m.screens.is_empty() as u32) as f32;
     (HEADER_H + GAP + tiles + sliders * (GAP + SLIDER_H)) * u
+}
+
+/// How many rows of buttons: one for each two that exist on this PC.
+fn tile_rows(m: &Model) -> f32 {
+    (tiles_of(m).len() as f32 / 2.0).ceil()
+}
+
+struct Tile {
+    glyph: char,
+    title: &'static str,
+    sub: String,
+    on: bool,
+    act: Act,
+    /// The page of the arrow; no arrow when there is none.
+    page: Option<Page>,
+}
+
+fn onoff(v: Option<bool>) -> String {
+    match v {
+        Some(true) => "Ligado".into(),
+        Some(false) => "Desligado".into(),
+        None => "—".into(),
+    }
+}
+
+/// The buttons of the main page. What the PC does not have is not there.
+fn tiles_of(m: &Model) -> Vec<Tile> {
+    let mut t = Vec::new();
+    if m.wifi.is_some() {
+        let sub = match m.nets.iter().find(|n| n.connected) {
+            Some(n) if m.wifi == Some(true) => n.ssid.clone(),
+            _ => onoff(m.wifi),
+        };
+        t.push(Tile {
+            glyph: WIFI,
+            title: "Wi-Fi",
+            sub,
+            on: m.wifi == Some(true),
+            act: Act::Wifi,
+            page: Some(Page::Wifi),
+        });
+    }
+    if m.bluetooth.is_some() {
+        let sub = match m.bts.iter().find(|b| b.connected) {
+            Some(b) if m.bluetooth == Some(true) => b.name.clone(),
+            _ => onoff(m.bluetooth),
+        };
+        t.push(Tile {
+            glyph: BLUETOOTH,
+            title: "Bluetooth",
+            sub,
+            on: m.bluetooth == Some(true),
+            act: Act::Bluetooth,
+            page: Some(Page::Bluetooth),
+        });
+    }
+    t.push(Tile {
+        glyph: if m.mic == Some(true) { MIC_OFF } else { MIC },
+        title: "Microfone",
+        sub: match m.mic {
+            Some(true) => "Mudo".into(),
+            Some(false) => "Aberto".into(),
+            None => "—".into(),
+        },
+        on: m.mic == Some(true),
+        act: Act::Mic,
+        page: Some(Page::Mic),
+    });
+    t.push(Tile {
+        glyph: POWER,
+        title: "Energia",
+        sub: power_sub(m),
+        on: false,
+        act: Act::Open(Page::Power),
+        page: Some(Page::Power),
+    });
+    t.push(Tile {
+        glyph: AWAKE_GLYPH,
+        title: "Acordado",
+        sub: awake_sub(&m.awake),
+        on: m.awake.on,
+        act: Act::Awake,
+        page: Some(Page::Awake),
+    });
+    t.push(Tile {
+        glyph: PROJECT,
+        title: "Projetar",
+        sub: project_sub(m),
+        on: false,
+        act: Act::Open(Page::Project),
+        page: Some(Page::Project),
+    });
+    if m.dark.is_some() {
+        t.push(Tile {
+            glyph: DARK,
+            title: "Modo escuro",
+            sub: onoff(m.dark),
+            on: m.dark == Some(true),
+            act: Act::Dark,
+            page: None,
+        });
+    }
+    if m.night.is_some() {
+        t.push(Tile {
+            glyph: NIGHT,
+            title: "Luz noturna",
+            sub: onoff(m.night),
+            on: m.night == Some(true),
+            act: Act::Night,
+            page: None,
+        });
+    }
+    t
 }
 
 /// The items of the current page, inside the area `at` (the first one is the header).
@@ -256,45 +406,8 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
             });
             y += (HEADER_H + GAP) * u;
             let col = ((w - GAP * u) / 2.0).floor();
-            let tiles: [(char, &'static str, String, bool, Act, Page); 4] = [
-                (
-                    if m.mic == Some(true) { MIC_OFF } else { MIC },
-                    "Microfone",
-                    match m.mic {
-                        Some(true) => "Mudo".into(),
-                        Some(false) => "Aberto".into(),
-                        None => "—".into(),
-                    },
-                    m.mic == Some(true),
-                    Act::Mic,
-                    Page::Mic,
-                ),
-                (
-                    POWER,
-                    "Energia",
-                    power_sub(m),
-                    false,
-                    Act::Open(Page::Power),
-                    Page::Power,
-                ),
-                (
-                    AWAKE_GLYPH,
-                    "Acordado",
-                    awake_sub(&m.awake),
-                    m.awake.on,
-                    Act::Awake,
-                    Page::Awake,
-                ),
-                (
-                    PROJECT,
-                    "Projetar",
-                    project_sub(m),
-                    false,
-                    Act::Open(Page::Project),
-                    Page::Project,
-                ),
-            ];
-            for (i, (glyph, title, sub, on, act, _)) in tiles.into_iter().enumerate() {
+            let tiles = tiles_of(m);
+            for (i, t) in tiles.into_iter().enumerate() {
                 let (cx, cy) = (i % 2, i / 2);
                 let r = Rect {
                     x: x + cx as f32 * (col + GAP * u),
@@ -305,26 +418,29 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
                 out.push(Item {
                     clip: None,
                     rect: r,
-                    act: Some(act),
+                    act: Some(t.act),
                     look: Look::Tile {
-                        glyph,
-                        title,
-                        sub,
-                        on,
+                        glyph: t.glyph,
+                        title: t.title,
+                        sub: t.sub,
+                        on: t.on,
                     },
                 });
-                out.push(Item {
-                    clip: None,
-                    rect: Rect {
-                        x: r.x + r.w - ARROW_W * u,
-                        w: ARROW_W * u,
-                        ..r
-                    },
-                    act: Some(Act::Open(tiles_page(i))),
-                    look: Look::Arrow,
-                });
+                if let Some(page) = t.page {
+                    out.push(Item {
+                        clip: None,
+                        rect: Rect {
+                            x: r.x + r.w - ARROW_W * u,
+                            w: ARROW_W * u,
+                            ..r
+                        },
+                        act: Some(Act::Open(page)),
+                        look: Look::Arrow,
+                    });
+                }
             }
-            y += (2.0 * TILE_H + GAP) * u;
+            let rows = tile_rows(m);
+            y += (rows * TILE_H + (rows - 1.0) * GAP) * u;
             if let Some((level, muted)) = m.volume {
                 y += GAP * u;
                 out.push(Item {
@@ -332,7 +448,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
                     rect: Rect {
                         x,
                         y,
-                        w,
+                        w: w - (ARROW_W + 4.0) * u,
                         h: SLIDER_H * u,
                     },
                     act: Some(Act::Volume),
@@ -341,6 +457,17 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
                         label: "Volume".into(),
                         level,
                     },
+                });
+                out.push(Item {
+                    clip: None,
+                    rect: Rect {
+                        x: x + w - ARROW_W * u,
+                        y,
+                        w: ARROW_W * u,
+                        h: SLIDER_H * u,
+                    },
+                    act: Some(Act::Open(Page::Sound)),
+                    look: Look::Arrow,
                 });
                 y += SLIDER_H * u;
             }
@@ -432,7 +559,15 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
             out.push(header("Modo de energia", true, y));
             y += (HEADER_H + GAP) * u;
             for (i, label) in crate::power::MODES.iter().enumerate() {
-                out.push(choice(x, y, w, u, label, Act::Power(i), m.power == Some(i)));
+                out.push(choice(
+                    x,
+                    y,
+                    w,
+                    u,
+                    *label,
+                    Act::Power(i),
+                    m.power == Some(i),
+                ));
                 y += ROW_H * u;
             }
         }
@@ -473,7 +608,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
                     y,
                     w,
                     u,
-                    label,
+                    *label,
                     Act::AwakeFor(i),
                     m.awake.choice == i,
                 ));
@@ -489,7 +624,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
                     y,
                     w,
                     u,
-                    label,
+                    *label,
                     Act::Project(i),
                     m.project == Some(i),
                 ));
@@ -506,6 +641,159 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
                 act: None,
                 look: Look::Note("O mesmo que o Win + P"),
             });
+        }
+        Page::Wifi => {
+            out.push(header("Wi-Fi", true, y));
+            y += (HEADER_H + GAP) * u;
+            out.push(Item {
+                clip: None,
+                rect: Rect {
+                    x,
+                    y,
+                    w,
+                    h: ROW_H * u,
+                },
+                act: Some(Act::Wifi),
+                look: Look::Switch {
+                    label: "Wi-Fi",
+                    sub: "Liga e desliga o adaptador",
+                    on: m.wifi == Some(true),
+                },
+            });
+            y += (ROW_H + 10.0) * u;
+            if m.wifi == Some(true) {
+                out.push(note_row(x, y, w, u, "Redes por perto"));
+                y += 24.0 * u;
+                for (i, n) in m.nets.iter().enumerate() {
+                    let tag = match (n.connected, &n.profile) {
+                        (true, _) => "  ·  conectada",
+                        (false, Some(_)) => "  ·  salva",
+                        (false, None) if n.secured => "  ·  pede senha",
+                        _ => "",
+                    };
+                    out.push(choice(
+                        x,
+                        y,
+                        w,
+                        u,
+                        format!("{}{tag}", n.ssid),
+                        Act::Network(i),
+                        n.connected,
+                    ));
+                    y += ROW_H * u;
+                }
+                if m.nets.iter().any(|n| n.connected) {
+                    out.push(Item {
+                        clip: None,
+                        rect: Rect {
+                            x,
+                            y: y + 8.0 * u,
+                            w: 130.0 * u,
+                            h: 32.0 * u,
+                        },
+                        act: Some(Act::Disconnect),
+                        look: Look::Pill("Desconectar"),
+                    });
+                    y += 48.0 * u;
+                }
+                out.push(note_row(
+                    x,
+                    y + 6.0 * u,
+                    w,
+                    u,
+                    "Rede nova: o Windows pede a senha",
+                ));
+            }
+        }
+        Page::Bluetooth => {
+            out.push(header("Bluetooth", true, y));
+            y += (HEADER_H + GAP) * u;
+            out.push(Item {
+                clip: None,
+                rect: Rect {
+                    x,
+                    y,
+                    w,
+                    h: ROW_H * u,
+                },
+                act: Some(Act::Bluetooth),
+                look: Look::Switch {
+                    label: "Bluetooth",
+                    sub: "Liga e desliga o adaptador",
+                    on: m.bluetooth == Some(true),
+                },
+            });
+            y += (ROW_H + 10.0) * u;
+            if m.bluetooth == Some(true) {
+                out.push(note_row(x, y, w, u, "Dispositivos pareados"));
+                y += 24.0 * u;
+                for (i, b) in m.bts.iter().enumerate() {
+                    let tag = if b.connected { "  ·  conectado" } else { "" };
+                    let act = if b.audio {
+                        Act::Device(i)
+                    } else {
+                        Act::Open(Page::Bluetooth)
+                    };
+                    let mut it = choice(x, y, w, u, format!("{}{tag}", b.name), act, b.connected);
+                    if !b.audio {
+                        it.act = None;
+                    }
+                    out.push(it);
+                    y += ROW_H * u;
+                }
+                out.push(note_row(
+                    x,
+                    y + 6.0 * u,
+                    w,
+                    u,
+                    "Toque num fone ou caixa para conectar ou soltar",
+                ));
+            }
+        }
+        Page::Sound => {
+            out.push(header("Som", true, y));
+            y += (HEADER_H + GAP) * u;
+            out.push(note_row(x, y, w, u, "Sai por"));
+            y += 24.0 * u;
+            for (i, d) in m.outs.iter().enumerate() {
+                out.push(choice(
+                    x,
+                    y,
+                    w,
+                    u,
+                    d.name.clone(),
+                    Act::Output(i),
+                    d.default,
+                ));
+                y += ROW_H * u;
+            }
+            y += 10.0 * u;
+            out.push(note_row(x, y, w, u, "Entra por"));
+            y += 24.0 * u;
+            for (i, d) in m.ins.iter().enumerate() {
+                out.push(choice(x, y, w, u, d.name.clone(), Act::Input(i), d.default));
+                y += ROW_H * u;
+            }
+            let audio: Vec<(usize, &Bt)> =
+                m.bts.iter().enumerate().filter(|(_, b)| b.audio).collect();
+            if !audio.is_empty() {
+                y += 10.0 * u;
+                out.push(note_row(x, y, w, u, "Fones e caixas Bluetooth"));
+                y += 24.0 * u;
+                for (i, b) in audio {
+                    let tag = if b.connected { "  ·  conectado" } else { "" };
+                    out.push(choice(
+                        x,
+                        y,
+                        w,
+                        u,
+                        format!("{}{tag}", b.name),
+                        Act::Device(i),
+                        b.connected,
+                    ));
+                    y += ROW_H * u;
+                }
+            }
         }
         Page::Bright => {
             out.push(header("Brilho", true, y));
@@ -533,11 +821,34 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
     out
 }
 
+fn note_row(x: f32, y: f32, w: f32, u: f32, text: &'static str) -> Item {
+    Item {
+        clip: None,
+        rect: Rect {
+            x,
+            y,
+            w,
+            h: 24.0 * u,
+        },
+        act: None,
+        look: Look::Note(text),
+    }
+}
+
+#[allow(dead_code)]
 fn tiles_page(i: usize) -> Page {
     [Page::Mic, Page::Power, Page::Awake, Page::Project][i]
 }
 
-fn choice(x: f32, y: f32, w: f32, u: f32, label: &'static str, act: Act, checked: bool) -> Item {
+fn choice(
+    x: f32,
+    y: f32,
+    w: f32,
+    u: f32,
+    label: impl Into<String>,
+    act: Act,
+    checked: bool,
+) -> Item {
     Item {
         clip: None,
         rect: Rect {
@@ -547,7 +858,10 @@ fn choice(x: f32, y: f32, w: f32, u: f32, label: &'static str, act: Act, checked
             h: ROW_H * u,
         },
         act: Some(act),
-        look: Look::Choice { label, checked },
+        look: Look::Choice {
+            label: label.into(),
+            checked,
+        },
     }
 }
 
