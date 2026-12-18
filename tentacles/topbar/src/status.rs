@@ -6,15 +6,19 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::Radios::{Radio, RadioKind, RadioState};
-use windows::Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler};
+use windows::Networking::Connectivity::{
+    NetworkConnectivityLevel, NetworkInformation, NetworkStatusChangedEventHandler,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, PROPERTYKEY, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
 use windows::Win32::Media::Audio::{
-    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, EDataFlow, ERole, IMMDeviceEnumerator,
+    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator,
     IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, eConsole, eRender,
 };
+use windows::Win32::System::Com::STGM_READ;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt32;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
@@ -71,6 +75,8 @@ pub enum Network {
     Cable,
     /// Signal, 0–4.
     Wifi(u8),
+    /// Connected, but nothing goes out: no internet, or a page to sign in first.
+    NoInternet,
 }
 
 impl Network {
@@ -79,12 +85,14 @@ impl Network {
             Network::Off => 0,
             Network::Cable => 1,
             Network::Wifi(n) => 2 + n as usize,
+            Network::NoInternet => 7,
         }
     }
     pub fn unpack(v: usize) -> Self {
         match v {
             0 => Network::Off,
             1 => Network::Cable,
+            7 => Network::NoInternet,
             n => Network::Wifi((n - 2).min(4) as u8),
         }
     }
@@ -95,7 +103,23 @@ pub fn read_network() {
     std::thread::spawn(|| unsafe {
         let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         let now = (|| -> Result<Network> {
-            let p = NetworkInformation::GetInternetConnectionProfile()?;
+            let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else {
+                // No way out, but something may still be connected.
+                let linked = NetworkInformation::GetConnectionProfiles()?
+                    .into_iter()
+                    .any(|p| {
+                        p.GetNetworkConnectivityLevel()
+                            .is_ok_and(|l| l != NetworkConnectivityLevel::None)
+                    });
+                return Ok(if linked {
+                    Network::NoInternet
+                } else {
+                    Network::Off
+                });
+            };
+            if p.GetNetworkConnectivityLevel()? != NetworkConnectivityLevel::InternetAccess {
+                return Ok(Network::NoInternet);
+            }
             if !p.IsWlanConnectionProfile()? {
                 return Ok(Network::Cable);
             }
@@ -223,10 +247,33 @@ impl IMMNotificationClient_Impl for OnDevice_Impl {
     }
 }
 
+/// Where the sound comes out, as far as Windows says.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Output {
+    /// Speakers of the PC or of a box: the symbol follows the level.
+    #[default]
+    Speakers,
+    Headphones,
+    /// A screen or a TV, by HDMI or DisplayPort.
+    Screen,
+}
+
+impl Output {
+    /// `PKEY_AudioEndpoint_FormFactor`.
+    fn of(form: u32) -> Self {
+        match form {
+            3 | 5 => Output::Headphones,
+            9 => Output::Screen,
+            _ => Output::Speakers,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Volume {
     pub level: f32,
     pub muted: bool,
+    pub output: Output,
 }
 
 /// The sound device in use.
@@ -235,6 +282,7 @@ pub struct Audio {
     on_device: IMMNotificationClient,
     on_volume: IAudioEndpointVolumeCallback,
     now: Option<IAudioEndpointVolume>,
+    output: Output,
 }
 
 impl Audio {
@@ -249,6 +297,7 @@ impl Audio {
                 on_device,
                 on_volume: OnVolume.into(),
                 now: None,
+                output: Output::default(),
             };
             a.reconnect();
             Ok(a)
@@ -258,15 +307,15 @@ impl Audio {
     /// Follows the device Windows uses now; there may be none.
     pub fn reconnect(&mut self) {
         self.leave();
-        self.now = unsafe {
-            self.devices
-                .GetDefaultAudioEndpoint(eRender, eConsole)
-                .and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None))
+        let device = unsafe { self.devices.GetDefaultAudioEndpoint(eRender, eConsole).ok() };
+        self.output = device.as_ref().map_or(Output::default(), form_factor);
+        self.now = device.and_then(|d| unsafe {
+            d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
                 .inspect(|v| {
                     let _ = v.RegisterControlChangeNotify(&self.on_volume);
                 })
                 .ok()
-        };
+        });
     }
 
     fn leave(&mut self) {
@@ -283,6 +332,7 @@ impl Audio {
             Some(Volume {
                 level: v.GetMasterVolumeLevelScalar().ok()?,
                 muted: v.GetMute().ok()?.as_bool(),
+                output: self.output,
             })
         }
     }
@@ -306,6 +356,20 @@ impl Audio {
                 let _ = v.SetMute(!now.muted, std::ptr::null());
             }
         }
+    }
+}
+
+fn form_factor(d: &IMMDevice) -> Output {
+    const KEY: PROPERTYKEY = PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e),
+        pid: 0,
+    };
+    unsafe {
+        let form = d
+            .OpenPropertyStore(STGM_READ)
+            .and_then(|s| s.GetValue(&KEY))
+            .and_then(|v| PropVariantToUInt32(&v));
+        form.map_or(Output::default(), Output::of)
     }
 }
 
@@ -366,8 +430,18 @@ mod tests {
             Network::Cable,
             Network::Wifi(0),
             Network::Wifi(4),
+            Network::NoInternet,
         ] {
             assert_eq!(Network::unpack(n.pack()), n);
         }
+    }
+
+    #[test]
+    fn the_output_comes_from_the_form_factor() {
+        assert_eq!(Output::of(1), Output::Speakers);
+        assert_eq!(Output::of(3), Output::Headphones);
+        assert_eq!(Output::of(5), Output::Headphones);
+        assert_eq!(Output::of(9), Output::Screen);
+        assert_eq!(Output::of(10), Output::Speakers);
     }
 }

@@ -18,7 +18,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::status::{Battery, Bluetooth, Network, Volume};
+use crate::status::{Battery, Bluetooth, Network, Output, Volume};
 
 /// Colour of the text on each side, 0 (white) to 1 (dark), and whether there are windows under
 /// the whole bar or the wallpaper shows.
@@ -102,6 +102,7 @@ fn network_icon(n: Network) -> Glyph {
     const WHOLE: char = '\u{E701}';
     match n {
         Network::Off => (None, '\u{F384}'),
+        Network::NoInternet => (None, '\u{EB5E}'),
         Network::Cable => (None, '\u{E839}'),
         Network::Wifi(4) => (None, WHOLE),
         Network::Wifi(n) => (
@@ -115,6 +116,8 @@ fn volume_icon(v: Volume) -> Glyph {
     const WHOLE: char = '\u{E995}';
     match (v.level * 100.0).round() as u32 {
         _ if v.muted => (None, '\u{E74F}'),
+        _ if v.output == Output::Headphones => (None, '\u{E7F6}'),
+        _ if v.output == Output::Screen => (None, '\u{E7F4}'),
         0 => (Some(WHOLE), '\u{E992}'),
         1..=33 => (Some(WHOLE), '\u{E993}'),
         34..=66 => (Some(WHOLE), '\u{E994}'),
@@ -387,7 +390,14 @@ mod tests {
             (b(0, true), b(90, true), b(100, true)),
             (0xE85A, 0xE83E, 0xEA93)
         );
-        let v = |level, muted| volume_icon(Volume { level, muted }).1;
+        let v = |level, muted| {
+            volume_icon(Volume {
+                level,
+                muted,
+                output: Output::Speakers,
+            })
+            .1
+        };
         assert_eq!(
             (v(0.0, false), v(0.5, false), v(1.0, false)),
             ('\u{E992}', '\u{E994}', '\u{E995}')
