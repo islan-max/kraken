@@ -275,6 +275,14 @@ impl Canvas {
         }
     }
 
+    /// Fades the whole picture and moves it down, without drawing it again: the graphics card
+    /// does it.
+    pub fn fade(&self, opacity: f32, down: f32) {
+        if let Some(win) = &self.win {
+            win.place(opacity, down);
+        }
+    }
+
     pub fn draw(&mut self, w: u32, h: u32, v: &View) -> Result<()> {
         let Some(mut win) = self.win.take() else {
             return Ok(());
