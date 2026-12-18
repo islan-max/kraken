@@ -256,7 +256,7 @@ fn frame() {
             let (_, sheet) = w.app.places(r.right as f32 / s, r.bottom as f32 / s);
             glass.set_opacity(w.app.glass() as u8 as f32);
             let _ = glass.place(0.0, 0.0, r.right as f32, r.bottom as f32, corner * s);
-            let radius = app::SHEET_RADIUS * s;
+            let radius = app::sheet_radius(corner) * s;
             let _ = inner.place(sheet.x * s, sheet.y * s, sheet.w * s, sheet.h * s, radius);
         }
         let Window {
