@@ -2,6 +2,24 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.3.0 (2026-12-18)
+
+### Novo
+- Notificações no meio do painel: um bloco por app, na cor do app, com o ícone, o nome, quantas são e um X que tira o grupo. Dentro, cada uma com quem enviou, o começo do texto e a hora, e um X que tira só ela.
+- Limpar tudo, no alto da seção. A roda do mouse rola a lista quando ela passa do tamanho.
+- Tocar numa notificação abre o app dela e tira a notificação. O Windows não deixa outro programa apertar os botões da notificação, então não há resposta rápida.
+- Enquanto uma tela é compartilhada ou gravada, o texto some: aparece só o nome do app e "Nova notificação".
+- O calendário (ainda só o lugar reservado) aparece embaixo quando há no máximo 2 notificações no total e some com mais.
+
+### Como funciona
+- A cor do app é a média do ícone dele, com mais peso para os pontos vivos e claros; fundo branco ou contorno preto não decidem. A cor não é reforçada, e entra a 15% sobre o cinza do painel.
+- Lê a lista do Windows quando o painel abre e atualiza pelo aviso interno do Windows (o mesmo que a ilha usa) enquanto ele está aberto. Fechado, não há thread nem leitura. Nada é guardado: a lista do Windows é o histórico.
+- Tirar uma notificação pede ao Windows (`RemoveNotification`); limpar tudo tira uma por uma, porque o `ClearNotifications` não funciona para apps de desktop.
+- Abrir o app usa o nome que o Windows conhece (AUMID), o mesmo que a ilha lê.
+
+### Medido (exemplo sozinho, release)
+- Depois de abrir e fechar, a memória fica em cerca de 60 MB físicos e 21 MB privados (antes de ler as notificações eram 33 e 14). Os componentes de notificação do Windows ficam carregados e a mais seis threads ficam vivas. Estável em 10 ciclos, sem crescer.
+
 ## 0.2.0 (2026-12-18)
 
 ### Novo
