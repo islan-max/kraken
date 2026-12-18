@@ -55,4 +55,4 @@ O Kraken tem uma versão e cada tentáculo tem a sua. Toda mudança sobe a vers�
 
 ## Licença
 
-[MIT](LICENSE)
+[MIT](LICENSE). Os ícones da barra de cima são do [Material Symbols Rounded](https://github.com/google/material-design-icons) (Google, Apache 2.0).

@@ -5,6 +5,7 @@
 use std::ffi::c_void;
 
 use kraken_core::win::{WideStr, from_wide};
+use kraken_dock::set;
 use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
     DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST, DISPLAYCONFIG_PATH_INFO,
@@ -93,18 +94,19 @@ impl Kind {
     /// The picture, from Segoe Fluent Icons.
     pub fn glyph(self) -> char {
         match self {
-            Kind::Protection => '\u{EA18}',
-            Kind::Mic => '\u{F781}',
-            Kind::Cast => '\u{EC15}',
-            Kind::Mirror => '\u{EBC6}',
-            Kind::PcOnly | Kind::SecondOnly => '\u{E7F4}',
-            Kind::Restart => '\u{E777}',
-            Kind::Disk => '\u{EDA2}',
-            Kind::Location => '\u{E707}',
-            Kind::Vpn => '\u{E705}',
-            Kind::Saver => '\u{EBA5}',
-            Kind::Drive => '\u{E88E}',
-            Kind::Rain => '\u{E753}',
+            Kind::Protection => set::SHIELD,
+            Kind::Mic => set::MIC_OFF,
+            Kind::Cast => set::CAST_ON,
+            Kind::Mirror => set::SCREEN_SHARE,
+            Kind::PcOnly => set::COMPUTER,
+            Kind::SecondOnly => set::MONITOR,
+            Kind::Restart => set::RESTART,
+            Kind::Disk => set::DISK,
+            Kind::Location => set::LOCATION,
+            Kind::Vpn => set::VPN,
+            Kind::Saver => set::SAVER,
+            Kind::Drive => set::USB,
+            Kind::Rain => set::RAIN,
         }
     }
 

@@ -3,10 +3,11 @@
 use kraken_core::win::WideStr;
 use kraken_dock::duo::{Duo, Glyphs, readable};
 use kraken_dock::gpu::{self, Gpu, WindowTarget, color, rect, solid};
+use kraken_dock::set;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext, ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -103,43 +104,46 @@ pub struct Canvas {
 type Glyph = (Option<char>, char);
 
 fn network_icon(n: Network) -> Glyph {
-    const WHOLE: char = '\u{E701}';
     match n {
-        Network::Off => (None, '\u{F384}'),
-        Network::NoInternet => (None, '\u{EB5E}'),
-        Network::Cable => (None, '\u{E839}'),
-        Network::Wifi(4) => (None, WHOLE),
-        Network::Wifi(n) => (
-            Some(WHOLE),
-            ['\u{E872}', '\u{E872}', '\u{E873}', '\u{E874}'][n as usize % 4],
-        ),
+        Network::Off => (None, set::WIFI_OFF),
+        Network::NoInternet => (None, set::WIFI_BAD),
+        Network::Cable => (None, set::LAN),
+        Network::Wifi(3..) => (None, set::WIFI),
+        Network::Wifi(2) => (Some(set::WIFI), set::WIFI_2),
+        Network::Wifi(_) => (Some(set::WIFI), set::WIFI_1),
     }
 }
 
 fn volume_icon(v: Volume) -> Glyph {
-    const WHOLE: char = '\u{E995}';
+    const WHOLE: char = set::VOL_UP;
     match (v.level * 100.0).round() as u32 {
-        _ if v.muted => (None, '\u{E74F}'),
-        _ if v.output == Output::Headphones => (None, '\u{E7F6}'),
-        _ if v.output == Output::Screen => (None, '\u{E7F4}'),
-        0 => (Some(WHOLE), '\u{E992}'),
-        1..=33 => (Some(WHOLE), '\u{E993}'),
-        34..=66 => (Some(WHOLE), '\u{E994}'),
+        _ if v.muted => (None, set::VOL_OFF),
+        _ if v.output == Output::Headphones => (None, set::HEADPHONES),
+        _ if v.output == Output::Screen => (None, set::TV),
+        0 => (Some(WHOLE), set::VOL_MUTE),
+        1..=50 => (Some(WHOLE), set::VOL_DOWN),
         _ => (None, WHOLE),
     }
 }
 
-/// Windows has one picture for each tenth.
+/// Seven levels, the bolt while it charges.
 fn battery_icon(b: Battery) -> char {
-    let tenth = (b.percent as u32 + 5) / 10;
-    let code = match (b.plugged, tenth.min(10)) {
-        (false, 10) => 0xE83F,
-        (false, n) => 0xE850 + n,
-        (true, 10) => 0xEA93,
-        (true, 9) => 0xE83E,
-        (true, n) => 0xE85A + n,
-    };
-    char::from_u32(code).unwrap_or('\u{E83F}')
+    const LEVELS: [char; 7] = [
+        set::BATT_0,
+        set::BATT_1,
+        set::BATT_2,
+        set::BATT_3,
+        set::BATT_4,
+        set::BATT_5,
+        set::BATT_6,
+    ];
+    let step = (b.percent as usize * 7 + 50) / 100;
+    match (b.plugged, step) {
+        (true, 7..) => set::BATT_FULL,
+        (true, _) => set::BATT_BOLT,
+        (false, 7..) => set::BATT_FULL,
+        (false, n) => LEVELS[n],
+    }
 }
 
 impl Canvas {
@@ -208,12 +212,12 @@ impl Canvas {
         if let Some(b) = v.battery {
             right.push((Part::Battery, Some((None, battery_icon(b))), None));
         }
-        right.push((Part::Screen, Some((None, '\u{E706}')), None));
+        right.push((Part::Screen, Some((None, set::SUN)), None));
         if let Some(vol) = v.volume {
             right.push((Part::Volume, Some(volume_icon(vol)), None));
         }
         right.push((Part::Network, Some(network_icon(v.network)), None));
-        const BLUETOOTH: char = '\u{E702}';
+        const BLUETOOTH: char = set::BLUETOOTH;
         match v.bluetooth {
             Bluetooth::Missing => {}
             // Off: only its faint shape.
@@ -348,24 +352,15 @@ impl Canvas {
                         b.draw(&ctx, &faint, &faint, 0.0);
                     }
                     let brush = match p.tone {
+                        // Connected to something: the whole symbol takes the accent colour.
+                        _ if s.part == Part::Bluetooth && v.bluetooth == Bluetooth::Connected => {
+                            &dot
+                        }
                         Tone::Plain => &main,
                         Tone::Attention => &attention,
                         Tone::Problem => &problem,
                     };
-                    icon.draw(&ctx, brush, brush, 0.25 * u);
-                    if s.part == Part::Bluetooth && v.bluetooth == Bluetooth::Connected {
-                        let at = Vector2 {
-                            x: ICON * u * 0.42,
-                            y: ICON * u * 0.36,
-                        };
-                        let r = 1.7 * u;
-                        let e = D2D1_ELLIPSE {
-                            point: at,
-                            radiusX: r,
-                            radiusY: r,
-                        };
-                        ctx.FillEllipse(&e, &dot);
-                    }
+                    icon.draw(&ctx, brush, brush, 0.0);
                     ctx.SetTransform(&Matrix3x2::identity());
                     x += (ICON + GAP) * u;
                 }
