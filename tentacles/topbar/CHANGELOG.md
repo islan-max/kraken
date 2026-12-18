@@ -2,6 +2,11 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.6.0 (2026-12-17)
+
+### Novo
+- Parando o mouse na bateria aparece uma dica: a carga e quanto falta para acabar ("resta 3 h 10 min") ou para carregar ("45 min para carregar"). A dica é a do Windows, só para funcionar; o visual fica para depois.
+
 ## 0.5.0 (2026-12-17)
 
 ### Novo
