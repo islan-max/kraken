@@ -25,6 +25,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN,
     VK_SHIFT,
 };
+use windows::Win32::UI::Shell::{
+    QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -198,7 +201,21 @@ fn toggle() {
     let Some(opening) = with_state(|st| !st.going_in) else {
         return;
     };
-    if opening { show() } else { hide() }
+    if !opening {
+        hide();
+    } else if !game_or_full_screen() {
+        show();
+    }
+}
+
+/// A game, a full screen video or a presentation is in front: the panel stays out of the way.
+/// Asked only when Win+A is pressed, so it costs nothing the rest of the time.
+fn game_or_full_screen() -> bool {
+    let state = unsafe { SHQueryUserNotificationState() };
+    matches!(
+        state,
+        Ok(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+    )
 }
 
 /// Starts to come in (making the window if it is not there).
