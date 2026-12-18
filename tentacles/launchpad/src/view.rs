@@ -4,8 +4,7 @@
 use std::collections::HashMap;
 
 use kraken_core::win::WideStr;
-use kraken_dock::gpu::{Gpu, WindowTarget, color, context, premultiply, rect, solid, upload};
-use kraken_dock::icons::IconCache;
+use kraken_dock::gpu::{Gpu, WindowTarget, color, context, rect, solid, upload};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT,
@@ -21,6 +20,7 @@ use windows::core::Result;
 use windows_numerics::Vector2;
 
 use crate::apps::App;
+use crate::icon;
 
 const WHITE: [u8; 3] = [255, 255, 255];
 
@@ -113,7 +113,6 @@ pub struct Canvas {
     dw: IDWriteFactory,
     label: IDWriteTextFormat,
     field: IDWriteTextFormat,
-    icons: IconCache,
     bitmaps: HashMap<(String, usize), ID2D1Bitmap1>,
     scale: f32,
 }
@@ -154,7 +153,6 @@ impl Canvas {
                 dw,
                 label,
                 field,
-                icons: IconCache::default(),
                 bitmaps: HashMap::new(),
                 scale,
             })
@@ -171,14 +169,13 @@ impl Canvas {
         drawn
     }
 
-    fn bitmap(&mut self, path: &str, size: usize) -> Result<ID2D1Bitmap1> {
-        let key = (path.to_string(), size);
+    fn bitmap(&mut self, id: &str, size: usize) -> Result<ID2D1Bitmap1> {
+        let key = (id.to_string(), size);
         if let Some(b) = self.bitmaps.get(&key) {
             return Ok(b.clone());
         }
-        let mut img = (**self.icons.get(path, size)).clone();
-        premultiply(&mut img);
-        let bmp = upload(&self.ctx, img.w, img.h, &img.px)?;
+        let px = icon::load(id, size as u32)?;
+        let bmp = upload(&self.ctx, size, size, &px)?;
         self.bitmaps.insert(key, bmp.clone());
         Ok(bmp)
     }
@@ -252,16 +249,19 @@ impl Canvas {
                         .FillRoundedRectangle(&round(r, 18.0 * s), &solid(&self.ctx, WHITE, 0.2)?);
                 }
                 let size = l.icon.round() as usize;
-                let bmp = self.bitmap(&app.path, size)?;
+                // An app whose icon Windows cannot give is shown by its name alone.
+                let bmp = self.bitmap(&app.id, size).ok();
                 let (x, y) = (t.left + (l.tile.0 - size as f32) / 2.0, t.top + 14.0 * s);
-                self.ctx.DrawBitmap(
-                    &bmp,
-                    Some(&rect(x, y, size as f32, size as f32)),
-                    1.0,
-                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                    None,
-                    None,
-                );
+                if let Some(bmp) = bmp {
+                    self.ctx.DrawBitmap(
+                        &bmp,
+                        Some(&rect(x, y, size as f32, size as f32)),
+                        1.0,
+                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                        None,
+                        None,
+                    );
+                }
                 let name = rect(
                     t.left + 8.0 * s,
                     y + size as f32 + 8.0 * s,
