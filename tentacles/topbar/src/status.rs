@@ -46,6 +46,9 @@ pub const WM_BLUETOOTH_READ: u32 = WM_APP + 6;
 pub const WM_RAIN: u32 = WM_APP + 8;
 /// The small notices were read; wParam is the [`alerts::Set`] as bits.
 pub const WM_ALERTS_READ: u32 = WM_APP + 7;
+/// The charge of the headset that sounds now was read; wParam is 0..=100, or [`NO_CHARGE`].
+pub const WM_HEADSET_READ: u32 = WM_APP + 9;
+pub const NO_CHARGE: usize = 255;
 
 /// Who hears about changes.
 #[derive(Clone, Copy)]
@@ -146,7 +149,68 @@ pub fn tell_rain(on: bool) {
 
 /// Reads the small notices away from the bar's thread, like [`read_network`].
 pub fn read_alerts() {
-    std::thread::spawn(|| tell(WM_ALERTS_READ, crate::alerts::read().bits()));
+    std::thread::spawn(|| {
+        tell(WM_ALERTS_READ, crate::alerts::read().bits());
+        tell(
+            WM_HEADSET_READ,
+            headset_charge().map_or(NO_CHARGE, |c| c as usize),
+        );
+    });
+}
+
+/// The charge of the Bluetooth device that sounds now, if it tells Windows.
+/// It is kept by one of the device's own parts, so it is found by the container they share.
+fn headset_charge() -> Option<u8> {
+    use windows::Devices::Enumeration::DeviceInformationKind;
+    use windows::Foundation::Collections::IIterable;
+    use windows::Foundation::IPropertyValue;
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToGUID;
+    use windows::core::{HSTRING, Interface};
+    const CONTAINER: PROPERTYKEY = PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c),
+        pid: 2,
+    };
+    const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+    let container = unsafe {
+        let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let id = (|| {
+            let devices: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = devices.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+            let value = device
+                .OpenPropertyStore(STGM_READ)
+                .ok()?
+                .GetValue(&CONTAINER)
+                .ok()?;
+            PropVariantToGUID(&value).ok()
+        })();
+        if started {
+            CoUninitialize();
+        }
+        id?
+    };
+    let filter = HSTRING::from(format!("System.Devices.ContainerId:=\"{{{container:?}}}\""));
+    let wanted: IIterable<HSTRING> = vec![HSTRING::from(BATTERY)].into();
+    let found = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
+        &filter,
+        &wanted,
+        DeviceInformationKind::Device,
+    )
+    .ok()?
+    .join()
+    .ok()?;
+    found.into_iter().find_map(|d| {
+        // Only what comes by Bluetooth: the PC's own sound has no charge to tell.
+        if !d.Id().ok()?.to_string_lossy().starts_with("BTH") {
+            return None;
+        }
+        let v = d.Properties().ok()?.Lookup(&HSTRING::from(BATTERY)).ok()?;
+        v.cast::<IPropertyValue>()
+            .ok()?
+            .GetUInt8()
+            .ok()
+            .map(|c| c.min(100))
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -481,5 +545,11 @@ mod tests {
         assert_eq!(Output::of(5), Output::Headphones);
         assert_eq!(Output::of(9), Output::Screen);
         assert_eq!(Output::of(10), Output::Speakers);
+    }
+
+    /// Not a check: shows what the headset says now (`-- --nocapture`).
+    #[test]
+    fn the_headset_now() {
+        println!("fone: {:?}", headset_charge());
     }
 }

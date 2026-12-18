@@ -105,6 +105,8 @@ struct State {
     bluetooth: Bluetooth,
     network: Network,
     volume: Option<Volume>,
+    /// The charge of the headset that sounds now, when it says.
+    headset: Option<u8>,
     /// The microphone is muted.
     mic: bool,
     /// The island says rain is coming.
@@ -178,6 +180,7 @@ impl Tentacle for TopBar {
             bluetooth: Bluetooth::Missing,
             network: Network::Off,
             volume: None,
+            headset: None,
             mic: false,
             rain: false,
             polled: alerts::Set::default(),
@@ -526,6 +529,7 @@ fn paint(st: &mut State, i: usize) {
         bluetooth: st.bluetooth,
         network: st.network,
         volume: st.volume,
+        headset: st.headset,
         alerts: match PRETEND.load(std::sync::atomic::Ordering::Relaxed) {
             -1 => st
                 .polled
@@ -914,7 +918,7 @@ fn click(hwnd: HWND, part: Part) {
         Part::Bluetooth => actions::open_uri("ms-settings:bluetooth"),
         Part::Screen => actions::open_uri("ms-settings:display"),
         Part::Battery => actions::open_uri("ms-settings:powersleep"),
-        Part::App | Part::Clock | Part::Alert => {}
+        Part::App | Part::Clock | Part::Alert | Part::Headset => {}
     }
 }
 
@@ -1096,6 +1100,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(1);
         }
         status::WM_DEVICE | status::WM_VOLUME => {
+            if msg == status::WM_DEVICE {
+                // Another output, another headset to ask the charge of.
+                status::read_alerts();
+            }
             update(|st| {
                 if msg == status::WM_DEVICE
                     && let Some(a) = &mut st.audio
@@ -1123,6 +1131,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         status::WM_RAIN => {
             let now = wp.0 == 1;
             update(|st| std::mem::replace(&mut st.rain, now) != now);
+            return LRESULT(0);
+        }
+        status::WM_HEADSET_READ => {
+            let now = (wp.0 != status::NO_CHARGE).then_some(wp.0 as u8);
+            update(|st| std::mem::replace(&mut st.headset, now) != now);
             return LRESULT(0);
         }
         status::WM_ALERTS_READ => {

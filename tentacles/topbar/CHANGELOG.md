@@ -2,6 +2,11 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.7.0 (2026-12-18)
+
+### Novo
+- Bateria do fone: quando o som sai por um fone ou caixa Bluetooth que diz a carga ao Windows, um número pequeno aparece ao lado do ícone do som. Fica laranja com 20% ou menos e vermelho com 10% ou menos. Só o número, sem ícone de bateria, para não se confundir com a bateria do computador.
+
 ## 0.6.0 (2026-12-17)
 
 ### Novo

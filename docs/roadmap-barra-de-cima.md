@@ -120,7 +120,7 @@ A barra **só mostra**. Ligar, desligar e configurar fica na Central. A ilha faz
 | Notificação esperando | Uma bolinha perto da data e hora, sem ícone de app | Leitor de notificações da ilha | 4 |
 | Bateria que ainda dura | Aparece quando o mouse passa na bateria | Bateria do Windows | 4 |
 | Próximo compromisso | Só perto da hora, com cor; o tempo é escolhido por ele. Clicar: lembrar em tantos minutos ou não lembrar mais | Precisa de fonte de agenda (pergunta abaixo) | 5 |
-| Bateria do fone | Algo discreto junto do símbolo do som, só com fone conectado; nunca parecido com a bateria do PC | Bluetooth (nem todo fone informa) | 6 |
+| Bateria do fone | Feito: só o número ao lado do símbolo do som (laranja com 20% ou menos, vermelho com 10% ou menos), sem ícone de bateria. Testado com o MAX HEADSET | Bluetooth (nem todo fone informa) | 6 |
 
 Recusados: velocidade da internet, processador e memória, internet gasta no mês, ícone de cada app com notificação.
 
