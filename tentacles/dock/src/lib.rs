@@ -15,6 +15,7 @@ mod minimize;
 pub mod monitors;
 mod order;
 pub mod pins;
+pub mod power;
 mod preview;
 pub mod progress;
 pub mod render;
@@ -92,6 +93,7 @@ const WM_APP_FRAME: u32 = WM_APP + 2;
 /// Positions of the keyboard hook that are not an app.
 const KEY_PANEL: usize = 100;
 const KEY_SHOW: usize = 101;
+const KEY_POWER: usize = 102;
 
 static ANIMATING: AtomicBool = AtomicBool::new(false);
 static CALM: AtomicBool = AtomicBool::new(false);
@@ -1985,6 +1987,36 @@ fn on_wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
     }
 }
 
+/// The power screen, over the monitor where the mouse is.
+fn open_power_screen() {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    let mon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    let place = with_state(|st| {
+        let d = st
+            .docks
+            .iter()
+            .find(|d| d.monitor == mon)
+            .or(st.docks.first())?;
+        Some((
+            d.mon_rect,
+            (d.scale / 1.25).max(1.0),
+            st.theme.light,
+            st.gpu.clone()?,
+            st.composer.clone().filter(|_| settings::blur()),
+        ))
+    })
+    .flatten();
+    let Some((rect, u, light, gpu, composer)) = place else {
+        return;
+    };
+    if let Some(choice) = power::show(&gpu, composer.as_ref(), light, u, rect) {
+        power::run(choice);
+    }
+}
+
 /// Win + 1…9 (from the keyboard hook): the app in that position on the dock under the mouse.
 fn on_hotkey(n: usize, new_instance: bool) {
     if n == KEY_PANEL {
@@ -1996,6 +2028,10 @@ fn on_hotkey(n: usize, new_instance: bool) {
         let _ = GetCursorPos(&mut pt);
     }
     let mon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    if n == KEY_POWER {
+        open_power_screen();
+        return;
+    }
     if n == KEY_SHOW {
         with_state(|st| {
             let at = st.docks.iter().position(|d| d.monitor == mon);
@@ -2135,6 +2171,8 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
             Some(KEY_PANEL)
         } else if keys.show_dock == Some(held) {
             Some(KEY_SHOW)
+        } else if keys.power == Some(held) {
+            Some(KEY_POWER)
         } else if is_digit && keys.numbers && held.win && !held.ctrl && !held.alt {
             Some((k.vkCode - 0x30) as usize)
         } else {

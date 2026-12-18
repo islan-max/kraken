@@ -5,10 +5,15 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Barra de cima | 0.8.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.5.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
-| Painel | 0.2.5 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+| Barra de cima | 0.9.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
+| Barra de tarefas | 1.6.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Painel | 0.3.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.16.0-alpha (2026-12-18)
+- Barra de tarefas 1.6.0: tela de energia (suspender, hibernar, reiniciar e desligar) com a tela borrada e um cartão no meio, aberta por Win+S.
+- Barra de cima 0.9.0: o menu do botão do Windows ganhou "Tela de energia".
+- Painel 0.3.0: atalho da tela de energia nas configurações de teclas.
 
 ## 0.15.0-alpha (2026-12-18)
 - Barra de cima 0.8.0: ícones novos, mais arredondados (Material Symbols Rounded); Bluetooth conectado ganha a cor de destaque no lugar do pontinho; bateria em 7 níveis.

@@ -105,6 +105,8 @@ pub const MOON: char = at(0xe1f9);
 pub const LOCK: char = at(0xe88d);
 /// `logout`
 pub const LOGOUT: char = at(0xe9ba);
+/// `mode_standby`
+pub const STANDBY: char = at(0xf037);
 /// `settings`
 pub const SETTINGS: char = at(0xe8b8);
 /// `notifications`
