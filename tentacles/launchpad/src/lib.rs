@@ -81,6 +81,8 @@ struct Open {
     folder: Option<usize>,
     inside: usize,
     press: Option<Press>,
+    /// When the picture started to come in.
+    shown: std::time::Instant,
     size: (u32, u32),
     scale: f32,
     /// Drawn through a shared reference: what it shows borrows the rest of the state.
@@ -109,6 +111,10 @@ const DRAG: f32 = 8.0;
 /// The drag waits this long at the edge of the screen before it turns the page.
 const FLIP_MS: u32 = 650;
 const TIMER_FLIP: usize = 1;
+/// The picture comes in over this long, drawn by the card; the timer only runs meanwhile.
+const TIMER_FADE: usize = 2;
+const FADE_MS: f32 = 180.0;
+const FADE_STEP_MS: u32 = 16;
 
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
@@ -327,13 +333,14 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
     }
     let apps = apps::installed();
     let slots = arrange::load(&apps);
-    let state = Open {
+    let mut state = Open {
         apps,
         slots,
         query: String::new(),
         folder: None,
         inside: 0,
         press: None,
+        shown: std::time::Instant::now(),
         focus: 0,
         size: (w, h),
         scale,
@@ -341,9 +348,13 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         glass,
     };
     state.draw()?;
+    state.fade(0.0);
+    // Counted from here: drawing the first page took its time.
+    state.shown = std::time::Instant::now();
     OPEN.with(|o| *o.borrow_mut() = Some(state));
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
+        SetTimer(Some(hwnd), TIMER_FADE, FADE_STEP_MS, None);
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
     }
@@ -366,6 +377,17 @@ fn close() {
 impl Open {
     fn layout(&self) -> Layout {
         Layout::new(self.size.0 as f32, self.size.1 as f32, self.scale)
+    }
+
+    /// How far the picture has come in (0 to 1) and shown so.
+    fn fade(&self, t: f32) {
+        let ease = 1.0 - (1.0 - t).powi(3);
+        self.canvas
+            .borrow()
+            .fade(ease, (1.0 - ease) * 18.0 * self.scale);
+        if let Some(g) = &self.glass {
+            g.set_opacity(ease);
+        }
     }
 
     fn searching(&self) -> bool {
@@ -845,6 +867,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let _ = KillTimer(Some(hwnd), TIMER_FLIP);
             }
             act(|s| s.released(x, y));
+            return LRESULT(0);
+        }
+        WM_TIMER if wp.0 == TIMER_FADE => {
+            let over = OPEN.with(|o| {
+                let o = o.borrow();
+                let Some(s) = o.as_ref() else {
+                    return true;
+                };
+                let t = (s.shown.elapsed().as_secs_f32() * 1000.0 / FADE_MS).min(1.0);
+                s.fade(t);
+                t >= 1.0
+            });
+            if over {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_FADE);
+                }
+            }
             return LRESULT(0);
         }
         WM_TIMER if wp.0 == TIMER_FLIP => {

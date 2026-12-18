@@ -2,6 +2,11 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.4.0 (2026-12-18)
+
+### Novo
+- Ao abrir, a tela entra em cerca de 0,2 s, esmaecendo e subindo um pouco. Quem faz isso é a placa de vídeo, e o relógio só roda enquanto a animação dura: depois, o Launchpad volta a não gastar nada.
+
 ## 0.3.1 (2026-12-18)
 
 ### Consertado
