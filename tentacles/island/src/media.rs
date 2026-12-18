@@ -13,6 +13,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
+use windows::Media::MediaPlaybackAutoRepeatMode as Repeat;
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
@@ -50,6 +51,8 @@ pub struct Media {
     pub playing: bool,
     /// None when the app has no such button.
     pub shuffle: Option<bool>,
+    /// None when the app has no such button; 0 off, 1 the music, 2 the whole list.
+    pub repeat: Option<u8>,
     /// Seconds; 0 when the app does not say.
     pub length: f64,
     position: f64,
@@ -74,6 +77,7 @@ pub enum Order {
     Next,
     Previous,
     Shuffle,
+    Repeat,
     /// Seconds.
     Seek(f64),
     Quit,
@@ -255,6 +259,19 @@ fn obey(s: &Session, o: Order) -> bool {
                 .unwrap_or(false);
             s.TryChangeShuffleActiveAsync(!on)
         }
+        Order::Repeat => {
+            let now = s
+                .GetPlaybackInfo()
+                .and_then(|p| p.AutoRepeatMode())
+                .and_then(|v| v.Value())
+                .unwrap_or(Repeat::None);
+            let next = match now {
+                Repeat::None => Repeat::List,
+                Repeat::List => Repeat::Track,
+                _ => Repeat::None,
+            };
+            s.TryChangeAutoRepeatModeAsync(next)
+        }
         Order::Look | Order::Quit => return false,
     };
     done.and_then(|d| d.join())
@@ -277,6 +294,14 @@ fn read(
     let shuffle = info.Controls()?.IsShuffleEnabled()?.then(|| {
         let on = info.IsShuffleActive().and_then(|v| v.Value());
         on.unwrap_or(false)
+    });
+
+    let repeat = info.Controls()?.IsRepeatEnabled()?.then(|| {
+        match info.AutoRepeatMode().and_then(|v| v.Value()) {
+            Ok(Repeat::Track) => 1,
+            Ok(Repeat::List) => 2,
+            _ => 0,
+        }
     });
 
     let start = time.StartTime()?.duration;
@@ -316,6 +341,7 @@ fn read(
         app,
         playing,
         shuffle,
+        repeat,
         length: length.max(0.0),
         position,
         read: Instant::now(),
@@ -367,6 +393,7 @@ pub fn sample() -> Media {
         app: "Spotify.exe".into(),
         playing: true,
         shuffle: Some(true),
+        repeat: Some(2),
         length: 213.0,
         position: 72.0,
         read: Instant::now(),

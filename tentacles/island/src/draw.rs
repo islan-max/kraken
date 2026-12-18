@@ -7,7 +7,7 @@ use std::mem::ManuallyDrop;
 
 use kraken_core::win::WideStr;
 use kraken_dock::duo::{Duo, Glyphs};
-use kraken_dock::gpu::{self, Gpu, Sticks, WindowTarget, color, rect, solid};
+use kraken_dock::gpu::{self, Gpu, WindowTarget, color, rect, solid};
 use kraken_topbar::alerts::Tone;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -55,6 +55,9 @@ pub enum Act {
     Next,
     Previous,
     Shuffle,
+    Repeat,
+    /// Where the sound comes out.
+    Output,
     Seek,
     OpenApp,
     /// The button of an alert.
@@ -108,8 +111,6 @@ pub struct View<'a> {
     pub media: Option<&'a Media>,
     pub app: &'a str,
     pub bars: [f32; wave::BARS],
-    /// The bars are pieces of their own now ([`Canvas::dance`]): leave their place empty.
-    pub dancing: bool,
     pub load: Load,
     /// Mine and the others'.
     pub voices: (f32, f32),
@@ -118,6 +119,8 @@ pub struct View<'a> {
     pub accent: [u8; 3],
     /// 0–1, back and forth.
     pub pulse: f32,
+    /// The device that the sound comes out of.
+    pub device: &'a str,
     /// Seconds since the island started: what the lines that walk and the waves go by.
     pub secs: f32,
     pub lit: &'a HashMap<Act, f32>,
@@ -153,20 +156,8 @@ const STRONG: i32 = 600;
 
 /// Width of each bar and from one to the next.
 const BAR: (f32, f32) = (2.4, 4.4);
-/// The tallest they get.
-const TALLEST: f32 = 20.0;
-
-/// Where the bars of the music go in each scene: left, middle and how tall.
-fn bars_at(s: &Scene) -> Option<(f32, f32, f32)> {
-    let g = shape(s);
-    match s {
-        Scene::Open(Page::Music) => Some((g.w - 56.0, 48.0, TALLEST)),
-        _ => None,
-    }
-}
 
 pub struct Canvas {
-    sticks: Option<Sticks>,
     win: Option<WindowTarget>,
     ctx: ID2D1DeviceContext,
     dw: IDWriteFactory,
@@ -186,12 +177,7 @@ impl Canvas {
             let size = |v: f32| (v * scale).round() as u32;
             let win = hwnd.map(|h| WindowTarget::new(gpu, h, size(WIDTH), size(HEIGHT)));
             let win = win.transpose()?;
-            let sticks = win.as_ref().map(|w| {
-                let (wide, tall) = (BAR.0 * scale, TALLEST * scale);
-                Sticks::new(gpu, w, wave::BARS, wide, tall)
-            });
             Ok(Canvas {
-                sticks: sticks.transpose()?,
                 win,
                 dw: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
                 glyphs: Glyphs::new(&ctx)?,
@@ -218,23 +204,6 @@ impl Canvas {
         });
         self.win = Some(win);
         drawn.map(|_| hits)
-    }
-
-    /// Moves only the bars of the music, over an island that stands still in `s`.
-    pub fn dance(&mut self, s: &Scene, v: &View) -> Result<()> {
-        let (Some((x, y, tall)), Some(sticks)) = (bars_at(s), &mut self.sticks) else {
-            return Ok(());
-        };
-        let k = self.scale;
-        let left = ((WIDTH - shape(s).w) / 2.0 * k).round();
-        let place = (left + x * k, (TOP * k).round() + y * k, BAR.1 * k);
-        sticks.show(&self.ctx, place, &v.bars.map(|b| b * tall * k), v.colour())
-    }
-
-    pub fn stop_dancing(&mut self) {
-        if let Some(s) = &mut self.sticks {
-            s.hide();
-        }
     }
 
     /// Draws one frame to memory: premultiplied BGRA pixels and their size.
@@ -540,13 +509,6 @@ impl Canvas {
             self.fill(r, c[i % c.len()], 1.0)?;
         }
         Ok(())
-    }
-
-    fn music_bars(&self, s: &Scene, v: &View) -> Result<()> {
-        match bars_at(s).filter(|_| !v.dancing) {
-            Some((x, y, tall)) => self.bars(&v.bars, x, y, tall, &[v.colour()]),
-            None => Ok(()),
-        }
     }
 
     /// A track with its filled part.
@@ -1019,21 +981,57 @@ impl Canvas {
             return self.text(words, (13.5, STRONG), Side::Middle, r, (GREY, 1.0));
         };
         let c = v.colour();
-        self.art(v, 18.0, 22.0, 52.0, 13.0, 1.0)?;
+        let bright = mix(c, WHITE, 0.55);
+        if let Some(cover) = m.cover.clone() {
+            self.backdrop(&cover, g)?;
+        }
+        self.art(v, 16.0, 16.0, 56.0, 14.0, 1.0)?;
         hits.push(Hit {
             act: Act::OpenApp,
-            at: rect(18.0, 22.0, 52.0, 52.0),
+            at: rect(16.0, 16.0, 56.0, 56.0),
         });
-        let w = 190.0;
-        let title = rect(82.0, 23.0, w, 20.0);
-        self.text(&m.title, (14.5, STRONG), Side::Left, title, (WHITE, 1.0))?;
-        let artist = rect(82.0, 42.0, w, 16.0);
-        self.text(&m.artist, (12.0, PLAIN), Side::Left, artist, (GREY, 1.0))?;
-        let app = rect(82.0, 58.0, w, 15.0);
-        self.text(v.app, (11.0, PLAIN), Side::Left, app, (GREY, 0.7))?;
-        self.music_bars(&Scene::Open(Page::Music), v)?;
+        let x0 = 84.0;
+        let w = g.w - x0 - 56.0;
+        let secs = if m.playing { v.secs } else { 0.0 };
+        self.marquee(
+            &m.title,
+            (15.0, STRONG),
+            rect(x0, 16.0, w, 22.0),
+            (WHITE, 1.0),
+            secs,
+        )?;
+        let artist = rect(x0, 38.0, w, 16.0);
+        self.text(&m.artist, (12.5, PLAIN), Side::Left, artist, (WHITE, 0.75))?;
+        // Who plays and where: the app by its first letter, as there is no picture of it.
+        let initial: String = v.app.chars().take(1).flat_map(char::to_uppercase).collect();
+        self.dot(x0 + 7.0, 66.0, 7.0, WHITE, 0.9)?;
+        self.text(
+            &initial,
+            (9.0, STRONG),
+            Side::Middle,
+            rect(x0, 59.0, 14.0, 14.0),
+            (BLACK, 1.0),
+        )?;
+        let line = if v.device.is_empty() {
+            v.app.to_string()
+        } else {
+            format!("{} \u{2022} {}", v.app, v.device)
+        };
+        let at = rect(x0 + 20.0, 58.0, w - 20.0, 16.0);
+        self.text(&line, (11.0, PLAIN), Side::Left, at, (WHITE, 0.65))?;
+        // The heart is for saving in the library; Windows gives no way to ask for it.
+        self.icon('\u{EB51}', 15.0, (g.w - 36.0, 28.0), WHITE, 0.3)?;
+        let ink = (WHITE, 0.8);
+        self.button(
+            v,
+            hits,
+            Act::Output,
+            ('\u{E767}', 15.0),
+            (g.w - 36.0, 58.0),
+            ink,
+        )?;
 
-        let (from, to, y) = (58.0, g.w - 68.0, 98.0);
+        let (from, to, y) = (20.0, g.w - 32.0, 98.0);
         let at = m.position();
         let part = if m.length > 0.0 {
             (at / m.length) as f32
@@ -1041,53 +1039,138 @@ impl Canvas {
             0.0
         };
         let lit = v.lit.get(&Act::Seek).copied().unwrap_or(0.0);
-        self.track(from, y, to - from, 4.0 + 1.5 * lit, part, c)?;
+        self.wave_bar(
+            (from, y, to - from),
+            part,
+            (secs, m.playing),
+            2.4 + 1.2 * lit,
+        )?;
         if m.length > 0.0 {
             let side = |s: f64| format!("{}:{:02}", s as u64 / 60, s as u64 % 60);
-            let left = rect(10.0, y - 9.0, 40.0, 18.0);
-            self.text(&side(at), (11.0, PLAIN), Side::Right, left, (GREY, 1.0))?;
-            let right = rect(to + 8.0, y - 9.0, 44.0, 18.0);
-            let rest = format!("-{}", side(m.length - at));
-            self.text(&rest, (11.0, PLAIN), Side::Left, right, (GREY, 1.0))?;
-            self.dot(from + (to - from) * part, y, 4.0 + 1.5 * lit, WHITE, 1.0)?;
+            let left = rect(from, y + 8.0, 50.0, 16.0);
+            self.text(&side(at), (11.0, PLAIN), Side::Left, left, (WHITE, 0.7))?;
+            let right = rect(to - 50.0, y + 8.0, 50.0, 16.0);
+            self.text(
+                &side(m.length),
+                (11.0, PLAIN),
+                Side::Right,
+                right,
+                (WHITE, 0.7),
+            )?;
             hits.push(Hit {
                 act: Act::Seek,
-                at: rect(from, y - 8.0, to - from, 16.0),
+                at: rect(from, y - 9.0, to - from, 18.0),
             });
         }
-        let (x, y) = (g.w / 2.0 - 4.0, 138.0);
+        let (x, y) = (g.w / 2.0 - 6.0, 146.0);
+        let tone = |on: bool| if on { (bright, 1.0) } else { (WHITE, 0.6) };
         if let Some(on) = m.shuffle {
-            let ink = if on { (c, 1.0) } else { (WHITE, 0.6) };
-            self.button(
-                v,
-                hits,
-                Act::Shuffle,
-                ('\u{E8B1}', 15.0),
-                (x - 106.0, y),
-                ink,
-            )?;
+            let at = (x - 108.0, y);
+            self.button(v, hits, Act::Shuffle, ('\u{E8B1}', 15.0), at, tone(on))?;
         }
         let ink = (WHITE, 0.95);
-        self.button(
-            v,
-            hits,
-            Act::Previous,
-            ('\u{F8AC}', 18.0),
-            (x - 54.0, y),
-            ink,
-        )?;
+        let back = ('\u{F8AC}', 19.0);
+        self.button(v, hits, Act::Previous, back, (x - 56.0, y), ink)?;
+        self.dot(x, y, 21.0, WHITE, 0.96)?;
         let play = if m.playing { '\u{F8AE}' } else { '\u{F5B0}' };
-        self.button(v, hits, Act::Toggle, (play, 23.0), (x, y), ink)?;
-        self.button(v, hits, Act::Next, ('\u{F8AD}', 18.0), (x + 54.0, y), ink)?;
-        let ink = (WHITE, 0.6);
-        self.button(
-            v,
-            hits,
-            Act::OpenApp,
-            ('\u{E8A7}', 14.0),
-            (x + 106.0, y),
-            ink,
-        )
+        self.button(v, hits, Act::Toggle, (play, 21.0), (x, y), (BLACK, 1.0))?;
+        self.button(v, hits, Act::Next, ('\u{F8AD}', 19.0), (x + 56.0, y), ink)?;
+        if let Some(r) = m.repeat {
+            let glyph = if r == 1 { '\u{E8ED}' } else { '\u{E8EE}' };
+            let at = (x + 108.0, y);
+            self.button(v, hits, Act::Repeat, (glyph, 15.0), at, tone(r != 0))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The cover very small and stretched over everything: a blur that costs nothing.
+    fn backdrop(&mut self, c: &Cover, g: Shape) -> Result<()> {
+        const SIDE: usize = 6;
+        let key = c.id ^ 0x5bd1_e995;
+        let ctx = self.ctx.clone();
+        if !self.pictures.contains_key(&key) {
+            if self.pictures.len() > 4 {
+                self.pictures.clear();
+            }
+            let (n, cell) = (c.size as usize, c.size as usize / SIDE);
+            let mut px = vec![0u8; SIDE * SIDE * 4];
+            for i in 0..SIDE * SIDE {
+                let (cx, cy) = (i % SIDE * cell, i / SIDE * cell);
+                let mut sum = [0u32; 4];
+                for y in cy..(cy + cell).min(n) {
+                    for x in cx..(cx + cell).min(n) {
+                        for (k, s) in sum.iter_mut().enumerate() {
+                            *s += c.px[(y * n + x) * 4 + k] as u32;
+                        }
+                    }
+                }
+                for (k, s) in sum.iter().enumerate() {
+                    px[i * 4 + k] = (s / (cell * cell) as u32) as u8;
+                }
+            }
+            let b = gpu::upload(&ctx, SIDE, SIDE, &px)?;
+            self.pictures.insert(key, b);
+        }
+        let Some(b) = self.pictures.get(&key) else {
+            return Ok(());
+        };
+        unsafe {
+            let all = rect(0.0, 0.0, g.w, g.h);
+            ctx.DrawBitmap(
+                b,
+                Some(&all),
+                0.8,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                None,
+                None,
+            );
+            // Darker, so that the white stays easy to read.
+            ctx.FillRectangle(&all, &solid(&ctx, BLACK, 0.45)?);
+        }
+        Ok(())
+    }
+
+    /// The line of the time: a wave where it has been played, a straight line where not yet.
+    fn wave_bar(
+        &self,
+        (x, y, w): (f32, f32, f32),
+        part: f32,
+        (secs, live): (f32, bool),
+        thick: f32,
+    ) -> Result<()> {
+        let ctx = &self.ctx;
+        let played = (w * part.clamp(0.0, 1.0)).max(thick);
+        self.fill(
+            rounded(x + played, y - 1.0, w - played, 2.0, 1.0),
+            WHITE,
+            0.3,
+        )?;
+        let factory: ID2D1Factory = unsafe { ctx.GetFactory()? };
+        let path = unsafe { factory.CreatePathGeometry()? };
+        unsafe {
+            let sink = path.Open()?;
+            let n = (played / 2.0).ceil().max(1.0) as usize;
+            for i in 0..=n {
+                let px = (i as f32 * 2.0).min(played);
+                let phase = px / 7.0 - if live { secs * 5.0 } else { 0.0 };
+                // Flat where it starts and grows into the wave.
+                let grow = (px / 10.0).min(1.0);
+                let p = Vector2 {
+                    x: x + px,
+                    y: y + phase.sin() * 2.4 * grow,
+                };
+                if i == 0 {
+                    sink.BeginFigure(p, D2D1_FIGURE_BEGIN_HOLLOW);
+                } else {
+                    sink.AddLine(p);
+                }
+            }
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            ctx.DrawGeometry(&path, &solid(ctx, WHITE, 1.0)?, thick, None);
+        }
+        Ok(())
     }
 
     fn calendar(&mut self, v: &View) -> Result<()> {

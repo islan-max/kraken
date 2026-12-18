@@ -80,9 +80,7 @@ const TIMER_PAUSED: usize = 10;
 
 /// While something grows or fades, and while only the bars of the sound move.
 const FRAME_MS: u32 = 10;
-const LIVE_MS: u32 = 33;
-/// How often the line of the music walks.
-const LINE_MS: u64 = 250;
+const LIVE_MS: u32 = 50;
 /// The mouse has to stay this long: passing by does not open it.
 const HOVER_MS: u32 = 160;
 /// The same notice is not announced again before this long (ten minutes).
@@ -242,8 +240,9 @@ struct State {
     region: Option<Shape>,
     frame: Instant,
     ticking: Option<u32>,
-    /// Only the bars of the music move; the rest was drawn at this time and is still right.
-    dancing: Option<Instant>,
+    /// The name of the sound device, and when it was read.
+    device: String,
+    device_at: Option<Instant>,
     started: Instant,
 
     // What is going on.
@@ -363,7 +362,8 @@ impl Tentacle for Island {
             region: None,
             frame: now,
             ticking: None,
-            dancing: None,
+            device: String::new(),
+            device_at: None,
             started: now,
             time: status::clock().1,
             media: None,
@@ -653,6 +653,10 @@ fn refresh() {
         } else if !call && st.uses.mic.is_none() {
             st.voices = None;
         }
+        if shown == Some(Page::Music) && st.device_at.is_none_or(|t| t.elapsed().as_secs() > 5) {
+            st.device = status::output_name().unwrap_or_default();
+            st.device_at = Some(Instant::now());
+        }
         let dancing = st.scene == Scene::Music || shown == Some(Page::Music);
         let playing = st.media.as_ref().is_some_and(|m| m.playing);
         wave::listen(dancing && playing && st.visible);
@@ -667,23 +671,12 @@ fn refresh() {
 
 /// Starts the frames.
 fn wake(st: &mut State) {
-    stop_dancing(st);
     if st.ticking != Some(FRAME_MS) {
         if st.ticking.is_none() {
             st.frame = Instant::now();
         }
         st.ticking = Some(FRAME_MS);
         unsafe { SetTimer(Some(st.hwnd), TIMER_FRAME, FRAME_MS, None) };
-    }
-}
-
-/// The island draws its own bars again.
-fn stop_dancing(st: &mut State) {
-    if st.dancing.take().is_some() {
-        paint(st);
-        if let Some(c) = &mut st.canvas {
-            c.stop_dancing();
-        }
     }
 }
 
@@ -734,22 +727,7 @@ fn tick(st: &mut State) {
             Scene::Call => true,
             _ => st.bubble_shown > 0.0 && st.bubble == Some(Bubble::Recording),
         };
-    // Nothing but the music: Windows moves the bars, and the rest is drawn only for the time.
-    // The pill draws its own waves and name; only the page leaves the bars to Windows.
-    let music = st.scene == Scene::Open(Page::Music);
-    let blinks = st.bubble_shown > 0.0 && st.bubble == Some(Bubble::Recording);
-    if music && live && !moving && !blinks {
-        let old = st.scene == Scene::Open(Page::Music);
-        let late = |t: Instant| old && t.elapsed() > Duration::from_millis(LINE_MS);
-        let again = st.dancing.is_none_or(late);
-        if again {
-            st.dancing = Some(Instant::now());
-        }
-        show(st, again);
-    } else {
-        stop_dancing(st);
-        paint(st);
-    }
+    paint(st);
     let next = if moving {
         Some(FRAME_MS)
     } else {
@@ -805,11 +783,11 @@ fn fit(st: &mut State, s: Shape) {
 }
 
 fn paint(st: &mut State) {
-    show(st, true);
+    show(st);
 }
 
-/// Moves the bars, if they dance by themselves, and draws the island if `all`.
-fn show(st: &mut State, all: bool) {
+/// Draws the island.
+fn show(st: &mut State) {
     if !st.visible {
         return;
     }
@@ -842,12 +820,12 @@ fn show(st: &mut State, all: bool) {
         media: st.media.as_ref(),
         app: &st.app,
         bars: wave::levels(),
-        dancing: st.dancing.is_some(),
         load: st.load,
         voices: voices.map_or((0.0, 0.0), Voices::levels),
         muted: voices.is_some_and(Voices::muted),
         accent: st.accent,
         pulse: 0.5 + 0.5 * (secs * 3.2).sin(),
+        device: &st.device,
         secs,
         lit: &st.lit,
     };
@@ -865,19 +843,12 @@ fn show(st: &mut State, all: bool) {
         opacity: 1.0,
     };
     let Some(c) = st.canvas.as_mut() else { return };
-    let drawn = (|| {
-        // Before the island leaves their place empty, or they would blink.
-        if view.dancing {
-            c.dance(&st.scene, &view)?;
-        }
-        all.then(|| c.draw(&frame, &view)).transpose()
-    })();
+    let drawn = c.draw(&frame, &view).map(Some);
     match drawn {
         Ok(hits) => st.hits = hits.unwrap_or(std::mem::take(&mut st.hits)),
         Err(e) => {
             info!("ilha: placa de vídeo reiniciada ({e})");
             st.canvas = None;
-            st.dancing = None;
             Gpu::forget();
         }
     }
@@ -984,6 +955,11 @@ fn click(lp: LPARAM) {
         Some(Act::Next) => order(Order::Next),
         Some(Act::Previous) => order(Order::Previous),
         Some(Act::Shuffle) => order(Order::Shuffle),
+        Some(Act::Repeat) => order(Order::Repeat),
+        Some(Act::Output) => {
+            actions::ask_explorer("ms-settings:sound");
+            close();
+        }
         Some(Act::Seek) => {
             let to = with_state(|st| {
                 let bar = st.hits.iter().find(|h| h.act == Act::Seek)?.at;
@@ -1607,7 +1583,6 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
         media: Some(&media),
         app: "Spotify",
         bars: [0.9, 0.5, 1.0, 0.65, 0.35],
-        dancing: false,
         load: Load {
             cpu: 0.06,
             ram: 0.78,
@@ -1622,6 +1597,7 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
         muted: false,
         accent: accent(),
         pulse: 0.9,
+        device: "WH-CH720N",
         secs: 1.0,
         lit: &lit,
     };
@@ -1655,6 +1631,7 @@ mod tests {
     }
 
     /// What a second of music costs: hearing it and drawing it, in a window nobody sees.
+    /// Run with `cargo test -p kraken-island what_music_costs -- --ignored --nocapture`.
     #[test]
     #[ignore = "mede o tempo de verdade"]
     fn what_music_costs() {
@@ -1684,7 +1661,7 @@ mod tests {
         .unwrap();
         let mut canvas = Canvas::new(&Gpu::shared().unwrap(), Some(hwnd), 1.25).unwrap();
         let media = media::sample();
-        for scene in [Scene::Open(Page::Music)] {
+        for scene in [Scene::Music, Scene::Open(Page::Music)] {
             let mut view = draw::View {
                 time: "12:00",
                 date: (3, 16, 12, 2026),
@@ -1692,12 +1669,12 @@ mod tests {
                 media: Some(&media),
                 app: "Spotify",
                 bars: [0.5; wave::BARS],
-                dancing: true,
                 load: Load::default(),
                 voices: (0.0, 0.0),
                 muted: false,
                 accent: [165, 203, 214],
                 pulse: 0.5,
+                device: "",
                 secs: 0.0,
                 lit: &HashMap::new(),
             };
@@ -1712,11 +1689,8 @@ mod tests {
             let before = spent();
             for i in 0..150 {
                 view.bars = std::array::from_fn(|b| ((i * (b + 3)) % 10) as f32 / 10.0);
-                canvas.dance(&scene, &view).unwrap();
-                // The page also moves its line, less often.
-                if scene != Scene::Music && i % 8 == 0 {
-                    canvas.draw(&frame, &view).unwrap();
-                }
+                view.secs = i as f32 * LIVE_MS as f32 / 1000.0;
+                canvas.draw(&frame, &view).unwrap();
                 std::thread::sleep(Duration::from_millis(LIVE_MS as u64));
             }
             let each = (spent() - before) / 150.0;
