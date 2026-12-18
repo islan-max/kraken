@@ -32,7 +32,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "kraken"
-version = "0.14.1-alpha"
+version = "0.15.0-alpha"
 dependencies = [
  "kraken-core",
  "kraken-dock",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "kraken-core"
-version = "0.14.1-alpha"
+version = "0.15.0-alpha"
 dependencies = [
  "serde",
  "serde_json",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "kraken-island"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "kraken-core",
  "kraken-dock",

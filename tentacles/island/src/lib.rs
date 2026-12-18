@@ -735,7 +735,8 @@ fn tick(st: &mut State) {
             _ => st.bubble_shown > 0.0 && st.bubble == Some(Bubble::Recording),
         };
     // Nothing but the music: Windows moves the bars, and the rest is drawn only for the time.
-    let music = matches!(st.scene, Scene::Music | Scene::Open(Page::Music));
+    // The pill draws its own waves and name; only the page leaves the bars to Windows.
+    let music = st.scene == Scene::Open(Page::Music);
     let blinks = st.bubble_shown > 0.0 && st.bubble == Some(Bubble::Recording);
     if music && live && !moving && !blinks {
         let old = st.scene == Scene::Open(Page::Music);
@@ -847,6 +848,7 @@ fn show(st: &mut State, all: bool) {
         muted: voices.is_some_and(Voices::muted),
         accent: st.accent,
         pulse: 0.5 + 0.5 * (secs * 3.2).sin(),
+        secs,
         lit: &st.lit,
     };
     // The one that leaves goes away first, so that the two are never read together.
@@ -1620,6 +1622,7 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
         muted: false,
         accent: accent(),
         pulse: 0.9,
+        secs: 1.0,
         lit: &lit,
     };
     let mut out = Vec::new();
@@ -1681,7 +1684,7 @@ mod tests {
         .unwrap();
         let mut canvas = Canvas::new(&Gpu::shared().unwrap(), Some(hwnd), 1.25).unwrap();
         let media = media::sample();
-        for scene in [Scene::Music, Scene::Open(Page::Music)] {
+        for scene in [Scene::Open(Page::Music)] {
             let mut view = draw::View {
                 time: "12:00",
                 date: (3, 16, 12, 2026),
@@ -1695,6 +1698,7 @@ mod tests {
                 muted: false,
                 accent: [165, 203, 214],
                 pulse: 0.5,
+                secs: 0.0,
                 lit: &HashMap::new(),
             };
             let frame = Frame {

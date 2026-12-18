@@ -35,6 +35,8 @@ pub const REST: f32 = 26.0;
 /// Between the island and the bubble beside it.
 pub const BESIDE: f32 = 6.0;
 const SHADOW: f32 = 12.0;
+/// How much of the colour of the cover the pill of the music takes.
+const TINT: f32 = 0.5;
 
 const BLACK: [u8; 3] = [13, 11, 11];
 const WHITE: [u8; 3] = [255; 3];
@@ -79,7 +81,7 @@ pub fn shape(s: &Scene) -> Shape {
     let card = |w: f32, h: f32| Shape { w, h, r: 28.0 };
     match s {
         Scene::Idle => pill(104.0, REST),
-        Scene::Music => pill(124.0, REST),
+        Scene::Music => pill(156.0, REST),
         Scene::Call => pill(112.0, REST),
         Scene::Alert(a) => match a {
             Alert::Volume { .. } | Alert::Brightness(_) => pill(256.0, 54.0),
@@ -116,6 +118,8 @@ pub struct View<'a> {
     pub accent: [u8; 3],
     /// 0–1, back and forth.
     pub pulse: f32,
+    /// Seconds since the island started: what the lines that walk and the waves go by.
+    pub secs: f32,
     pub lit: &'a HashMap<Act, f32>,
 }
 
@@ -156,7 +160,6 @@ const TALLEST: f32 = 20.0;
 fn bars_at(s: &Scene) -> Option<(f32, f32, f32)> {
     let g = shape(s);
     match s {
-        Scene::Music => Some((g.w - 33.0, g.h / 2.0, 13.0)),
         Scene::Open(Page::Music) => Some((g.w - 56.0, 48.0, TALLEST)),
         _ => None,
     }
@@ -296,7 +299,15 @@ impl Canvas {
                 }
             }
             let body = rounded(0.0, 0.0, s.w, s.h, s.r);
-            ctx.FillRoundedRectangle(&body, &solid(&ctx, BLACK, f.opacity)?);
+            // The pill of the music takes the colour of the cover; nothing else asks for one.
+            let tinted = f
+                .scenes
+                .iter()
+                .filter(|(scene, _)| **scene == Scene::Music)
+                .map(|(_, a)| *a)
+                .fold(0.0, f32::max);
+            let ground = mix(BLACK, v.colour(), TINT * tinted);
+            ctx.FillRoundedRectangle(&body, &solid(&ctx, ground, f.opacity)?);
             // Over something as dark as the island, its edge can still be seen.
             let edge = rounded(0.4, 0.4, s.w - 0.8, s.h - 0.8, s.r);
             let line = solid(&ctx, WHITE, 0.07 * f.opacity)?;
@@ -627,10 +638,7 @@ impl Canvas {
     fn scene(&mut self, s: &Scene, v: &View, g: Shape, hits: &mut Vec<Hit>) -> Result<()> {
         match s {
             Scene::Idle => self.idle(v, g),
-            Scene::Music => {
-                self.art(v, 4.0, 4.0, 18.0, 6.0, 1.0)?;
-                self.music_bars(s, v)
-            }
+            Scene::Music => self.pill_music(v, g),
             Scene::Call => self.call(v, g, hits),
             Scene::Alert(a) => self.alert(a, v, g, hits),
             Scene::Open(p) => {
@@ -643,6 +651,111 @@ impl Canvas {
                 self.dots(*p, v, g, hits)
             }
         }
+    }
+
+    /// The pill of the music: the cover, the name walking and two waves, bass and treble.
+    fn pill_music(&mut self, v: &View, g: Shape) -> Result<()> {
+        let y = (g.h - 18.0) / 2.0;
+        self.art(v, y, y, 18.0, 7.0, 1.0)?;
+        let Some(m) = v.media else { return Ok(()) };
+        let room = rect(y + 18.0 + 7.0, 0.0, g.w - 44.0 - 51.0 + 14.0, g.h);
+        let secs = if m.playing { v.secs } else { 0.0 };
+        self.marquee(&m.title, (12.0, STRONG), room, (WHITE, 0.95), secs)?;
+        let level = |a: usize, b: usize| v.bars[a].max(v.bars[b]);
+        let (bass, treble) = (level(0, 1), level(3, 4));
+        let live = m.playing;
+        let ink = mix(v.colour(), WHITE, 0.55);
+        self.waves(
+            (g.w - 44.0, g.h / 2.0, 34.0, 8.0),
+            (bass, treble),
+            (v.secs, live),
+            ink,
+        )
+    }
+
+    /// One line that walks to the left when it does not fit, stops for a moment, and starts again.
+    fn marquee(
+        &mut self,
+        s: &str,
+        (size, weight): (f32, i32),
+        r: D2D_RECT_F,
+        ink: ([u8; 3], f32),
+        secs: f32,
+    ) -> Result<()> {
+        const SPEED: f32 = 24.0;
+        const PAUSE: f32 = 1.8;
+        const GAP: f32 = 22.0;
+        let f = self.format(size, weight, Side::Left, false)?;
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        let (room, high) = (r.right - r.left, r.bottom - r.top);
+        let long = unsafe {
+            let layout = self.dw.CreateTextLayout(&wide, &f, 4000.0, high)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut m)?;
+            m.widthIncludingTrailingWhitespace
+        };
+        if long <= room {
+            return self.text(s, (size, weight), Side::Left, r, ink);
+        }
+        let period = PAUSE + (long + GAP) / SPEED;
+        let t = secs % period;
+        let off = if t < PAUSE { 0.0 } else { (t - PAUSE) * SPEED };
+        unsafe {
+            self.ctx
+                .PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+        let mut drawn = Ok(());
+        for x in [r.left - off, r.left - off + long + GAP] {
+            if drawn.is_ok() {
+                let at = rect(x, r.top, long + 4.0, high);
+                drawn = self.text(s, (size, weight), Side::Left, at, ink);
+            }
+        }
+        unsafe { self.ctx.PopAxisAlignedClip() };
+        drawn
+    }
+
+    /// Two waves over each other: the slow one follows the bass, the quick one the treble.
+    fn waves(
+        &self,
+        (x, y, w, tall): (f32, f32, f32, f32),
+        (bass, treble): (f32, f32),
+        (secs, live): (f32, bool),
+        ink: [u8; 3],
+    ) -> Result<()> {
+        let ctx = &self.ctx;
+        let factory: ID2D1Factory = unsafe { ctx.GetFactory()? };
+        // A line at rest when nothing plays.
+        let own = |level: f32| if live { 0.18 + 0.82 * level } else { 0.1 };
+        for (cycles, speed, level, c, a, thick) in [
+            (1.1, 3.4, own(bass), ink, 1.0, 1.7),
+            (2.3, -6.2, own(treble), WHITE, 0.75, 1.3),
+        ] {
+            let path = unsafe { factory.CreatePathGeometry()? };
+            unsafe {
+                let sink = path.Open()?;
+                const N: usize = 24;
+                for i in 0..=N {
+                    let t = i as f32 / N as f32;
+                    // Thinner at both ends, so that the wave does not start at a wall.
+                    let edge = (PI * t).sin().abs().powf(0.7);
+                    let phase = 2.0 * PI * cycles * t + secs * if live { speed } else { 0.0 };
+                    let p = Vector2 {
+                        x: x + w * t,
+                        y: y + phase.sin() * tall * level * edge,
+                    };
+                    if i == 0 {
+                        sink.BeginFigure(p, D2D1_FIGURE_BEGIN_HOLLOW);
+                    } else {
+                        sink.AddLine(p);
+                    }
+                }
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                sink.Close()?;
+                ctx.DrawGeometry(&path, &solid(ctx, c, a)?, thick, None);
+            }
+        }
+        Ok(())
     }
 
     fn idle(&mut self, v: &View, g: Shape) -> Result<()> {
@@ -1089,6 +1202,12 @@ impl Canvas {
         }
         Ok(())
     }
+}
+
+/// `a` towards `b`, `t` of the way.
+fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8)
 }
 
 fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> D2D1_ROUNDED_RECT {
