@@ -21,6 +21,10 @@ fn main() -> windows::core::Result<()> {
     }
     // `--com-gpu`: the graphics card and the glass already exist, as inside kraken (the bars
     // made them), so that what is left is the cost of the Central alone.
+    if std::env::args().nth(1).as_deref() == Some("--sondar") {
+        print!("{}", kraken_central::probe());
+        return Ok(());
+    }
     let _warm = std::env::args().any(|a| a == "--com-gpu").then(|| {
         // The bars also draw text with this font, so Windows has it loaded already.
         let text = (|| -> windows::core::Result<_> {

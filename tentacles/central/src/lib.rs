@@ -3,7 +3,12 @@
 //! notice that Windows gives to a hook. Open, it draws once; the slide is the compositor moving
 //! that picture, so the program does almost nothing meanwhile.
 
+mod bright;
 mod paint;
+mod power;
+mod project;
+mod sound;
+mod ui;
 
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -13,20 +18,31 @@ use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
 use kraken_dock::glass::{Composer, Glass};
 use kraken_dock::gpu::{self, Gpu, WindowTarget};
+use ui::{Act, Item, Page};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+};
+use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN,
     VK_SHIFT,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::Shell::{
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+    ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -34,6 +50,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const CLASS: &str = "KrakenCentral";
 const TIMER_SLIDE: usize = 1;
+/// One shot, only while the PC is being kept awake for a time.
+const TIMER_AWAKE: usize = 2;
 /// The slide is drawn by the compositor; this only says where it is.
 const SLIDE_MS: u32 = 8;
 /// Seconds to come in and to go away (the same curve, like the plan).
@@ -42,6 +60,11 @@ const SLIDE_SECS: f32 = 0.3;
 /// The hook says to the control window what happened.
 const WM_TOGGLE: u32 = WM_APP + 1;
 const WM_CLOSE_PANEL: u32 = WM_APP + 2;
+/// Windows says that the volume, the microphone, the power mode or the brightness changed.
+pub(crate) const WM_VOLUME: u32 = WM_APP + 3;
+pub(crate) const WM_MIC: u32 = WM_APP + 4;
+pub(crate) const WM_POWER: u32 = WM_APP + 5;
+pub(crate) const WM_BRIGHT: u32 = WM_APP + 6;
 
 /// Sizes at 100%.
 pub(crate) const WIDTH: f32 = 440.0;
@@ -51,11 +74,22 @@ pub(crate) const MARGIN: f32 = 12.0;
 struct Open {
     hwnd: HWND,
     win: WindowTarget,
-    _ctx: ID2D1DeviceContext,
+    ctx: ID2D1DeviceContext,
     glass: Option<Glass>,
     /// Pixels of the window, panel inside it.
     layout: paint::Layout,
     mouse_hook: HHOOK,
+    accent: [u8; 3],
+    /// What is on screen now, to answer the mouse.
+    items: Vec<Item>,
+    hover: Option<usize>,
+    /// The bar being dragged.
+    drag: Option<usize>,
+    tracking: bool,
+    /// Windows tells these while the panel is open, and only then.
+    sound: sound::Sound,
+    _power: Option<power::Watch>,
+    bright: bright::Bright,
 }
 
 struct State {
@@ -68,6 +102,8 @@ struct State {
     going_in: bool,
     last: Instant,
     keyboard_hook: Option<HHOOK>,
+    /// What the controls show. Only "awake" lives while the panel is closed.
+    model: ui::Model,
 }
 
 thread_local! {
@@ -123,6 +159,7 @@ impl Tentacle for Central {
             going_in: false,
             last: Instant::now(),
             keyboard_hook,
+            model: ui::Model::new(),
         };
         STATE.with(|s| *s.borrow_mut() = Some(state));
         info!("central ligada");
@@ -142,8 +179,12 @@ impl Tentacle for Central {
         if let Some(o) = st.open.take() {
             end(o);
         }
+        if st.model.awake.on {
+            unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+        }
         unsafe {
             let _ = KillTimer(Some(st.control), TIMER_SLIDE);
+            let _ = KillTimer(Some(st.control), TIMER_AWAKE);
             let _ = DestroyWindow(st.control);
         }
         CONTROL.set(HWND::default());
@@ -236,7 +277,14 @@ fn show() {
                     .ok();
             }
             let theme = kraken_dock::theme_for(&st.config);
-            match open_window(&gpu, st.composer.as_ref(), theme.accent, theme.light) {
+            st.model.page = Page::Main;
+            match open_window(
+                &gpu,
+                st.composer.as_ref(),
+                theme.accent,
+                st.control,
+                &mut st.model,
+            ) {
                 Ok(o) => st.open = Some(o),
                 Err(e) => {
                     info!("central: não consegui abrir ({e})");
@@ -329,6 +377,40 @@ fn step() {
     }
 }
 
+/// Draws the whole panel again and keeps where each item is.
+fn draw_open(o: &mut Open, m: &ui::Model) -> windows::core::Result<()> {
+    let u = o.layout.u;
+    let alone = m.page != Page::Main;
+    let areas = o.layout.areas(ui::main_height(m, u).ceil(), alone);
+    o.items = ui::items(m, areas[0], u);
+    let view = paint::View {
+        items: &o.items,
+        hover: o.hover,
+        alone,
+        areas,
+    };
+    paint::draw(
+        &mut o.win,
+        &o.ctx,
+        &o.layout,
+        o.accent,
+        o.glass.is_some(),
+        &view,
+    )
+}
+
+/// Draws again after something changed (a new value, the mouse over something else).
+fn repaint() {
+    with_state(|st| {
+        let State { open, model, .. } = st;
+        if let Some(o) = open.as_mut()
+            && draw_open(o, model).is_err()
+        {
+            Gpu::forget();
+        }
+    });
+}
+
 fn end(o: Open) {
     unsafe {
         let _ = UnhookWindowsHookEx(o.mouse_hook);
@@ -348,7 +430,8 @@ fn open_window(
     gpu: &Gpu,
     composer: Option<&Composer>,
     accent: [u8; 3],
-    light: bool,
+    control: HWND,
+    model: &mut ui::Model,
 ) -> windows::core::Result<Open> {
     let mut at = POINT::default();
     unsafe { GetCursorPos(&mut at)? };
@@ -393,7 +476,7 @@ fn open_window(
     };
     let built = (|| -> windows::core::Result<Open> {
         let ctx = gpu::context(gpu)?;
-        let mut win = WindowTarget::new(gpu, hwnd, w as u32, h as u32)?;
+        let win = WindowTarget::new(gpu, hwnd, w as u32, h as u32)?;
         let glass = composer.and_then(|c| {
             Glass::with(c, hwnd, kraken_dock::glass::CALM)
                 .inspect_err(|e| info!("central: sem vidro ({e})"))
@@ -405,15 +488,38 @@ fn open_window(
             let p = &layout.panel;
             let _ = g.place(p.x + layout.slide, p.y, p.w, p.h, p.radius);
         }
-        paint::draw(&mut win, &ctx, &layout, accent, glass.is_some(), light)?;
-        Ok(Open {
+        // Ask Windows now: what the controls show comes from the system, not from memory.
+        let sound = sound::Sound::open(control);
+        model.volume = sound
+            .out
+            .as_ref()
+            .and_then(|e| Some((e.level()?, e.muted()?)));
+        model.mic = sound.mic.as_ref().and_then(|e| e.muted());
+        model.power = power::read();
+        model.project = project::read();
+        model.screens.clear();
+        let monitors = kraken_dock::monitors::list()
+            .into_iter()
+            .map(|m| (m.handle.0 as isize, m.name))
+            .collect();
+        let mut o = Open {
             hwnd,
             win,
-            _ctx: ctx,
+            ctx,
             glass,
             layout,
             mouse_hook: unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0)? },
-        })
+            accent,
+            items: Vec::new(),
+            hover: None,
+            drag: None,
+            tracking: false,
+            sound,
+            _power: power::Watch::new(control),
+            bright: bright::Bright::start(control, monitors),
+        };
+        draw_open(&mut o, model)?;
+        Ok(o)
     })();
     match built {
         Ok(o) => {
@@ -434,12 +540,229 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TOGGLE => toggle(),
         WM_CLOSE_PANEL => hide(),
         WM_TIMER if wp.0 == TIMER_SLIDE => step(),
+        WM_TIMER if wp.0 == TIMER_AWAKE => awake_ended(),
+        WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT => told(msg),
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSELEAVE | WM_CAPTURECHANGED => {
+            mouse(hwnd, msg, lp)
+        }
         // Never takes the focus from what the person is using.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_CLOSE if hwnd == CONTROL.get() => unsafe { PostQuitMessage(0) },
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     LRESULT(0)
+}
+
+/// Windows says that something it keeps changed: read it again and draw if it is different.
+fn told(msg: u32) {
+    let changed = with_state(|st| {
+        let State { open, model, .. } = st;
+        let Some(o) = open.as_mut() else { return false };
+        let before = model.clone();
+        match msg {
+            WM_VOLUME => {
+                model.volume = o
+                    .sound
+                    .out
+                    .as_ref()
+                    .and_then(|e| Some((e.level()?, e.muted()?)));
+            }
+            WM_MIC => model.mic = o.sound.mic.as_ref().and_then(|e| e.muted()),
+            WM_POWER => model.power = power::read(),
+            _ => {
+                if let Some(found) = o.bright.found.lock().unwrap().take() {
+                    model.screens = found;
+                }
+            }
+        }
+        *model != before
+    })
+    .unwrap_or(false);
+    if changed {
+        repaint();
+    }
+}
+
+fn lo(l: LPARAM) -> f32 {
+    (l.0 & 0xffff) as i16 as f32
+}
+
+fn hi(l: LPARAM) -> f32 {
+    ((l.0 >> 16) & 0xffff) as i16 as f32
+}
+
+/// The mouse over the panel. It answers only when the panel is in place: while it slides, what
+/// is under the mouse is not where it will be.
+fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
+    let (x, y) = (lo(lp), hi(lp));
+    let mut hide_now = false;
+    let mut redraw = false;
+    with_state(|st| {
+        if !st.going_in || st.progress < 1.0 {
+            return;
+        }
+        let State { open, model, .. } = st;
+        let Some(o) = open.as_mut() else { return };
+        match msg {
+            WM_MOUSEMOVE => {
+                if !o.tracking {
+                    o.tracking = true;
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut t);
+                    }
+                }
+                if let Some(i) = o.drag {
+                    let item = o.items[i].clone();
+                    redraw |= act(o, model, &item, x, &mut hide_now);
+                } else {
+                    let h = ui::hit(&o.items, x, y);
+                    if h != o.hover {
+                        o.hover = h;
+                        redraw = true;
+                    }
+                }
+            }
+            WM_LBUTTONDOWN => {
+                if let Some(i) = ui::hit(&o.items, x, y) {
+                    let item = o.items[i].clone();
+                    if matches!(item.act, Some(Act::Volume | Act::Bright(_))) {
+                        o.drag = Some(i);
+                        unsafe { SetCapture(hwnd) };
+                    }
+                    redraw |= act(o, model, &item, x, &mut hide_now);
+                }
+            }
+            WM_LBUTTONUP | WM_CAPTURECHANGED => {
+                if o.drag.take().is_some() && msg == WM_LBUTTONUP {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                }
+            }
+            _ => {
+                o.tracking = false;
+                if o.hover.take().is_some() {
+                    redraw = true;
+                }
+            }
+        }
+    });
+    if redraw {
+        repaint();
+    }
+    if hide_now {
+        hide();
+    }
+}
+
+/// What a click or a drag on one item does. True when the panel has to be drawn again.
+fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool) -> bool {
+    let Some(a) = item.act else { return false };
+    let level = ((x - item.rect.x) / item.rect.w).clamp(0.0, 1.0);
+    match a {
+        Act::Open(p) => m.page = p,
+        Act::Back => m.page = Page::Main,
+        Act::Volume => {
+            if let Some(e) = &o.sound.out {
+                e.set_level(level);
+                m.volume = Some((level, false));
+            }
+        }
+        Act::Bright(i) => {
+            if let Some(s) = m.screens.get_mut(i) {
+                s.level = level;
+                o.bright.set(s.kind, level);
+            }
+        }
+        Act::Mic => {
+            if let (Some(e), Some(now)) = (&o.sound.mic, m.mic) {
+                e.set_mute(!now);
+                m.mic = Some(!now);
+            }
+        }
+        Act::Power(i) => {
+            if power::set(i) {
+                m.power = power::read().or(Some(i));
+            }
+        }
+        Act::Project(i) => {
+            // The screens change: bars and panel are made again, so this one goes away.
+            if project::set(i) {
+                m.project = Some(i);
+                *hide_now = true;
+            }
+        }
+        Act::Awake => set_awake(m, !m.awake.on, m.awake.choice),
+        Act::AwakeFor(i) => set_awake(m, m.awake.on, i),
+        Act::Capture => {
+            // The tool of Windows draws over the screen; the panel gets out of its way.
+            open_url("ms-screenclip:");
+            *hide_now = true;
+        }
+        Act::Lock => {
+            unsafe {
+                let _ = LockWorkStation();
+            }
+            *hide_now = true;
+        }
+    }
+    true
+}
+
+fn open_url(url: &str) {
+    unsafe {
+        ShellExecuteW(
+            None,
+            WideStr::new("open").pcwstr(),
+            WideStr::new(url).pcwstr(),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// Minutes for each choice of [`ui::AWAKE`]; 0 is until it is turned off.
+const AWAKE_MINUTES: [u32; 4] = [0, 30, 60, 180];
+
+/// Keeps the screen and the PC awake, or lets them sleep. Windows keeps it for the thread that
+/// asked, which is this one for as long as kraken runs.
+fn set_awake(m: &mut ui::Model, on: bool, choice: usize) {
+    let control = CONTROL.get();
+    unsafe {
+        let _ = KillTimer(Some(control), TIMER_AWAKE);
+        SetThreadExecutionState(if on {
+            ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+        } else {
+            ES_CONTINUOUS
+        });
+    }
+    let minutes = AWAKE_MINUTES[choice.min(3)];
+    m.awake.on = on;
+    m.awake.choice = choice;
+    m.awake.until = None;
+    if on && minutes > 0 {
+        // A single alarm for the end, not a clock that keeps asking.
+        unsafe { SetTimer(Some(control), TIMER_AWAKE, minutes * 60_000, None) };
+        let now = unsafe { GetLocalTime() };
+        let total = now.wHour as u32 * 60 + now.wMinute as u32 + minutes;
+        m.awake.until = Some(format!("{:02}:{:02}", total / 60 % 24, total % 60));
+    }
+}
+
+/// The time ran out: the PC may sleep again.
+fn awake_ended() {
+    with_state(|st| {
+        let choice = st.model.awake.choice;
+        set_awake(&mut st.model, false, choice);
+    });
+    repaint();
 }
 
 fn pressed(vk: VIRTUAL_KEY) -> bool {
@@ -522,6 +845,41 @@ fn send_dummy_key() {
     }
 }
 
+/// What each control reads now, in words (`painel --sondar`, to see what answers on this PC).
+pub fn probe() -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let monitors: Vec<(isize, String)> = kraken_dock::monitors::list()
+        .into_iter()
+        .map(|m| (m.handle.0 as isize, m.name))
+        .collect();
+    let _ = writeln!(out, "telas: {monitors:?}");
+    let b = bright::Bright::start(HWND::default(), monitors);
+    for _ in 0..100 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if let Some(found) = b.found.lock().unwrap().as_ref() {
+            let _ = writeln!(out, "brilho: {found:?}");
+            break;
+        }
+    }
+    let _ = writeln!(out, "energia: {:?} ({:?})", power::read(), power::MODES);
+    let _ = writeln!(
+        out,
+        "projetar: {:?} ({:?})",
+        project::read(),
+        project::MODES
+    );
+    let s = sound::Sound::open(HWND::default());
+    let level = |e: &Option<sound::Endpoint>| e.as_ref().map(|e| (e.level(), e.muted()));
+    let _ = writeln!(
+        out,
+        "volume: {:?}  microfone: {:?}",
+        level(&s.out),
+        level(&s.mic)
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,8 +900,10 @@ mod tests {
     fn the_areas_fit_inside_the_panel() {
         for (u, h) in [(1.0, 1040), (1.25, 1393), (1.5, 600)] {
             let l = paint::Layout::new(u, (2000, h));
-            let bottom = l.areas[2].1 + l.areas[2].3;
-            assert!(bottom <= l.panel.y + l.panel.h, "u={u} h={h}");
+            let areas = l.areas((270.0 * u).ceil(), false);
+            let last = areas[2];
+            assert!(last.y + last.h <= l.panel.y + l.panel.h, "u={u} h={h}");
+            assert!(areas[1].h > 0.0, "u={u} h={h}");
             assert_eq!(l.panel.w, (WIDTH * u).round());
         }
     }

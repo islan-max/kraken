@@ -1,0 +1,589 @@
+//! What the controls are and where they sit: a list of items that is made when something
+//! changes, drawn from by `paint` and searched by the mouse. Measures are the ones of the plan
+//! (central-plano3) at 100%.
+
+use crate::bright::Screen;
+
+pub const TILE_H: f32 = 58.0;
+pub const SLIDER_H: f32 = 44.0;
+pub const HEADER_H: f32 = 34.0;
+pub const ROW_H: f32 = 48.0;
+const GAP: f32 = 8.0;
+const ARROW_W: f32 = 34.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Main,
+    More,
+    Mic,
+    Power,
+    Awake,
+    Project,
+    Bright,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    Open(Page),
+    Back,
+    Mic,
+    Awake,
+    AwakeFor(usize),
+    Power(usize),
+    Project(usize),
+    Volume,
+    Bright(usize),
+    Capture,
+    Lock,
+}
+
+/// How long to keep the PC awake, for each choice of the page.
+pub const AWAKE: [&str; 4] = ["Até eu desligar", "30 minutos", "1 hora", "3 horas"];
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+/// What the person sees, and when it changes the item is made again.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Awake {
+    pub on: bool,
+    pub choice: usize,
+    /// "14:30", when it stops by itself.
+    pub until: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Model {
+    pub page: Page,
+    /// Level 0–1 and muted, when there is a sound device.
+    pub volume: Option<(f32, bool)>,
+    /// The microphone is muted.
+    pub mic: Option<bool>,
+    pub power: Option<usize>,
+    pub project: Option<usize>,
+    pub screens: Vec<Screen>,
+    pub awake: Awake,
+}
+
+impl Model {
+    pub fn new() -> Self {
+        Model {
+            page: Page::Main,
+            volume: None,
+            mic: None,
+            power: None,
+            project: None,
+            screens: Vec::new(),
+            awake: Awake {
+                on: false,
+                choice: 0,
+                until: None,
+            },
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Look {
+    /// The title of the page, with its button to go back (or none on the main page).
+    Header {
+        title: &'static str,
+        back: bool,
+    },
+    Pill(&'static str),
+    Tile {
+        glyph: char,
+        title: &'static str,
+        sub: String,
+        on: bool,
+    },
+    Arrow,
+    Slider {
+        glyph: char,
+        label: String,
+        level: f32,
+    },
+    /// One line of a page: a choice (with a check) or a switch.
+    Choice {
+        label: &'static str,
+        checked: bool,
+    },
+    Switch {
+        label: &'static str,
+        sub: &'static str,
+        on: bool,
+    },
+    Note(&'static str),
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub rect: Rect,
+    pub act: Option<Act>,
+    pub look: Look,
+}
+
+pub const MIC: char = '\u{E720}';
+pub const MIC_OFF: char = '\u{EC54}';
+pub const VOLUME: char = '\u{E995}';
+pub const VOLUME_OFF: char = '\u{E74F}';
+pub const SUN: char = '\u{E706}';
+pub const POWER: char = '\u{E945}';
+pub const AWAKE_GLYPH: char = '\u{E7B3}';
+pub const PROJECT: char = '\u{EE71}';
+pub const CAPTURE: char = '\u{E924}';
+pub const LOCK: char = '\u{E72E}';
+pub const BACK: char = '\u{E72B}';
+pub const GO: char = '\u{E76C}';
+pub const CHECK: char = '\u{E73E}';
+
+fn power_sub(m: &Model) -> String {
+    m.power.map_or("—", |i| crate::power::MODES[i]).to_string()
+}
+
+fn project_sub(m: &Model) -> String {
+    m.project
+        .map_or("—", |i| crate::project::MODES[i])
+        .to_string()
+}
+
+fn awake_sub(a: &Awake) -> String {
+    match (&a.until, a.on) {
+        (_, false) => "Desligado".into(),
+        (Some(t), true) => format!("Até às {t}"),
+        (None, true) => "Tela não apaga".into(),
+    }
+}
+
+/// What the main page needs in height (without the title line of the area): for the layout.
+pub fn main_height(m: &Model, u: f32) -> f32 {
+    let tiles = 2.0 * TILE_H + GAP;
+    let sliders = (m.volume.is_some() as u32 + !m.screens.is_empty() as u32) as f32;
+    (HEADER_H + GAP + tiles + sliders * (GAP + SLIDER_H)) * u
+}
+
+/// The items of the current page, inside the area `at` (the first one is the header).
+pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
+    let mut out = Vec::new();
+    let (x, w) = (at.x, at.w);
+    let mut y = at.y;
+    let header = |title: &'static str, back: bool, y: f32| Item {
+        rect: Rect {
+            x,
+            y,
+            w: if back { w } else { w * 0.5 },
+            h: HEADER_H * u,
+        },
+        act: back.then_some(Act::Back),
+        look: Look::Header { title, back },
+    };
+    match m.page {
+        Page::Main => {
+            out.push(header("Controles", false, y));
+            let more_w = 76.0 * u;
+            out.push(Item {
+                rect: Rect {
+                    x: x + w - more_w,
+                    y: y + 1.0 * u,
+                    w: more_w,
+                    h: 32.0 * u,
+                },
+                act: Some(Act::Open(Page::More)),
+                look: Look::Pill("Mais"),
+            });
+            y += (HEADER_H + GAP) * u;
+            let col = ((w - GAP * u) / 2.0).floor();
+            let tiles: [(char, &'static str, String, bool, Act, Page); 4] = [
+                (
+                    if m.mic == Some(true) { MIC_OFF } else { MIC },
+                    "Microfone",
+                    match m.mic {
+                        Some(true) => "Mudo".into(),
+                        Some(false) => "Aberto".into(),
+                        None => "—".into(),
+                    },
+                    m.mic == Some(true),
+                    Act::Mic,
+                    Page::Mic,
+                ),
+                (
+                    POWER,
+                    "Energia",
+                    power_sub(m),
+                    false,
+                    Act::Open(Page::Power),
+                    Page::Power,
+                ),
+                (
+                    AWAKE_GLYPH,
+                    "Acordado",
+                    awake_sub(&m.awake),
+                    m.awake.on,
+                    Act::Awake,
+                    Page::Awake,
+                ),
+                (
+                    PROJECT,
+                    "Projetar",
+                    project_sub(m),
+                    false,
+                    Act::Open(Page::Project),
+                    Page::Project,
+                ),
+            ];
+            for (i, (glyph, title, sub, on, act, _)) in tiles.into_iter().enumerate() {
+                let (cx, cy) = (i % 2, i / 2);
+                let r = Rect {
+                    x: x + cx as f32 * (col + GAP * u),
+                    y: y + cy as f32 * (TILE_H + GAP) * u,
+                    w: col,
+                    h: TILE_H * u,
+                };
+                out.push(Item {
+                    rect: r,
+                    act: Some(act),
+                    look: Look::Tile {
+                        glyph,
+                        title,
+                        sub,
+                        on,
+                    },
+                });
+                out.push(Item {
+                    rect: Rect {
+                        x: r.x + r.w - ARROW_W * u,
+                        w: ARROW_W * u,
+                        ..r
+                    },
+                    act: Some(Act::Open(tiles_page(i))),
+                    look: Look::Arrow,
+                });
+            }
+            y += (2.0 * TILE_H + GAP) * u;
+            if let Some((level, muted)) = m.volume {
+                y += GAP * u;
+                out.push(Item {
+                    rect: Rect {
+                        x,
+                        y,
+                        w,
+                        h: SLIDER_H * u,
+                    },
+                    act: Some(Act::Volume),
+                    look: Look::Slider {
+                        glyph: if muted { VOLUME_OFF } else { VOLUME },
+                        label: "Volume".into(),
+                        level,
+                    },
+                });
+                y += SLIDER_H * u;
+            }
+            if let Some(s) = m.screens.first() {
+                y += GAP * u;
+                let many = m.screens.len() > 1;
+                let sw = if many { w - (ARROW_W + 4.0) * u } else { w };
+                out.push(Item {
+                    rect: Rect {
+                        x,
+                        y,
+                        w: sw,
+                        h: SLIDER_H * u,
+                    },
+                    act: Some(Act::Bright(0)),
+                    look: Look::Slider {
+                        glyph: SUN,
+                        label: if many {
+                            format!("Brilho · {}", short(&s.name))
+                        } else {
+                            "Brilho".into()
+                        },
+                        level: s.level,
+                    },
+                });
+                if many {
+                    out.push(Item {
+                        rect: Rect {
+                            x: x + sw + 4.0 * u,
+                            y,
+                            w: ARROW_W * u,
+                            h: SLIDER_H * u,
+                        },
+                        act: Some(Act::Open(Page::Bright)),
+                        look: Look::Arrow,
+                    });
+                }
+            }
+        }
+        Page::More => {
+            out.push(header("Mais controles", true, y));
+            y += (HEADER_H + GAP) * u;
+            let col = ((w - GAP * u) / 2.0).floor();
+            let tiles = [
+                (CAPTURE, "Capturar a tela", "Recortar a tela", Act::Capture),
+                (LOCK, "Bloquear o PC", "Win + L", Act::Lock),
+            ];
+            for (i, (glyph, title, sub, act)) in tiles.into_iter().enumerate() {
+                out.push(Item {
+                    rect: Rect {
+                        x: x + i as f32 * (col + GAP * u),
+                        y,
+                        w: col,
+                        h: TILE_H * u,
+                    },
+                    act: Some(act),
+                    look: Look::Tile {
+                        glyph,
+                        title,
+                        sub: sub.into(),
+                        on: false,
+                    },
+                });
+            }
+        }
+        Page::Mic => {
+            out.push(header("Microfone", true, y));
+            y += (HEADER_H + GAP) * u;
+            out.push(Item {
+                rect: Rect {
+                    x,
+                    y,
+                    w,
+                    h: ROW_H * u,
+                },
+                act: Some(Act::Mic),
+                look: Look::Switch {
+                    label: "Mudo",
+                    sub: "Corta o microfone no Windows inteiro",
+                    on: m.mic == Some(true),
+                },
+            });
+        }
+        Page::Power => {
+            out.push(header("Modo de energia", true, y));
+            y += (HEADER_H + GAP) * u;
+            for (i, label) in crate::power::MODES.iter().enumerate() {
+                out.push(choice(x, y, w, u, label, Act::Power(i), m.power == Some(i)));
+                y += ROW_H * u;
+            }
+        }
+        Page::Awake => {
+            out.push(header("Manter acordado", true, y));
+            y += (HEADER_H + GAP) * u;
+            out.push(Item {
+                rect: Rect {
+                    x,
+                    y,
+                    w,
+                    h: ROW_H * u,
+                },
+                act: Some(Act::Awake),
+                look: Look::Switch {
+                    label: "Manter o PC acordado",
+                    sub: "A tela não apaga",
+                    on: m.awake.on,
+                },
+            });
+            y += (ROW_H + 10.0) * u;
+            out.push(Item {
+                rect: Rect {
+                    x,
+                    y,
+                    w,
+                    h: 24.0 * u,
+                },
+                act: None,
+                look: Look::Note("Por quanto tempo"),
+            });
+            y += 24.0 * u;
+            for (i, label) in AWAKE.iter().enumerate() {
+                out.push(choice(
+                    x,
+                    y,
+                    w,
+                    u,
+                    label,
+                    Act::AwakeFor(i),
+                    m.awake.choice == i,
+                ));
+                y += ROW_H * u;
+            }
+        }
+        Page::Project => {
+            out.push(header("Projetar", true, y));
+            y += (HEADER_H + GAP) * u;
+            for (i, label) in crate::project::MODES.iter().enumerate() {
+                out.push(choice(
+                    x,
+                    y,
+                    w,
+                    u,
+                    label,
+                    Act::Project(i),
+                    m.project == Some(i),
+                ));
+                y += ROW_H * u;
+            }
+            out.push(Item {
+                rect: Rect {
+                    x,
+                    y: y + 6.0 * u,
+                    w,
+                    h: 24.0 * u,
+                },
+                act: None,
+                look: Look::Note("O mesmo que o Win + P"),
+            });
+        }
+        Page::Bright => {
+            out.push(header("Brilho", true, y));
+            y += (HEADER_H + GAP) * u;
+            for (i, s) in m.screens.iter().enumerate() {
+                out.push(Item {
+                    rect: Rect {
+                        x,
+                        y,
+                        w,
+                        h: SLIDER_H * u,
+                    },
+                    act: Some(Act::Bright(i)),
+                    look: Look::Slider {
+                        glyph: SUN,
+                        label: short(&s.name).to_string(),
+                        level: s.level,
+                    },
+                });
+                y += (SLIDER_H + GAP) * u;
+            }
+        }
+    }
+    out
+}
+
+fn tiles_page(i: usize) -> Page {
+    [Page::Mic, Page::Power, Page::Awake, Page::Project][i]
+}
+
+fn choice(x: f32, y: f32, w: f32, u: f32, label: &'static str, act: Act, checked: bool) -> Item {
+    Item {
+        rect: Rect {
+            x,
+            y,
+            w,
+            h: ROW_H * u,
+        },
+        act: Some(act),
+        look: Look::Choice { label, checked },
+    }
+}
+
+/// Windows names a notebook panel "Tela do notebook" and a monitor by its model; both fit.
+fn short(name: &str) -> &str {
+    name
+}
+
+/// The item under the point, from the last one (what is on top) to the first.
+pub fn hit(items: &[Item], x: f32, y: f32) -> Option<usize> {
+    items
+        .iter()
+        .rposition(|i| i.act.is_some() && i.rect.contains(x, y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bright::{Kind, Screen};
+
+    fn area() -> Rect {
+        Rect {
+            x: 10.0,
+            y: 10.0,
+            w: 400.0,
+            h: 600.0,
+        }
+    }
+
+    fn screen(name: &str) -> Screen {
+        Screen {
+            kind: Kind::Internal,
+            name: name.into(),
+            level: 0.5,
+        }
+    }
+
+    #[test]
+    fn the_arrow_of_a_tile_wins_over_the_tile() {
+        let m = Model::new();
+        let items = items(&m, area(), 1.0);
+        // The first tile: its arrow is at the right end, the rest is the main button.
+        let tile = items.iter().find(|i| i.act == Some(Act::Mic)).unwrap();
+        let arrow = hit(&items, tile.rect.x + tile.rect.w - 5.0, tile.rect.y + 10.0).unwrap();
+        assert_eq!(items[arrow].act, Some(Act::Open(Page::Mic)));
+        let main = hit(&items, tile.rect.x + 20.0, tile.rect.y + 10.0).unwrap();
+        assert_eq!(items[main].act, Some(Act::Mic));
+    }
+
+    #[test]
+    fn brightness_has_an_arrow_only_with_more_than_one_screen() {
+        let mut m = Model::new();
+        m.screens = vec![screen("A")];
+        let one = items(&m, area(), 1.0);
+        assert!(!one.iter().any(|i| i.act == Some(Act::Open(Page::Bright))));
+        m.screens.push(screen("B"));
+        let two = items(&m, area(), 1.0);
+        assert!(two.iter().any(|i| i.act == Some(Act::Open(Page::Bright))));
+    }
+
+    #[test]
+    fn no_slider_for_what_the_pc_does_not_have() {
+        let m = Model::new();
+        let all = items(&m, area(), 1.0);
+        assert!(!all.iter().any(|i| matches!(i.look, Look::Slider { .. })));
+    }
+
+    #[test]
+    fn the_main_page_fits_its_height() {
+        let mut m = Model::new();
+        m.volume = Some((0.5, false));
+        m.screens = vec![screen("A"), screen("B")];
+        for u in [1.0, 1.25, 1.5] {
+            let at = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 412.0 * u,
+                h: main_height(&m, u),
+            };
+            for i in items(&m, at, u) {
+                assert!(i.rect.y + i.rect.h <= at.h + 1.0, "u={u} {:?}", i.look);
+            }
+        }
+    }
+
+    #[test]
+    fn every_page_has_a_way_back() {
+        let mut m = Model::new();
+        m.volume = Some((0.5, false));
+        for p in [
+            Page::More,
+            Page::Mic,
+            Page::Power,
+            Page::Awake,
+            Page::Project,
+            Page::Bright,
+        ] {
+            m.page = p;
+            let all = items(&m, area(), 1.0);
+            assert!(all.iter().any(|i| i.act == Some(Act::Back)), "{p:?}");
+        }
+    }
+}

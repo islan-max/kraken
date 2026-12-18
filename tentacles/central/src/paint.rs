@@ -4,17 +4,21 @@
 use kraken_core::win::WideStr;
 use kraken_dock::gpu::{self, WindowTarget, color, rect, solid, upload};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWriteCreateFactory, IDWriteFactory,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::core::Result;
 use windows_numerics::Vector2;
 
+use crate::ui::{self, Item, Look, Rect};
 use crate::{MARGIN, WIDTH};
 
 const RADIUS: f32 = 25.0;
@@ -22,9 +26,9 @@ const PAD: f32 = 14.0;
 const GAP: f32 = 10.0;
 /// The areas inside, like the tiles of the plan.
 const AREA_RADIUS: f32 = 25.0;
-const CONTROLS: f32 = 264.0;
+/// The controls and the buttons inside them.
+const TILE_RADIUS: f32 = 15.0;
 const CALENDAR: f32 = 250.0;
-const NOTES_MIN: f32 = 60.0;
 const TITLE: f32 = 17.0;
 const DOT: f32 = 4.0;
 /// How much the shadow picture is shrunk before it is made (the card stretches it back).
@@ -33,10 +37,17 @@ const SHADOW_SHRINK: f32 = 4.0;
 /// #17181a over the glass; the plan's panel is 92% of it.
 const VEIL: [u8; 3] = [0x17, 0x18, 0x1a];
 const VEIL_ALPHA: f32 = 0.92;
-/// Windows asks for more of the colour behind when there is no glass.
+/// The tiles are white at 6%, the round part of a button 9%, the filled part of a bar 17%.
 const AREA_ALPHA: f32 = 16.0 / 255.0;
+const ROUND_ALPHA: f32 = 23.0 / 255.0;
+const FILL_ALPHA: f32 = 43.0 / 255.0;
+const HOVER_ALPHA: f32 = 18.0 / 255.0;
+const SWITCH_OFF: f32 = 38.0 / 255.0;
 const RIM_ALPHA: f32 = 29.0 / 255.0;
 const INK: [u8; 3] = [0xf1, 0xf1, 0xf2];
+const DIM: [u8; 3] = [0xb6, 0xb9, 0xbc];
+/// What is written on the accent colour.
+const ON_ACCENT: [u8; 3] = [0x0f, 0x1b, 0x21];
 
 pub struct Panel {
     pub x: f32,
@@ -53,8 +64,6 @@ pub struct Layout {
     pub h: f32,
     pub margin: f32,
     pub panel: Panel,
-    /// Controls, notifications and calendar: x, y, w, h.
-    pub areas: [(f32, f32, f32, f32); 3],
     /// How far the picture goes to be out of the window.
     pub slide: f32,
 }
@@ -72,68 +81,154 @@ impl Layout {
             h: (h - 2.0 * margin).max(1.0),
             radius: RADIUS * u,
         };
-        let (pad, gap) = ((PAD * u).round(), (GAP * u).round());
-        let inner = panel.h - 2.0 * pad - 2.0 * gap;
-        let controls = (CONTROLS * u).round().min(inner * 0.4);
-        let calendar = (CALENDAR * u).round().min(inner * 0.35);
-        let notes = (inner - controls - calendar).max(NOTES_MIN * u);
-        let (x, aw) = (panel.x + pad, pw - 2.0 * pad);
-        let y0 = panel.y + pad;
-        let areas = [
-            (x, y0, aw, controls),
-            (x, y0 + controls + gap, aw, notes),
-            (x, y0 + controls + gap + notes + gap, aw, calendar),
-        ];
         Layout {
             u,
             w,
             h,
             margin,
             panel,
-            areas,
             slide: w,
         }
     }
-}
 
-fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> D2D1_ROUNDED_RECT {
-    D2D1_ROUNDED_RECT {
-        rect: rect(x, y, w, h),
-        radiusX: r,
-        radiusY: r,
+    /// Controls, notifications and calendar: the first takes what it needs; with `alone` it
+    /// takes all and the other two are hidden.
+    pub fn areas(&self, controls: f32, alone: bool) -> [Rect; 3] {
+        let u = self.u;
+        let p = &self.panel;
+        let (pad, gap) = ((PAD * u).round(), (GAP * u).round());
+        let (x, w) = (p.x + pad, p.w - 2.0 * pad);
+        let y0 = p.y + pad;
+        let inner = p.h - 2.0 * pad;
+        if alone {
+            let all = Rect {
+                x,
+                y: y0,
+                w,
+                h: inner,
+            };
+            let none = Rect {
+                x,
+                y: y0 + inner,
+                w,
+                h: 0.0,
+            };
+            return [all, none, none];
+        }
+        let rest = inner - controls - 2.0 * gap;
+        let calendar = (CALENDAR * u).round().min(rest * 0.45);
+        let notes = (rest - calendar).max(0.0);
+        [
+            Rect {
+                x,
+                y: y0,
+                w,
+                h: controls,
+            },
+            Rect {
+                x,
+                y: y0 + controls + gap,
+                w,
+                h: notes,
+            },
+            Rect {
+                x,
+                y: y0 + controls + gap + notes + gap,
+                w,
+                h: calendar,
+            },
+        ]
     }
 }
 
-/// Draws the panel once; moving it is the compositor's job.
+fn rounded(r: &Rect, radius: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT {
+        rect: rect(r.x, r.y, r.w, r.h),
+        radiusX: radius,
+        radiusY: radius,
+    }
+}
+
+/// The text formats of one drawing.
+struct Fonts {
+    title: IDWriteTextFormat,
+    strong: IDWriteTextFormat,
+    row: IDWriteTextFormat,
+    small: IDWriteTextFormat,
+    note: IDWriteTextFormat,
+    percent: IDWriteTextFormat,
+    icon: IDWriteTextFormat,
+    icon_small: IDWriteTextFormat,
+}
+
+impl Fonts {
+    fn new(u: f32) -> Result<Self> {
+        let dw: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let make = |font: &str,
+                    weight: DWRITE_FONT_WEIGHT,
+                    size: f32,
+                    align: DWRITE_TEXT_ALIGNMENT|
+         -> Result<IDWriteTextFormat> {
+            unsafe {
+                let f = dw.CreateTextFormat(
+                    WideStr::new(font).pcwstr(),
+                    None,
+                    weight,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size * u,
+                    WideStr::new("pt-BR").pcwstr(),
+                )?;
+                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                f.SetTextAlignment(align)?;
+                Ok(f)
+            }
+        };
+        const TEXT: &str = "Segoe UI Variable Text";
+        const ICONS: &str = "Segoe Fluent Icons";
+        let (left, center, right) = (
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+        );
+        Ok(Fonts {
+            title: make(TEXT, DWRITE_FONT_WEIGHT_SEMI_BOLD, TITLE, left)?,
+            strong: make(TEXT, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0, left)?,
+            row: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 15.0, left)?,
+            small: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 12.0, left)?,
+            note: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 13.0, left)?,
+            percent: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 14.0, right)?,
+            icon: make(ICONS, DWRITE_FONT_WEIGHT_NORMAL, 17.0, center)?,
+            icon_small: make(ICONS, DWRITE_FONT_WEIGHT_NORMAL, 13.0, center)?,
+        })
+    }
+}
+
+/// What changes from one drawing to the next.
+pub struct View<'a> {
+    pub items: &'a [Item],
+    pub hover: Option<usize>,
+    /// The controls take the whole panel (a page other than the main one).
+    pub alone: bool,
+    pub areas: [Rect; 3],
+}
+
+/// Draws the panel; moving it is the compositor's job.
 pub fn draw(
     win: &mut WindowTarget,
     ctx: &ID2D1DeviceContext,
     l: &Layout,
     accent: [u8; 3],
     glass: bool,
-    _light: bool,
+    view: &View,
 ) -> Result<()> {
     let u = l.u;
     let small = |v: f32| (v / SHADOW_SHRINK).round().max(1.0) as usize;
     let (sw, sh) = (small(l.w), small(l.h));
     let px = gpu::shadow_pixels(sw, sh, small(l.margin), l.panel.radius / SHADOW_SHRINK);
     let shadow = upload(ctx, sw, sh, &px)?;
-    let dw: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-    let title = unsafe {
-        let f = dw.CreateTextFormat(
-            WideStr::new("Segoe UI Variable Text").pcwstr(),
-            None,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,
-            TITLE * u,
-            WideStr::new("pt-BR").pcwstr(),
-        )?;
-        f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-        f
-    };
-    let names = ["Controles", "Notificações", "Calendário"];
+    let fonts = Fonts::new(u)?;
     let (w, h) = (l.w as u32, l.h as u32);
     win.frame(ctx, w, h, || unsafe {
         // The window is see-through: coloured text edges would look dirty.
@@ -150,55 +245,359 @@ pub fn draw(
         let p = &l.panel;
         gpu::erase(ctx, rect(p.x, p.y, p.w, p.h), p.radius)?;
         let veil = if glass { VEIL_ALPHA } else { 1.0 };
-        ctx.FillRoundedRectangle(
-            &rounded(p.x, p.y, p.w, p.h, p.radius),
-            &solid(ctx, VEIL, veil)?,
-        );
+        let whole = Rect {
+            x: p.x,
+            y: p.y,
+            w: p.w,
+            h: p.h,
+        };
+        ctx.FillRoundedRectangle(&rounded(&whole, p.radius), &solid(ctx, VEIL, veil)?);
         let line = u.round().max(1.0);
         let half = line / 2.0;
+        let edge = Rect {
+            x: p.x + half,
+            y: p.y + half,
+            w: p.w - line,
+            h: p.h - line,
+        };
         ctx.DrawRoundedRectangle(
-            &rounded(
-                p.x + half,
-                p.y + half,
-                p.w - line,
-                p.h - line,
-                p.radius - half,
-            ),
+            &rounded(&edge, p.radius - half),
             &solid(ctx, [255, 255, 255], RIM_ALPHA)?,
             line,
             None,
         );
-        let tile = solid(ctx, [255, 255, 255], AREA_ALPHA)?;
-        let ink = solid(ctx, INK, 1.0)?;
-        let dot = solid(ctx, accent, 1.0)?;
-        for (&(x, y, aw, ah), name) in l.areas.iter().zip(names) {
-            ctx.FillRoundedRectangle(&rounded(x, y, aw, ah, AREA_RADIUS * u), &tile);
-            // Same height as the 34 px title line of the plan, 14 px from the edge.
-            let (tx, ty, th) = (x + PAD * u, y + 4.0 * u, 34.0 * u);
-            let r = DOT * u;
-            ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: Vector2 {
-                        x: tx + r,
-                        y: ty + th / 2.0,
+        if !view.alone {
+            // Not made yet: only their names, so that the division can be seen.
+            let tile = solid(ctx, [255, 255, 255], AREA_ALPHA)?;
+            let ink = solid(ctx, INK, 1.0)?;
+            let dot = solid(ctx, accent, 1.0)?;
+            for (a, name) in view.areas[1..].iter().zip(["Notificações", "Calendário"]) {
+                ctx.FillRoundedRectangle(&rounded(a, AREA_RADIUS * u), &tile);
+                let (tx, ty, th) = (a.x + PAD * u, a.y + 4.0 * u, 34.0 * u);
+                let r = DOT * u;
+                ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 {
+                            x: tx + r,
+                            y: ty + th / 2.0,
+                        },
+                        radiusX: r,
+                        radiusY: r,
                     },
-                    radiusX: r,
-                    radiusY: r,
-                },
-                &dot,
-            );
-            let wide: Vec<u16> = name.encode_utf16().collect();
-            let layout = dw.CreateTextLayout(&wide, &title, aw - 2.0 * PAD * u, th)?;
-            ctx.DrawTextLayout(
-                Vector2 {
+                    &dot,
+                );
+                let at = Rect {
                     x: tx + 2.0 * r + 8.0 * u,
                     y: ty,
-                },
-                &layout,
-                &ink,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            );
+                    w: a.w - 2.0 * PAD * u,
+                    h: th,
+                };
+                text(ctx, name, &fonts.title, &at, &ink);
+            }
+        }
+        for (i, item) in view.items.iter().enumerate() {
+            let hot = view.hover == Some(i) && item.act.is_some();
+            item_draw(ctx, &fonts, item, hot, accent, u)?;
         }
         Ok(())
     })
+}
+
+fn text(
+    ctx: &ID2D1DeviceContext,
+    s: &str,
+    f: &IDWriteTextFormat,
+    at: &Rect,
+    brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+) {
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    unsafe {
+        ctx.DrawText(
+            &wide,
+            f,
+            &rect(at.x, at.y, at.w, at.h),
+            brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+    }
+}
+
+fn glyph(
+    ctx: &ID2D1DeviceContext,
+    f: &Fonts,
+    c: char,
+    at: &Rect,
+    small: bool,
+    brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+) {
+    let mut b = [0u8; 4];
+    let format = if small { &f.icon_small } else { &f.icon };
+    text(ctx, c.encode_utf8(&mut b), format, at, brush);
+}
+
+fn item_draw(
+    ctx: &ID2D1DeviceContext,
+    f: &Fonts,
+    item: &Item,
+    hot: bool,
+    accent: [u8; 3],
+    u: f32,
+) -> Result<()> {
+    let r = &item.rect;
+    let white = |a: f32| solid(ctx, [255, 255, 255], a);
+    let ink = solid(ctx, INK, 1.0)?;
+    let dim = solid(ctx, DIM, 1.0)?;
+    unsafe {
+        match &item.look {
+            Look::Header { title, back } => {
+                if *back {
+                    let g = Rect {
+                        x: r.x,
+                        y: r.y,
+                        w: 24.0 * u,
+                        h: r.h,
+                    };
+                    glyph(ctx, f, ui::BACK, &g, true, &ink);
+                    let t = Rect {
+                        x: r.x + 28.0 * u,
+                        y: r.y,
+                        w: r.w - 28.0 * u,
+                        h: r.h,
+                    };
+                    text(ctx, title, &f.title, &t, &ink);
+                } else {
+                    text(ctx, title, &f.title, r, &ink);
+                }
+            }
+            Look::Pill(label) => {
+                let a = if hot { 0.14 } else { 0.08 };
+                ctx.FillRoundedRectangle(&rounded(r, 10.0 * u), &white(a)?);
+                let t = Rect {
+                    x: r.x + 14.0 * u,
+                    y: r.y,
+                    w: r.w - 30.0 * u,
+                    h: r.h,
+                };
+                text(ctx, label, &f.strong, &t, &ink);
+                let g = Rect {
+                    x: r.x + r.w - 24.0 * u,
+                    y: r.y,
+                    w: 16.0 * u,
+                    h: r.h,
+                };
+                glyph(ctx, f, ui::GO, &g, true, &ink);
+            }
+            Look::Tile {
+                glyph: c,
+                title,
+                sub,
+                on,
+            } => {
+                let a = AREA_ALPHA + if hot { 0.04 } else { 0.0 };
+                ctx.FillRoundedRectangle(&rounded(r, TILE_RADIUS * u), &white(a)?);
+                let cx = r.x + 10.0 * u + 18.0 * u;
+                let cy = r.y + r.h / 2.0;
+                let round = if *on {
+                    solid(ctx, accent, 1.0)?
+                } else {
+                    white(ROUND_ALPHA)?
+                };
+                ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { x: cx, y: cy },
+                        radiusX: 18.0 * u,
+                        radiusY: 18.0 * u,
+                    },
+                    &round,
+                );
+                let g = Rect {
+                    x: cx - 18.0 * u,
+                    y: cy - 18.0 * u,
+                    w: 36.0 * u,
+                    h: 36.0 * u,
+                };
+                let on_ink = solid(ctx, ON_ACCENT, 1.0)?;
+                glyph(ctx, f, *c, &g, false, if *on { &on_ink } else { &ink });
+                let tx = r.x + 55.0 * u;
+                let tw = r.w - 55.0 * u - 34.0 * u;
+                let tw = if tw < 20.0 * u {
+                    r.w - 55.0 * u - 6.0 * u
+                } else {
+                    tw
+                };
+                text(
+                    ctx,
+                    title,
+                    &f.strong,
+                    &Rect {
+                        x: tx,
+                        y: r.y + 9.0 * u,
+                        w: tw,
+                        h: 20.0 * u,
+                    },
+                    &ink,
+                );
+                text(
+                    ctx,
+                    sub,
+                    &f.small,
+                    &Rect {
+                        x: tx,
+                        y: r.y + 29.0 * u,
+                        w: tw,
+                        h: 18.0 * u,
+                    },
+                    &dim,
+                );
+            }
+            Look::Arrow => {
+                if hot {
+                    ctx.FillRoundedRectangle(&rounded(r, TILE_RADIUS * u), &white(0.06)?);
+                }
+                let faint = solid(ctx, INK, 0.65)?;
+                glyph(ctx, f, ui::GO, r, true, &faint);
+            }
+            Look::Slider {
+                glyph: c,
+                label,
+                level,
+            } => {
+                let shape = rounded(r, TILE_RADIUS * u);
+                ctx.FillRoundedRectangle(&shape, &white(AREA_ALPHA)?);
+                // The filled part is the same shape, cut at the level.
+                let cut = rect(r.x, r.y, r.w * level.clamp(0.0, 1.0), r.h);
+                ctx.PushAxisAlignedClip(&cut, D2D1_ANTIALIAS_MODE_ALIASED);
+                ctx.FillRoundedRectangle(&shape, &white(FILL_ALPHA)?);
+                ctx.PopAxisAlignedClip();
+                let g = Rect {
+                    x: r.x + 10.0 * u,
+                    y: r.y,
+                    w: 24.0 * u,
+                    h: r.h,
+                };
+                glyph(ctx, f, *c, &g, false, &ink);
+                let t = Rect {
+                    x: r.x + 44.0 * u,
+                    y: r.y,
+                    w: r.w - 110.0 * u,
+                    h: r.h,
+                };
+                text(ctx, label, &f.row, &t, &ink);
+                let pc = Rect {
+                    x: r.x + r.w - 70.0 * u,
+                    y: r.y,
+                    w: 56.0 * u,
+                    h: r.h,
+                };
+                text(
+                    ctx,
+                    &format!("{}%", (level * 100.0).round() as i32),
+                    &f.percent,
+                    &pc,
+                    &ink,
+                );
+            }
+            Look::Choice { label, checked } => {
+                if hot {
+                    ctx.FillRoundedRectangle(&rounded(r, 12.0 * u), &white(HOVER_ALPHA)?);
+                }
+                text(
+                    ctx,
+                    label,
+                    &f.row,
+                    &Rect {
+                        x: r.x + 8.0 * u,
+                        w: r.w - 48.0 * u,
+                        ..*r
+                    },
+                    &ink,
+                );
+                if *checked {
+                    let acc = solid(ctx, accent, 1.0)?;
+                    let g = Rect {
+                        x: r.x + r.w - 36.0 * u,
+                        w: 28.0 * u,
+                        ..*r
+                    };
+                    glyph(ctx, f, ui::CHECK, &g, false, &acc);
+                }
+            }
+            Look::Switch { label, sub, on } => {
+                if hot {
+                    ctx.FillRoundedRectangle(&rounded(r, 12.0 * u), &white(HOVER_ALPHA)?);
+                }
+                let tw = r.w - 70.0 * u;
+                text(
+                    ctx,
+                    label,
+                    &f.row,
+                    &Rect {
+                        x: r.x + 8.0 * u,
+                        y: r.y + 4.0 * u,
+                        w: tw,
+                        h: 22.0 * u,
+                    },
+                    &ink,
+                );
+                text(
+                    ctx,
+                    sub,
+                    &f.note,
+                    &Rect {
+                        x: r.x + 8.0 * u,
+                        y: r.y + 24.0 * u,
+                        w: tw,
+                        h: 20.0 * u,
+                    },
+                    &dim,
+                );
+                let (sw, sh) = (42.0 * u, 24.0 * u);
+                let at = Rect {
+                    x: r.x + r.w - sw - 8.0 * u,
+                    y: r.y + (r.h - sh) / 2.0,
+                    w: sw,
+                    h: sh,
+                };
+                let body = if *on {
+                    solid(ctx, accent, 1.0)?
+                } else {
+                    white(SWITCH_OFF)?
+                };
+                ctx.FillRoundedRectangle(&rounded(&at, sh / 2.0), &body);
+                let knob = if *on {
+                    solid(ctx, ON_ACCENT, 1.0)?
+                } else {
+                    solid(ctx, [255, 255, 255], 1.0)?
+                };
+                let kx = if *on {
+                    at.x + sw - 12.0 * u
+                } else {
+                    at.x + 12.0 * u
+                };
+                ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 {
+                            x: kx,
+                            y: at.y + sh / 2.0,
+                        },
+                        radiusX: 9.0 * u,
+                        radiusY: 9.0 * u,
+                    },
+                    &knob,
+                );
+            }
+            Look::Note(s) => text(
+                ctx,
+                s,
+                &f.note,
+                &Rect {
+                    x: r.x + 2.0 * u,
+                    ..*r
+                },
+                &dim,
+            ),
+        }
+    }
+    Ok(())
 }
