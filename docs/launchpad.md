@@ -16,11 +16,14 @@ Uma tela que cobre o monitor inteiro com desfoque e mostra os apps. Substitui o 
 
 ## Referência visual
 
-O visual é o do Launchpad do MyDockFinder, que o usuário já está acostumado a usar. Vale a regra de copiar visual: achar a referência em uso, medir, e só dizer que ficou pronto depois de comparar lado a lado.
+O visual é o do Launchpad do MyDockFinder, que o usuário já está acostumado a usar. O usuário disse que **não precisa abrir o programa**: a melhor forma é estudar **como o código faz**. Vale a regra de copiar visual: medir e comparar lado a lado antes de dizer que ficou pronto. Se mesmo assim for preciso ver o MyDockFinder rodando, pode, mas **avisar antes de abrir e fechar depois**, porque ele briga com as barras do Kraken.
 
-- Os arquivos dele estão em `Projetos\Kraken\refs\MyDockFinder` (o programa é o `Mydock.exe`, e a pasta `launchpad` tem os ícones e o cache). Não há fotos do Launchpad: é preciso abri-lo e medir.
-- Ele só serve para estudo. Não copiar código nem arquivos dele para o Kraken.
-- Abrir o MyDockFinder atrapalha o Kraken: as barras e a sobreposição dele brigam com as nossas. **Avisar o usuário antes de abrir e fechar depois.**
+Onde estudar, tudo em `Projetos\Kraken\refs`, só leitura:
+
+- `MyDockFinder`: o programa é o `Mydock.exe`, a pasta `launchpad` tem ícones e cache, e `padconfig.xml` guarda a configuração. Só estudo: não copiar código nem arquivos para o Kraken.
+- `WacOS` (`WacOS-build-70.zip` e a pasta `x`): também tem um Launchpad. Só estudo.
+- `FluidWin` e `komorebi`: referências de janelas e desfoque.
+- O próprio Windows: como ele faz a pesquisa já selecionada, o foco no primeiro resultado e a lista de apps instalados (pasta do menu Iniciar, apps da Loja). Conferir na documentação da Microsoft, sem supor.
 
 ## O que perguntar ao usuário
 
