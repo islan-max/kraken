@@ -2,6 +2,13 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.4.0 (2026-12-18)
+
+### Novo
+- Calendário do mês embaixo, com o dia de hoje marcado e um ponto nos feriados nacionais. Setas passam o mês. Não tem lista de eventos: o lugar fica pronto para o widget do calendário.
+- Os feriados são calculados no PC (fixos mais a Sexta-feira Santa, pela data da Páscoa; 20 de novembro vale a partir de 2024). Carnaval e Corpus Christi são ponto facultativo e não são marcados. Nada vem da internet.
+- Continua aparecendo só com no máximo 2 notificações.
+
 ## 0.3.0 (2026-12-18)
 
 ### Novo

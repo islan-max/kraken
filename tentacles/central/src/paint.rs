@@ -759,6 +759,93 @@ fn item_draw(
             Look::Empty(s) => {
                 text(ctx, s, &f.small_center, r, &dim);
             }
+            Look::Chevron(left) => {
+                if hot {
+                    ctx.FillRoundedRectangle(&rounded(r, 10.0 * u), &white(0.1)?);
+                }
+                glyph(
+                    ctx,
+                    f,
+                    if *left { '\u{E76B}' } else { ui::GO },
+                    r,
+                    true,
+                    &ink,
+                );
+            }
+            Look::Month {
+                year,
+                month,
+                today,
+                holidays,
+            } => {
+                let cal = crate::calendar::MONTHS;
+                let label = format!("{} {}", cal[*month as usize - 1], year);
+                // The name of the month sits at the right of the title, left of the arrows.
+                let head = Rect {
+                    x: r.x,
+                    y: r.y - 38.0 * u,
+                    w: r.w - 78.0 * u,
+                    h: 30.0 * u,
+                };
+                text(ctx, &label, &f.small_right, &head, &dim);
+                let cw = r.w / 7.0;
+                let first = crate::calendar::weekday(*year, *month, 1) as f32;
+                let total = crate::calendar::days_in(*year, *month);
+                let rows = ((first as u32 + total).div_ceil(7)) as f32;
+                let rh = ((r.h - 22.0 * u) / rows.max(5.0)).min(32.0 * u);
+                for (i, d) in ["D", "S", "T", "Q", "Q", "S", "S"].iter().enumerate() {
+                    let c = Rect {
+                        x: r.x + i as f32 * cw,
+                        y: r.y,
+                        w: cw,
+                        h: 22.0 * u,
+                    };
+                    text(ctx, d, &f.small_center, &c, &dim);
+                }
+                let accent_brush = solid(ctx, accent, 1.0)?;
+                let on_accent = solid(ctx, ON_ACCENT, 1.0)?;
+                let holiday = solid(ctx, accent, 1.0)?;
+                for day in 1..=total {
+                    let slot = first as u32 + day - 1;
+                    let (col, row) = ((slot % 7) as f32, (slot / 7) as f32);
+                    let c = Rect {
+                        x: r.x + col * cw,
+                        y: r.y + 22.0 * u + row * rh,
+                        w: cw,
+                        h: rh,
+                    };
+                    let is_today = *today == Some(day);
+                    if is_today {
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: Vector2 {
+                                    x: c.x + cw / 2.0,
+                                    y: c.y + rh / 2.0,
+                                },
+                                radiusX: (rh / 2.0 - 1.0 * u).min(cw / 2.0),
+                                radiusY: rh / 2.0 - 1.0 * u,
+                            },
+                            &accent_brush,
+                        );
+                    }
+                    let dim_day = solid(ctx, INK, 0.9)?;
+                    let brush = if is_today { &on_accent } else { &dim_day };
+                    text(ctx, &day.to_string(), &f.small_center, &c, brush);
+                    if holidays.contains(&day) {
+                        // A small dot under the number, in the colour of the accent.
+                        let (px, py) = (c.x + cw / 2.0, c.y + rh - 4.0 * u);
+                        let dot = if is_today { &on_accent } else { &holiday };
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: Vector2 { x: px, y: py },
+                                radiusX: 2.0 * u,
+                                radiusY: 2.0 * u,
+                            },
+                            dot,
+                        );
+                    }
+                }
+            }
             Look::Note(s) => text(
                 ctx,
                 s,

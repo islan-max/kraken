@@ -21,6 +21,9 @@ fn main() -> windows::core::Result<()> {
     }
     // `--com-gpu`: the graphics card and the glass already exist, as inside kraken (the bars
     // made them), so that what is left is the cost of the Central alone.
+    if std::env::args().any(|a| a == "--sem-notificacoes") {
+        kraken_central::pretend_no_notifications();
+    }
     if std::env::args().nth(1).as_deref() == Some("--sondar") {
         print!("{}", kraken_central::probe());
         return Ok(());

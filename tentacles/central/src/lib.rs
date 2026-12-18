@@ -4,6 +4,7 @@
 //! that picture, so the program does almost nothing meanwhile.
 
 mod bright;
+mod calendar;
 mod notify;
 mod paint;
 mod power;
@@ -398,6 +399,9 @@ fn draw_open(o: &mut Open, m: &mut ui::Model) -> windows::core::Result<()> {
         o.scroll_max = max;
         m.scroll = m.scroll.clamp(0.0, max);
         o.items.extend(more);
+        if calendar {
+            o.items.extend(ui::calendar_items(m, areas[2], u));
+        }
     }
     let view = paint::View {
         items: &o.items,
@@ -515,6 +519,9 @@ fn open_window(
         model.project = project::read();
         model.screens.clear();
         model.notes.clear();
+        let now = unsafe { GetLocalTime() };
+        model.today = (now.wYear as i32, now.wMonth as u32, now.wDay as u32);
+        model.month = (model.today.0, model.today.1);
         model.scroll = 0.0;
         let monitors = kraken_dock::monitors::list()
             .into_iter()
@@ -593,7 +600,11 @@ fn told(msg: u32) {
             WM_POWER => model.power = power::read(),
             WM_NOTES => {
                 if let Some(found) = o.notify.found.lock().unwrap().take() {
-                    model.notes = found;
+                    model.notes = if NO_NOTES.load(std::sync::atomic::Ordering::Relaxed) {
+                        Vec::new()
+                    } else {
+                        found
+                    };
                     model.hide = notify::screen_shared();
                 }
             }
@@ -747,6 +758,9 @@ fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool
         }
         Act::Awake => set_awake(m, !m.awake.on, m.awake.choice),
         Act::AwakeFor(i) => set_awake(m, m.awake.on, i),
+        Act::Month(by) => {
+            m.month = calendar::shift(m.month.0, m.month.1, by);
+        }
         Act::ClearAll => {
             let ids = m
                 .notes
@@ -944,6 +958,14 @@ fn send_dummy_key() {
         SendInput(&inputs, size_of::<INPUT>() as i32);
     }
 }
+
+/// Only for the example `painel --sem-notificacoes`: the panel shows no notification, to see
+/// what it looks like with few of them, without touching those of the person.
+pub fn pretend_no_notifications() {
+    NO_NOTES.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+static NO_NOTES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What each control reads now, in words (`painel --sondar`, to see what answers on this PC).
 pub fn probe() -> String {

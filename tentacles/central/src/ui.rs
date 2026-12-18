@@ -39,6 +39,8 @@ pub enum Act {
     Capture,
     Lock,
     ClearAll,
+    /// Another month, before (-1) or after (+1).
+    Month(i32),
     ClearGroup(usize),
     /// Group, then note.
     Remove(usize, usize),
@@ -87,6 +89,9 @@ pub struct Model {
     pub hide: bool,
     /// How far the list is scrolled, in pixels.
     pub scroll: f32,
+    /// Today, and the month that the calendar shows.
+    pub today: (i32, u32, u32),
+    pub month: (i32, u32),
 }
 
 impl Model {
@@ -106,6 +111,8 @@ impl Model {
             notes: Vec::new(),
             hide: false,
             scroll: 0.0,
+            today: (2026, 1, 1),
+            month: (2026, 1),
         }
     }
 }
@@ -155,6 +162,15 @@ pub enum Look {
     },
     /// The small cross that takes away one notification or all of an app.
     Cross,
+    /// The month, with its days.
+    Month {
+        year: i32,
+        month: u32,
+        today: Option<u32>,
+        holidays: Vec<u32>,
+    },
+    /// A small arrow to the left (true) or to the right.
+    Chevron(bool),
     /// Said in the middle of the list.
     Empty(&'static str),
 }
@@ -554,6 +570,44 @@ pub fn calendar_shown(m: &Model) -> bool {
 
 fn total(m: &Model) -> usize {
     m.notes.iter().map(|g| g.notes.len()).sum()
+}
+
+/// The calendar inside its area: the month and the two arrows.
+pub fn calendar_items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
+    let (year, month) = m.month;
+    let side = 30.0 * u;
+    let top = 4.0 * u + 34.0 * u;
+    let arrow = |left: bool, x: f32| Item {
+        clip: None,
+        rect: Rect {
+            x,
+            y: at.y + 6.0 * u,
+            w: side,
+            h: 30.0 * u,
+        },
+        act: Some(Act::Month(if left { -1 } else { 1 })),
+        look: Look::Chevron(left),
+    };
+    vec![
+        arrow(true, at.x + at.w - 2.0 * side - 14.0 * u),
+        arrow(false, at.x + at.w - side - 8.0 * u),
+        Item {
+            clip: None,
+            rect: Rect {
+                x: at.x + 12.0 * u,
+                y: at.y + top,
+                w: at.w - 24.0 * u,
+                h: (at.h - top - 10.0 * u).max(0.0),
+            },
+            act: None,
+            look: Look::Month {
+                year,
+                month,
+                today: (m.today.0 == year && m.today.1 == month).then_some(m.today.2),
+                holidays: crate::calendar::holidays(year, month),
+            },
+        },
+    ]
 }
 
 const BLOCK_GAP: f32 = 8.0;
