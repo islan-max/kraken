@@ -426,7 +426,9 @@ fn icon(aumid: &str) -> Result<Arc<Icon>> {
 
 /// The pixels of a bitmap of the shell, BGRA, as it is: the shell makes them premultiplied.
 /// Only the size of `ICON` square is used; others are cut or filled by the caller.
-unsafe fn pixels(bitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<(Vec<u8>, u32)> {
+pub(crate) unsafe fn pixels(
+    bitmap: windows::Win32::Graphics::Gdi::HBITMAP,
+) -> Option<(Vec<u8>, u32)> {
     unsafe {
         let mut info = BITMAP::default();
         if GetObjectW(

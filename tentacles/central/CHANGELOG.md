@@ -2,6 +2,14 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.7.0 (2026-12-18)
+
+### Novo
+- Mais, "Apps ao fundo": lista os programas que têm ícone perto do relógio e estão abertos. Um toque abre o menu do app: abrir, esconder da lista, subir, descer e fechar. A ordem e os escondidos ficam num arquivo pequeno (`central-apps.txt`).
+- Fechar encerra o processo, então pede dois toques e avisa que o que não foi salvo se perde. Nunca aparece para o Windows, o Explorer, o Kraken e o Claude.
+- Mais, "Copiados": os últimos 10 textos copiados. Um toque devolve o texto para a área de transferência. Fica só na memória (nada vai para arquivo) e some ao fechar o Kraken; o que um gerenciador de senhas marca como secreto não entra.
+- O Windows avisa por mensagem quando algo é copiado, sem ficar conferindo.
+
 ## 0.6.0 (2026-12-18)
 
 ### Novo

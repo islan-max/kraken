@@ -3,8 +3,10 @@
 //! notice that Windows gives to a hook. Open, it draws once; the slide is the compositor moving
 //! that picture, so the program does almost nothing meanwhile.
 
+mod apps;
 mod bright;
 mod calendar;
+mod clip;
 mod devices;
 mod looks;
 mod net;
@@ -29,6 +31,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
+use windows::Win32::System::DataExchange::AddClipboardFormatListener;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
@@ -75,6 +78,8 @@ pub(crate) const WM_NOTES: u32 = WM_APP + 7;
 const WM_WHEEL: u32 = WM_APP + 8;
 /// A Wi-Fi or Bluetooth question has its answer.
 pub(crate) const WM_NET: u32 = WM_APP + 9;
+/// The list of background apps is read.
+pub(crate) const WM_APPS: u32 = WM_APP + 10;
 
 /// Sizes at 100%.
 pub(crate) const WIDTH: f32 = 440.0;
@@ -159,6 +164,10 @@ impl Tentacle for Central {
             )?
         };
         CONTROL.set(control);
+        // Windows says by a message when something is copied; nothing runs until then.
+        unsafe {
+            let _ = AddClipboardFormatListener(control);
+        }
         let keyboard_hook =
             unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) }
                 .inspect_err(|e| info!("central: sem o atalho Win+A ({e})"))
@@ -524,6 +533,7 @@ fn open_window(
         model.project = project::read();
         model.screens.clear();
         model.notes.clear();
+        model.prefs = apps::Prefs::load();
         model.dark = looks::dark();
         model.night = looks::night();
         model.nets.clear();
@@ -578,7 +588,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_CLOSE_PANEL => hide(),
         WM_TIMER if wp.0 == TIMER_SLIDE => step(),
         WM_TIMER if wp.0 == TIMER_AWAKE => awake_ended(),
-        WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT | WM_NOTES | WM_NET => told(msg),
+        WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT | WM_NOTES | WM_NET | WM_APPS => told(msg),
+        WM_CLIPBOARDUPDATE if hwnd == CONTROL.get() => clip::changed(hwnd),
         WM_MOUSEWHEEL => wheel(((wp.0 >> 16) & 0xffff) as i16),
         WM_WHEEL => wheel(wp.0 as i16),
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSELEAVE | WM_CAPTURECHANGED => {
@@ -608,6 +619,12 @@ fn told(msg: u32) {
             }
             WM_MIC => model.mic = o.sound.mic.as_ref().and_then(|e| e.muted()),
             WM_POWER => model.power = power::read(),
+            WM_APPS => {
+                if let Some(mut found) = apps::take() {
+                    apps::sort(&mut found, &model.prefs);
+                    model.apps = found;
+                }
+            }
             WM_NET => {
                 let found = net::take();
                 if let Some((wifi, bt)) = found.radios {
@@ -754,6 +771,12 @@ fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool
             match p {
                 Page::Wifi => net::spawn(control, net::Job::Nets),
                 Page::Bluetooth => net::spawn(control, net::Job::Bts),
+                Page::Apps => {
+                    m.sel = None;
+                    m.sure = false;
+                    apps::spawn(control);
+                }
+                Page::Clip => m.clips = clip::list(),
                 Page::Sound => {
                     m.outs = devices::list(true);
                     m.ins = devices::list(false);
@@ -826,7 +849,73 @@ fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool
                 m.ins = devices::list(false);
             }
         }
-        Act::Back => m.page = Page::Main,
+        Act::Back => {
+            if m.sel.take().is_some() {
+                m.sure = false;
+            } else if matches!(m.page, Page::Apps | Page::Clip) {
+                m.page = Page::More;
+            } else {
+                m.page = Page::Main;
+            }
+        }
+        Act::App(i) => {
+            m.sel = Some(i);
+            m.sure = false;
+        }
+        Act::AppOpen => {
+            if let Some(a) = m.sel.and_then(|i| m.apps.get(i)) {
+                apps::open(a);
+                *hide_now = true;
+            }
+        }
+        Act::AppHide => {
+            if let Some(a) = m.sel.and_then(|i| m.apps.get(i)) {
+                let e = a.exe.clone();
+                if m.prefs.shown(&e) {
+                    m.prefs.hidden.push(e);
+                } else {
+                    m.prefs.hidden.retain(|h| *h != e);
+                }
+                m.prefs.save();
+            }
+        }
+        Act::AppUp | Act::AppDown => {
+            if let Some(i) = m.sel {
+                let j = if a == Act::AppUp {
+                    i.wrapping_sub(1)
+                } else {
+                    i + 1
+                };
+                if j < m.apps.len() {
+                    m.apps.swap(i, j);
+                    m.sel = Some(j);
+                    m.prefs.order = m.apps.iter().map(|a| a.exe.clone()).collect();
+                    m.prefs.save();
+                }
+            }
+        }
+        Act::AppClose => {
+            if !m.sure {
+                m.sure = true;
+            } else {
+                if let Some(a) = m.sel.and_then(|i| m.apps.get(i)).cloned() {
+                    apps::close(&a);
+                    m.apps.retain(|x| x.exe != a.exe);
+                }
+                m.sel = None;
+                m.sure = false;
+            }
+        }
+        Act::Clip(i) => {
+            if let Some(t) = m.clips.get(i).cloned() {
+                clip::put(CONTROL.get(), &t);
+                m.clips = clip::list();
+            }
+        }
+        Act::ClipClear => {
+            clip::clear();
+            m.clips.clear();
+        }
         Act::Volume => {
             if let Some(e) = &o.sound.out {
                 e.set_level(level);

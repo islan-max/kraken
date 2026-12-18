@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::apps::{App, Prefs};
 use crate::bright::Screen;
 use crate::devices::Device;
 use crate::net::{Bt, Net};
@@ -28,6 +29,8 @@ pub enum Page {
     Wifi,
     Bluetooth,
     Sound,
+    Apps,
+    Clip,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -44,6 +47,16 @@ pub enum Act {
     Capture,
     Lock,
     ClearAll,
+    /// An app of the list: opens its menu.
+    App(usize),
+    AppOpen,
+    AppHide,
+    AppUp,
+    AppDown,
+    AppClose,
+    /// A copied text: goes back to the clipboard.
+    Clip(usize),
+    ClipClear,
     Wifi,
     Bluetooth,
     Dark,
@@ -107,6 +120,12 @@ pub struct Model {
     /// How far the list is scrolled, in pixels.
     pub scroll: f32,
     /// Today, and the month that the calendar shows.
+    pub apps: Vec<App>,
+    pub prefs: Prefs,
+    /// The app whose menu is open, and whether "Fechar" was already tapped once.
+    pub sel: Option<usize>,
+    pub sure: bool,
+    pub clips: Vec<String>,
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
     pub dark: Option<bool>,
@@ -136,6 +155,11 @@ impl Model {
             notes: Vec::new(),
             hide: false,
             scroll: 0.0,
+            apps: Vec::new(),
+            prefs: Prefs::default(),
+            sel: None,
+            sure: false,
+            clips: Vec::new(),
             wifi: None,
             bluetooth: None,
             dark: None,
@@ -230,6 +254,8 @@ pub const LOCK: char = '\u{E72E}';
 pub const BACK: char = '\u{E72B}';
 pub const GO: char = '\u{E76C}';
 pub const CHECK: char = '\u{E73E}';
+pub const APPS: char = '\u{E71D}';
+pub const CLIP: char = '\u{E8C8}';
 pub const WIFI: char = '\u{E701}';
 pub const BLUETOOTH: char = '\u{E702}';
 pub const DARK: char = '\u{E708}';
@@ -516,13 +542,20 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
             let tiles = [
                 (CAPTURE, "Capturar a tela", "Recortar a tela", Act::Capture),
                 (LOCK, "Bloquear o PC", "Win + L", Act::Lock),
+                (
+                    APPS,
+                    "Apps ao fundo",
+                    "Abrir, esconder, fechar",
+                    Act::Open(Page::Apps),
+                ),
+                (CLIP, "Copiados", "Os últimos textos", Act::Open(Page::Clip)),
             ];
             for (i, (glyph, title, sub, act)) in tiles.into_iter().enumerate() {
                 out.push(Item {
                     clip: None,
                     rect: Rect {
-                        x: x + i as f32 * (col + GAP * u),
-                        y,
+                        x: x + (i % 2) as f32 * (col + GAP * u),
+                        y: y + (i / 2) as f32 * (TILE_H + GAP) * u,
                         w: col,
                         h: TILE_H * u,
                     },
@@ -641,6 +674,124 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
                 act: None,
                 look: Look::Note("O mesmo que o Win + P"),
             });
+        }
+        Page::Apps => {
+            let sel = m.sel.and_then(|i| m.apps.get(i).map(|a| (i, a)));
+            out.push(header("Apps ao fundo", true, y));
+            y += (HEADER_H + GAP) * u;
+            match sel {
+                Some((i, a)) => {
+                    let hidden = !m.prefs.shown(&a.exe);
+                    let mut row = |label: String, act: Act, on: bool, y: &mut f32| {
+                        out.push(choice(x, *y, w, u, label, act, on));
+                        *y += ROW_H * u;
+                    };
+                    row(format!("Abrir {}", a.name), Act::AppOpen, false, &mut y);
+                    row(
+                        if hidden {
+                            "Mostrar na lista"
+                        } else {
+                            "Esconder da lista"
+                        }
+                        .into(),
+                        Act::AppHide,
+                        false,
+                        &mut y,
+                    );
+                    if i > 0 {
+                        row("Subir".into(), Act::AppUp, false, &mut y);
+                    }
+                    if i + 1 < m.apps.len() {
+                        row("Descer".into(), Act::AppDown, false, &mut y);
+                    }
+                    let label = if m.sure {
+                        "Toque de novo para fechar mesmo"
+                    } else {
+                        "Fechar o app"
+                    };
+                    row(label.into(), Act::AppClose, m.sure, &mut y);
+                    out.push(note_row(
+                        x,
+                        y + 6.0 * u,
+                        w,
+                        u,
+                        "Fechar encerra o app: o que não foi salvo se perde",
+                    ));
+                }
+                None => {
+                    let mut any = false;
+                    for (i, a) in m.apps.iter().enumerate() {
+                        any = true;
+                        let tag = if m.prefs.shown(&a.exe) {
+                            ""
+                        } else {
+                            "  ·  escondido"
+                        };
+                        out.push(choice(
+                            x,
+                            y,
+                            w,
+                            u,
+                            format!("{}{tag}", a.name),
+                            Act::App(i),
+                            false,
+                        ));
+                        y += ROW_H * u;
+                    }
+                    if !any {
+                        out.push(note_row(
+                            x,
+                            y,
+                            w,
+                            u,
+                            "Nenhum app com ícone perto do relógio",
+                        ));
+                    }
+                }
+            }
+        }
+        Page::Clip => {
+            out.push(header("Copiados", true, y));
+            y += (HEADER_H + GAP) * u;
+            if m.clips.is_empty() {
+                out.push(note_row(
+                    x,
+                    y,
+                    w,
+                    u,
+                    "Nada copiado desde que o Kraken abriu",
+                ));
+            }
+            for (i, c) in m.clips.iter().enumerate() {
+                let line: String = c.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut short: String = line.chars().take(40).collect();
+                if line.chars().count() > 40 {
+                    short.push('…');
+                }
+                out.push(choice(x, y, w, u, short, Act::Clip(i), false));
+                y += ROW_H * u;
+            }
+            if !m.clips.is_empty() {
+                out.push(Item {
+                    clip: None,
+                    rect: Rect {
+                        x,
+                        y: y + 8.0 * u,
+                        w: 130.0 * u,
+                        h: 32.0 * u,
+                    },
+                    act: Some(Act::ClipClear),
+                    look: Look::Pill("Limpar"),
+                });
+                y += 48.0 * u;
+            }
+            out.push(note_row(
+                x,
+                y + 6.0 * u,
+                w,
+                u,
+                "Fica só na memória; some ao fechar o Kraken",
+            ));
         }
         Page::Wifi => {
             out.push(header("Wi-Fi", true, y));
@@ -1158,6 +1309,8 @@ mod tests {
             Page::Awake,
             Page::Project,
             Page::Bright,
+            Page::Apps,
+            Page::Clip,
         ] {
             m.page = p;
             let all = items(&m, area(), 1.0);

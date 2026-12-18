@@ -4,13 +4,16 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Central | 0.6.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
+| Central | 0.7.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
 | Ilha | 0.4.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Launchpad | 0.1.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.4.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.4.2 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.5 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.19.0-alpha (2026-12-18)
+- Central 0.7.0: na página Mais, apps em segundo plano (abrir, esconder, ordem, fechar) e histórico do copiado.
 
 ## 0.18.0-alpha (2026-12-18)
 - Central 0.6.0: páginas de Wi-Fi e de Bluetooth na Central: ligar e desligar o adaptador, redes por perto, conectar numa rede salva e dispositivos pareados.
