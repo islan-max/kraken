@@ -14,6 +14,9 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 ## 0.15.0-alpha (2026-12-18)
 - Launchpad 0.4.0: a tela entra suavemente, esmaecendo e subindo um pouco.
 
+## 0.14.1-alpha (2026-12-18)
+- Launchpad 0.3.1: pasta com muitos apps ou em tela baixa passa a ter páginas, e o painel não sai mais da tela.
+
 ## 0.14.0-alpha (2026-12-18)
 - Launchpad 0.3.0: dá para arrastar os apps para mudar a ordem, juntar dois apps numa pasta e virar a página arrastando até a borda. A organização fica guardada.
 

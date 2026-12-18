@@ -150,6 +150,8 @@ pub struct FolderLayout {
     tile: (f32, f32),
     origin: (f32, f32),
     pub icon: f32,
+    /// How many apps one page of the folder holds: the rows that fit on the screen.
+    per: usize,
 }
 
 impl FolderLayout {
@@ -157,9 +159,11 @@ impl FolderLayout {
         let s = scale;
         let cols = if w < 900.0 * s { 3 } else { 4 };
         let tile = (150.0 * s, 136.0 * s);
-        let rows = n.div_ceil(cols).clamp(1, 4);
         let pad = 30.0 * s;
         let head = 84.0 * s;
+        // What does not fit goes to more pages: the panel never leaves the screen.
+        let fit = (((h * 0.94 - head - pad) / tile.1) as usize).max(1);
+        let rows = n.div_ceil(cols).clamp(1, fit);
         let (pw, ph) = (
             cols as f32 * tile.0 + 2.0 * pad,
             rows as f32 * tile.1 + head + pad,
@@ -172,10 +176,13 @@ impl FolderLayout {
             tile,
             origin: (px + pad, py + head),
             icon: 64.0 * s,
+            per: cols * rows,
         }
     }
 
+    /// The place of app `n` inside its page.
     pub fn tile_rect(&self, n: usize) -> D2D_RECT_F {
+        let n = n % self.per;
         let (col, row) = (n % self.cols, n / self.cols);
         rect(
             self.origin.0 + col as f32 * self.tile.0,
@@ -185,14 +192,15 @@ impl FolderLayout {
         )
     }
 
-    pub fn tile_at(&self, x: f32, y: f32, n: usize) -> Option<usize> {
+    /// The app under the point, among `n`, when the folder shows page `page`.
+    pub fn tile_at(&self, x: f32, y: f32, n: usize, page: usize) -> Option<usize> {
         let (dx, dy) = (x - self.origin.0, y - self.origin.1);
         if dx < 0.0 || dy < 0.0 {
             return None;
         }
         let (col, row) = ((dx / self.tile.0) as usize, (dy / self.tile.1) as usize);
-        let i = row * self.cols + col;
-        (col < self.cols && i < n).then_some(i)
+        let i = page * self.per + row * self.cols + col;
+        (col < self.cols && row * self.cols + col < self.per && i < n).then_some(i)
     }
 
     pub fn contains(&self, x: f32, y: f32) -> bool {
@@ -204,6 +212,10 @@ impl FolderLayout {
 
     pub fn cols(&self) -> usize {
         self.cols
+    }
+
+    pub fn per_page(&self) -> usize {
+        self.per
     }
 }
 
@@ -495,7 +507,9 @@ impl Canvas {
         } else {
             self.text(f.name, &self.title, fl.title, WHITE, 1.0)?;
         }
-        for (i, app) in f.apps.iter().enumerate() {
+        let page = f.focus / fl.per_page();
+        let first = page * fl.per_page();
+        for (i, app) in f.apps.iter().enumerate().skip(first).take(fl.per_page()) {
             let t = fl.tile_rect(i);
             if i == f.focus {
                 let pad = 6.0 * s;
@@ -526,6 +540,25 @@ impl Canvas {
             );
             self.text(&app.name, &self.label, name, WHITE, a)?;
         }
+        let pages = f.apps.len().div_ceil(fl.per_page());
+        if pages > 1 {
+            let gap = 18.0 * s;
+            let start = (fl.panel.left + fl.panel.right - gap * (pages as f32 - 1.0)) / 2.0;
+            for p in 0..pages {
+                let alpha = if p == page { 0.95 } else { 0.35 };
+                let dot = D2D1_ELLIPSE {
+                    point: Vector2 {
+                        x: start + p as f32 * gap,
+                        y: fl.panel.bottom - 16.0 * s,
+                    },
+                    radiusX: 3.5 * s,
+                    radiusY: 3.5 * s,
+                };
+                unsafe {
+                    self.ctx.FillEllipse(&dot, &solid(&self.ctx, WHITE, alpha)?);
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -553,15 +586,37 @@ mod tests {
 
     #[test]
     fn folder_tiles_are_found_inside_the_panel() {
-        for n in [2, 5, 9, 20] {
+        for n in [2, 5, 9, 20, 60] {
             let f = FolderLayout::new(1920.0, 1080.0, 1.0, n);
             for i in 0..n {
                 let t = f.tile_rect(i);
-                let hit = f.tile_at((t.left + t.right) / 2.0, (t.top + t.bottom) / 2.0, n);
+                let page = i / f.per_page();
+                let hit = f.tile_at((t.left + t.right) / 2.0, (t.top + t.bottom) / 2.0, n, page);
                 assert_eq!(hit, Some(i), "{n} apps, tile {i}");
                 assert!(f.contains(t.left + 1.0, t.top + 1.0));
             }
             assert!(!f.contains(1.0, 1.0));
+        }
+    }
+
+    #[test]
+    fn big_folders_fit_the_screen_in_pages() {
+        // A low screen at a high scale, and a folder with many apps.
+        for (w, h, scale) in [
+            (1366.0, 768.0, 2.0),
+            (1920.0, 1080.0, 1.0),
+            (800.0, 600.0, 1.5),
+        ] {
+            let f = FolderLayout::new(w, h, scale, 40);
+            assert!(f.panel.top >= 0.0 && f.panel.bottom <= h, "{w}x{h}");
+            assert!(f.per_page() >= 1);
+            // Every app is on some page, and the last page's apps are inside the panel.
+            let last = 39;
+            let t = f.tile_rect(last);
+            assert!(
+                t.bottom <= f.panel.bottom + 0.5,
+                "{w}x{h}: last app below the panel"
+            );
         }
     }
 

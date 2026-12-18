@@ -7,6 +7,11 @@ O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe 
 ### Novo
 - Ao abrir, a tela entra em cerca de 0,2 s, esmaecendo e subindo um pouco. Quem faz isso é a placa de vídeo, e o relógio só roda enquanto a animação dura: depois, o Launchpad volta a não gastar nada.
 
+## 0.3.1 (2026-12-18)
+
+### Consertado
+- Pasta com mais apps do que cabem na tela (muitos apps, ou tela baixa com escala alta) ganha páginas, com bolinhas, PageUp, PageDown e a roda do mouse. Antes os últimos ficavam fora da tela e não dava para abrir.
+
 ## 0.3.0 (2026-12-18)
 
 ### Novo

@@ -544,6 +544,7 @@ impl Open {
     fn key(&mut self, key: VIRTUAL_KEY) -> bool {
         if self.folder.is_some() {
             let cols = self.folder_layout().cols();
+            let per = self.folder_layout().per_page();
             let last = self.members().len().saturating_sub(1);
             match key {
                 VK_ESCAPE => self.folder = None,
@@ -553,6 +554,8 @@ impl Open {
                 VK_RIGHT => self.inside = (self.inside + 1).min(last),
                 VK_UP => self.inside = self.inside.saturating_sub(cols),
                 VK_DOWN => self.inside = (self.inside + cols).min(last),
+                VK_PRIOR => self.inside = self.inside.saturating_sub(per),
+                VK_NEXT => self.inside = (self.inside + per).min(last),
                 _ => {}
             }
             return false;
@@ -622,7 +625,7 @@ impl Open {
         if self.folder.is_some() {
             let fl = self.folder_layout();
             let n = self.members().len();
-            if let Some(i) = fl.tile_at(x, y, n) {
+            if let Some(i) = fl.tile_at(x, y, n, self.inside / fl.per_page()) {
                 self.inside = i;
                 self.press = down.map(|p| Press {
                     source: Source::Member(i),
@@ -811,7 +814,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEWHEEL => {
             let delta = ((wp.0 >> 16) as u16 as i16) / 120;
             act(|s| {
-                if s.folder.is_none() {
+                if s.folder.is_some() {
+                    let per = s.folder_layout().per_page();
+                    let last = s.members().len().saturating_sub(1);
+                    s.inside = if delta < 0 {
+                        (s.inside + per).min(last)
+                    } else {
+                        s.inside.saturating_sub(per)
+                    };
+                } else {
                     s.page(if delta < 0 { 1 } else { -1 });
                 }
                 false
