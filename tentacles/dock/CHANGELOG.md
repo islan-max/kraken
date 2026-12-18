@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.4.1 (2026-12-17)
+
+### Mudado
+- A barra de cima e a ilha crescem menos em telas grandes (no máximo 17% acima da escala do Windows).
+
 ## 1.4.0 (2026-12-17)
 
 ### Mudado

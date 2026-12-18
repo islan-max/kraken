@@ -2,6 +2,17 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.5.0 (2026-12-17)
+
+### Novo
+- Wi-Fi sem internet (ou com página de entrada) muda o próprio símbolo.
+- O símbolo do som mostra a saída: fone de ouvido ou TV (HDMI e DisplayPort). Caixa e fone in-ear ainda não: o Windows não separa.
+- Avisos que só aparecem enquanto valem, em ordem de urgência, até 3 de uma vez e um "+N" para o resto: proteção desligada, microfone mudo, transmissão sem fio, telas duplicadas, só a tela do PC, só a segunda tela, atualização esperando reinício, disco com menos de 10% livre, localização em uso, VPN, economia de energia, pendrive. Laranja é atenção e vermelho é problema.
+- A leitura roda em segundo plano a cada 30 segundos e de novo quando o Windows avisa de uma mudança (telas, discos, rede, energia).
+
+### Mudado
+- Menor que na 0.4.0: no máximo 17% acima da escala do Windows em telas de 27 polegadas (antes 30%). Ícones um pouco menores.
+
 ## 0.4.0 (2026-12-17)
 
 ### Mudado
