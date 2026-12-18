@@ -2,12 +2,15 @@
 
 A ilha tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.6.0 (2026-12-17)
+
+### Novo
+- O clima agora também olha a próxima hora: com chuva a caminho, avisa na ilha e acende o aviso na barra.
+
 ## 0.5.0 (2026-12-17)
 
 ### Novo
 - Aviso rápido quando um item da barra de cima acende, como "Disco, quase cheio". O mesmo aviso só volta depois de 10 minutos. Quando o microfone muda, o aviso é o de sempre da ilha.
-
-- O clima agora também olha a próxima hora: com chuva a caminho, avisa na ilha e acende o aviso na barra.
 
 ### Mudado
 - No monitor de 27 polegadas ficou cerca de 10% menor que na 0.4.0, para acompanhar a barra.

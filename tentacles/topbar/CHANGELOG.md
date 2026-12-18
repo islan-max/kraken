@@ -5,6 +5,7 @@ A barra de cima tem versão própria, separada da do Kraken. O número do meio s
 ## 0.6.0 (2026-12-17)
 
 ### Novo
+- Chuva: aparece quando está chovendo ou a previsão da próxima hora marca chuva. Quem avisa é a ilha, que já tem o clima.
 - Parando o mouse na bateria aparece uma dica: a carga e quanto falta para acabar ("resta 3 h 10 min") ou para carregar ("45 min para carregar"). A dica é a do Windows, só para funcionar; o visual fica para depois.
 
 ## 0.5.0 (2026-12-17)
@@ -13,7 +14,6 @@ A barra de cima tem versão própria, separada da do Kraken. O número do meio s
 - Wi-Fi sem internet (ou com página de entrada) muda o próprio símbolo.
 - O símbolo do som mostra a saída: fone de ouvido ou TV (HDMI e DisplayPort). Caixa e fone in-ear ainda não: o Windows não separa.
 - Avisos que só aparecem enquanto valem, em ordem de urgência, até 3 de uma vez e um "+N" para o resto: proteção desligada, microfone mudo, transmissão sem fio, telas duplicadas, só a tela do PC, só a segunda tela, atualização esperando reinício, disco com menos de 10% livre, localização em uso, VPN, economia de energia, pendrive. Laranja é atenção e vermelho é problema.
-- Chuva: aparece quando está chovendo ou a previsão da próxima hora marca chuva. Quem avisa é a ilha, que já tem o clima.
 - A leitura roda em segundo plano a cada 30 segundos e de novo quando o Windows avisa de uma mudança (telas, discos, rede, energia).
 
 ### Mudado
