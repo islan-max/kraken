@@ -4,12 +4,39 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
+| Central | 0.7.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
 | Ilha | 0.4.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Launchpad | 0.1.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.4.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.4.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Barra de tarefas | 1.4.2 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.5 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.19.0-alpha (2026-12-18)
+- Central 0.7.0: na página Mais, apps em segundo plano (abrir, esconder, ordem, fechar) e histórico do copiado.
+
+## 0.18.0-alpha (2026-12-18)
+- Central 0.6.0: páginas de Wi-Fi e de Bluetooth na Central: ligar e desligar o adaptador, redes por perto, conectar numa rede salva e dispositivos pareados.
+
+## 0.17.0-alpha (2026-12-18)
+- Central 0.5.0: botões de modo escuro e luz noturna, e na página de som a escolha da saída e da entrada e conectar ou soltar um fone Bluetooth.
+
+## 0.16.0-alpha (2026-12-18)
+- Central 0.4.0: calendário do mês no lugar reservado, com o dia de hoje marcado e os feriados nacionais, calculados no PC. Só aparece com no máximo 2 notificações.
+
+## 0.15.0-alpha (2026-12-18)
+- Central 0.3.0: as notificações do Windows aparecem no painel, num bloco por app e na cor do app. Dá para tirar uma, tirar as de um app ou limpar tudo, e tocar numa abre o app.
+
+## 0.14.0-alpha (2026-12-18)
+- Central 0.2.0: controles de verdade na Central. Volume e brilho em barras, microfone mudo, modo de energia, manter acordado e projetar, cada um com uma seta para a página de detalhes. O botão Mais abre capturar a tela e bloquear o PC.
+
+## 0.13.1-alpha (2026-12-18)
+- Central 0.1.1: ao fechar, devolve à placa de vídeo a memória do painel (cerca de 10 MB).
+- Barra de tarefas 1.4.2: nada muda para quem usa; ganhou um jeito de pedir à placa que solte o que sobrou.
+
+## 0.13.0-alpha (2026-12-18)
+- Central 0.1.0: painel lateral na direita, aberto por Win+A. Por enquanto vazio, só com a divisão em Controles, Notificações e Calendário.
+- Barra de tarefas 1.4.1: nada muda para quem usa; o desenho ganhou um jeito de deslizar de lado, usado pela Central.
 
 ## 0.12.0-alpha (2026-12-18)
 - Launchpad 0.1.0: tela cheia com desfoque e os apps do menu Iniciar. A tecla Windows abre, a pesquisa já vem pronta, o primeiro resultado fica em foco e o Enter abre.

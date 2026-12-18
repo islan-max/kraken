@@ -2,6 +2,16 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.4.2 (2026-12-18)
+
+### Mudado
+- Nada muda para quem usa. `Gpu::trim` pede à placa que solte a memória de janelas já fechadas; a Central usa.
+
+## 1.4.1 (2026-12-18)
+
+### Mudado
+- Nada muda para quem usa. O desenho ganhou um jeito de deslizar de lado, que a Central usa para subir pela direita.
+
 ## 1.4.0 (2026-12-17)
 
 ### Mudado
