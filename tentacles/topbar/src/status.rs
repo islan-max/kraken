@@ -15,7 +15,8 @@ use windows::Win32::Media::Audio::Endpoints::{
 };
 use windows::Win32::Media::Audio::{
     AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator,
-    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, eConsole, eRender,
+    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, eCapture, eConsole,
+    eRender,
 };
 use windows::Win32::System::Com::STGM_READ;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt32;
@@ -41,6 +42,8 @@ pub const WM_NETWORK_READ: u32 = WM_APP + 4;
 pub const WM_INK: u32 = WM_APP + 5;
 /// The Bluetooth was read; wParam is the [`Bluetooth`] as a number.
 pub const WM_BLUETOOTH_READ: u32 = WM_APP + 6;
+/// The small notices were read; wParam is the [`alerts::Set`] as bits.
+pub const WM_ALERTS_READ: u32 = WM_APP + 7;
 
 /// Who hears about changes.
 #[derive(Clone, Copy)]
@@ -132,6 +135,11 @@ pub fn read_network() {
             CoUninitialize();
         }
     });
+}
+
+/// Reads the small notices away from the bar's thread, like [`read_network`].
+pub fn read_alerts() {
+    std::thread::spawn(|| tell(WM_ALERTS_READ, crate::alerts::read().bits()));
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -282,6 +290,8 @@ pub struct Audio {
     on_device: IMMNotificationClient,
     on_volume: IAudioEndpointVolumeCallback,
     now: Option<IAudioEndpointVolume>,
+    /// The microphone Windows uses; its mute also tells the bar.
+    mic: Option<IAudioEndpointVolume>,
     output: Output,
 }
 
@@ -297,6 +307,7 @@ impl Audio {
                 on_device,
                 on_volume: OnVolume.into(),
                 now: None,
+                mic: None,
                 output: Output::default(),
             };
             a.reconnect();
@@ -309,6 +320,15 @@ impl Audio {
         self.leave();
         let device = unsafe { self.devices.GetDefaultAudioEndpoint(eRender, eConsole).ok() };
         self.output = device.as_ref().map_or(Output::default(), form_factor);
+        self.mic = unsafe {
+            self.devices
+                .GetDefaultAudioEndpoint(eCapture, eConsole)
+                .and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None))
+                .inspect(|v| {
+                    let _ = v.RegisterControlChangeNotify(&self.on_volume);
+                })
+                .ok()
+        };
         self.now = device.and_then(|d| unsafe {
             d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
                 .inspect(|v| {
@@ -319,11 +339,22 @@ impl Audio {
     }
 
     fn leave(&mut self) {
+        if let Some(v) = self.mic.take() {
+            unsafe {
+                let _ = v.UnregisterControlChangeNotify(&self.on_volume);
+            }
+        }
         if let Some(v) = self.now.take() {
             unsafe {
                 let _ = v.UnregisterControlChangeNotify(&self.on_volume);
             }
         }
+    }
+
+    /// Muted for the whole of Windows; no microphone is not muted.
+    pub fn mic_muted(&self) -> bool {
+        let Some(v) = &self.mic else { return false };
+        unsafe { v.GetMute() }.is_ok_and(|m| m.as_bool())
     }
 
     pub fn read(&self) -> Option<Volume> {

@@ -18,6 +18,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::alerts::{self, Tone};
 use crate::status::{Battery, Bluetooth, Network, Output, Volume};
 
 /// Colour of the text on each side, 0 (white) to 1 (dark), and whether there are windows under
@@ -55,12 +56,14 @@ pub enum Part {
     Screen,
     Battery,
     Clock,
+    /// The small notices, which only show while they are true.
+    Alert,
 }
 
 impl Part {
     /// The ones that do something when clicked.
     pub fn clickable(self) -> bool {
-        !matches!(self, Part::App | Part::Clock)
+        !matches!(self, Part::App | Part::Clock | Part::Alert)
     }
 }
 
@@ -78,6 +81,7 @@ pub struct View<'a> {
     pub bluetooth: Bluetooth,
     pub network: Network,
     pub volume: Option<Volume>,
+    pub alerts: alerts::Set,
     pub battery: Option<Battery>,
     pub day: &'a str,
     pub time: &'a str,
@@ -216,10 +220,23 @@ impl Canvas {
             Bluetooth::Off => right.push((Part::Bluetooth, Some((Some(BLUETOOTH), ' ')), None)),
             _ => right.push((Part::Bluetooth, Some((None, BLUETOOTH)), None)),
         }
+        // Then the notices, one tone for each, in the same order.
+        let mut tones = Vec::new();
+        let (shown, hidden) = v.alerts.visible();
+        for k in shown {
+            right.push((Part::Alert, Some((None, k.glyph())), None));
+            tones.push(k.tone());
+        }
+        if hidden > 0 {
+            right.push((Part::Alert, None, Some(format!("+{hidden}"))));
+            tones.push(Tone::Plain);
+        }
+        let mut tones = tones.into_iter();
 
         struct Piece {
             icon: Option<(Option<Duo>, Duo)>,
             text: Option<IDWriteTextLayout>,
+            tone: Tone,
         }
         let (mut spots, mut pieces) = (Vec::new(), Vec::new());
         let mut x = w - EDGE * u;
@@ -243,7 +260,12 @@ impl Canvas {
                 lit: lit(part),
             });
             let cut = |c: char| self.glyphs.cut(c, ICON * u);
+            let tone = match part {
+                Part::Alert => tones.next().unwrap_or(Tone::Plain),
+                _ => Tone::Plain,
+            };
             pieces.push(Piece {
+                tone,
                 icon: match icon {
                     Some((behind, c)) => Some((behind.map(cut).transpose()?, cut(c)?)),
                     None => None,
@@ -301,6 +323,10 @@ impl Canvas {
             let faint = solid(&ctx, right, 0.3)?;
             let main_left = solid(&ctx, left, 0.95)?;
             let dot = solid(&ctx, readable(accent, ground.ink[1] > 0.5), 1.0)?;
+            // Orange for something to look at and red for something wrong (blue, green, red), readable on any bar.
+            let on_light = ground.ink[1] > 0.5;
+            let attention = solid(&ctx, readable([94, 181, 255], on_light), 0.95)?;
+            let problem = solid(&ctx, readable([118, 125, 255], on_light), 0.95)?;
             for s in spots.iter().chain([&symbol]).filter(|s| s.lit > 0.0) {
                 let r = D2D1_ROUNDED_RECT {
                     rect: rect(s.x, 2.0 * u, s.w, h - 4.0 * u),
@@ -321,7 +347,12 @@ impl Canvas {
                     if let Some(b) = behind {
                         b.draw(&ctx, &faint, &faint, 0.0);
                     }
-                    icon.draw(&ctx, &main, &main, 0.25 * u);
+                    let brush = match p.tone {
+                        Tone::Plain => &main,
+                        Tone::Attention => &attention,
+                        Tone::Problem => &problem,
+                    };
+                    icon.draw(&ctx, brush, brush, 0.25 * u);
                     if s.part == Part::Bluetooth && v.bluetooth == Bluetooth::Connected {
                         let at = Vector2 {
                             x: ICON * u * 0.42,

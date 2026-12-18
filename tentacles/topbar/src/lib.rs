@@ -2,6 +2,7 @@
 //! Bluetooth, network, sound, screen, battery and clock on the right. It takes its own strip of the screen, so maximized
 //! windows start below it, and it only draws when something it shows changes.
 
+pub mod alerts;
 mod draw;
 pub mod status;
 mod strip;
@@ -101,6 +102,10 @@ struct State {
     bluetooth: Bluetooth,
     network: Network,
     volume: Option<Volume>,
+    /// The microphone is muted.
+    mic: bool,
+    /// What the last look at the system found; the microphone comes apart.
+    polled: alerts::Set,
     battery: Option<Battery>,
     day: String,
     time: String,
@@ -119,6 +124,14 @@ struct State {
     config_changed: u32,
     /// Explorer started again and forgot who had a strip.
     explorer_back: u32,
+}
+
+/// For photos and tests: the notices to show whatever the PC says (`-1`: the real ones).
+static PRETEND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(-1);
+
+/// Shows these notices, as bits of [`alerts::Set`], instead of the real ones.
+pub fn pretend_alerts(bits: usize) {
+    PRETEND.store(bits as isize, std::sync::atomic::Ordering::Relaxed);
 }
 
 thread_local! {
@@ -160,6 +173,8 @@ impl Tentacle for TopBar {
             bluetooth: Bluetooth::Missing,
             network: Network::Off,
             volume: None,
+            mic: false,
+            polled: alerts::Set::default(),
             battery: status::battery(),
             day,
             time,
@@ -201,8 +216,12 @@ impl Tentacle for TopBar {
             },
         };
         STATE.with(|s| *s.borrow_mut() = Some(state));
-        with_state(|st| st.volume = st.audio.as_ref().and_then(Audio::read));
+        with_state(|st| {
+            st.volume = st.audio.as_ref().and_then(Audio::read);
+            st.mic = st.audio.as_ref().is_some_and(Audio::mic_muted);
+        });
         rebuild();
+        status::read_alerts();
         status::read_network();
         status::read_bluetooth();
         ears::listen(on_beat);
@@ -500,6 +519,10 @@ fn paint(st: &mut State, i: usize) {
         bluetooth: st.bluetooth,
         network: st.network,
         volume: st.volume,
+        alerts: match PRETEND.load(std::sync::atomic::Ordering::Relaxed) {
+            -1 => st.polled.with(alerts::Kind::Mic, st.mic),
+            bits => alerts::Set::from_bits(bits as usize),
+        },
         battery: st.battery,
         day: &st.day,
         time: &st.time,
@@ -854,7 +877,7 @@ fn click(hwnd: HWND, part: Part) {
         Part::Bluetooth => actions::open_uri("ms-settings:bluetooth"),
         Part::Screen => actions::open_uri("ms-settings:display"),
         Part::Battery => actions::open_uri("ms-settings:powersleep"),
-        Part::App | Part::Clock => {}
+        Part::App | Part::Clock | Part::Alert => {}
     }
 }
 
@@ -1011,6 +1034,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     strips_again();
                 }
                 TIMER_SIGNAL => {
+                    status::read_alerts();
                     status::read_network();
                     status::read_bluetooth();
                 }
@@ -1026,6 +1050,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_POWERBROADCAST => {
             let now = status::battery();
             update(|st| std::mem::replace(&mut st.battery, now) != now);
+            // Battery saver comes and goes with the power.
+            status::read_alerts();
             // Waking up: the time and the network are old.
             minute(hwnd);
             status::read_network();
@@ -1039,17 +1065,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.reconnect();
                 }
                 let now = st.audio.as_ref().and_then(Audio::read);
-                std::mem::replace(&mut st.volume, now) != now
+                let mic = st.audio.as_ref().is_some_and(Audio::mic_muted);
+                let moved = std::mem::replace(&mut st.volume, now) != now;
+                std::mem::replace(&mut st.mic, mic) != mic || moved
             });
             return LRESULT(0);
         }
         status::WM_NETWORK => {
+            // A VPN comes with the network.
+            status::read_alerts();
             status::read_network();
             return LRESULT(0);
         }
         status::WM_NETWORK_READ => {
             let now = Network::unpack(wp.0);
             update(|st| std::mem::replace(&mut st.network, now) != now);
+            return LRESULT(0);
+        }
+        status::WM_ALERTS_READ => {
+            let now = alerts::Set::from_bits(wp.0);
+            update(|st| std::mem::replace(&mut st.polled, now) != now);
             return LRESULT(0);
         }
         status::WM_BLUETOOTH_READ => {
@@ -1065,6 +1100,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_DEVICECHANGE => {
             if with_state(|st| st.bars.first().map(|b| b.hwnd)).flatten() == Some(hwnd) {
                 status::read_bluetooth();
+                // A pen drive, for one.
+                status::read_alerts();
             }
         }
         WM_DISPLAYCHANGE => {

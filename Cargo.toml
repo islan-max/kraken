@@ -78,6 +78,8 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_Imaging",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
+    "Win32_System_SecurityCenter",
+    "Win32_Networking_WinSock",
     "Win32_System_Performance",
     "Win32_UI_Input",
     "System",
