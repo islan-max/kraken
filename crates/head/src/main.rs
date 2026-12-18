@@ -38,6 +38,7 @@ fn main() {
         println!("dock {}", kraken_dock::VERSION);
         println!("barra de cima {}", kraken_topbar::VERSION);
         println!("ilha {}", kraken_island::VERSION);
+        println!("launchpad {}", kraken_launchpad::VERSION);
         return;
     }
     if std::env::args().any(|a| a == "--listar") {
@@ -100,6 +101,7 @@ fn main() {
         Box::new(kraken_dock::Dock::new()),
         Box::new(kraken_topbar::TopBar),
         Box::new(kraken_island::Island),
+        Box::new(kraken_launchpad::Launchpad::new()),
     ];
     for t in tentacles.iter_mut() {
         if let Err(e) = t.enable() {
