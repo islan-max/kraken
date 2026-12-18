@@ -2,7 +2,10 @@
 //! changes, drawn from by `paint` and searched by the mouse. Measures are the ones of the plan
 //! (central-plano3) at 100%.
 
+use std::sync::Arc;
+
 use crate::bright::Screen;
+use crate::notify::{Group, Icon};
 
 pub const TILE_H: f32 = 58.0;
 pub const SLIDER_H: f32 = 44.0;
@@ -35,6 +38,11 @@ pub enum Act {
     Bright(usize),
     Capture,
     Lock,
+    ClearAll,
+    ClearGroup(usize),
+    /// Group, then note.
+    Remove(usize, usize),
+    OpenNote(usize, usize),
 }
 
 /// How long to keep the PC awake, for each choice of the page.
@@ -74,6 +82,11 @@ pub struct Model {
     pub project: Option<usize>,
     pub screens: Vec<Screen>,
     pub awake: Awake,
+    /// What Windows keeps, by app, and whether someone is seeing the screen (then no text).
+    pub notes: Vec<Group>,
+    pub hide: bool,
+    /// How far the list is scrolled, in pixels.
+    pub scroll: f32,
 }
 
 impl Model {
@@ -90,6 +103,9 @@ impl Model {
                 choice: 0,
                 until: None,
             },
+            notes: Vec::new(),
+            hide: false,
+            scroll: 0.0,
         }
     }
 }
@@ -125,10 +141,28 @@ pub enum Look {
         on: bool,
     },
     Note(&'static str),
+    /// The colour behind the notifications of one app.
+    Block([u8; 3]),
+    Group {
+        app: String,
+        count: usize,
+        icon: Option<Arc<Icon>>,
+    },
+    Message {
+        title: String,
+        text: String,
+        time: String,
+    },
+    /// The small cross that takes away one notification or all of an app.
+    Cross,
+    /// Said in the middle of the list.
+    Empty(&'static str),
 }
 
 #[derive(Clone, Debug)]
 pub struct Item {
+    /// What can be seen and touched of it: the list is cut at its edges.
+    pub clip: Option<Rect>,
     pub rect: Rect,
     pub act: Option<Act>,
     pub look: Look,
@@ -179,6 +213,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
     let (x, w) = (at.x, at.w);
     let mut y = at.y;
     let header = |title: &'static str, back: bool, y: f32| Item {
+        clip: None,
         rect: Rect {
             x,
             y,
@@ -193,6 +228,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
             out.push(header("Controles", false, y));
             let more_w = 76.0 * u;
             out.push(Item {
+                clip: None,
                 rect: Rect {
                     x: x + w - more_w,
                     y: y + 1.0 * u,
@@ -251,6 +287,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
                     h: TILE_H * u,
                 };
                 out.push(Item {
+                    clip: None,
                     rect: r,
                     act: Some(act),
                     look: Look::Tile {
@@ -261,6 +298,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
                     },
                 });
                 out.push(Item {
+                    clip: None,
                     rect: Rect {
                         x: r.x + r.w - ARROW_W * u,
                         w: ARROW_W * u,
@@ -274,6 +312,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
             if let Some((level, muted)) = m.volume {
                 y += GAP * u;
                 out.push(Item {
+                    clip: None,
                     rect: Rect {
                         x,
                         y,
@@ -294,6 +333,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
                 let many = m.screens.len() > 1;
                 let sw = if many { w - (ARROW_W + 4.0) * u } else { w };
                 out.push(Item {
+                    clip: None,
                     rect: Rect {
                         x,
                         y,
@@ -313,6 +353,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
                 });
                 if many {
                     out.push(Item {
+                        clip: None,
                         rect: Rect {
                             x: x + sw + 4.0 * u,
                             y,
@@ -335,6 +376,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
             ];
             for (i, (glyph, title, sub, act)) in tiles.into_iter().enumerate() {
                 out.push(Item {
+                    clip: None,
                     rect: Rect {
                         x: x + i as f32 * (col + GAP * u),
                         y,
@@ -355,6 +397,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
             out.push(header("Microfone", true, y));
             y += (HEADER_H + GAP) * u;
             out.push(Item {
+                clip: None,
                 rect: Rect {
                     x,
                     y,
@@ -381,6 +424,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
             out.push(header("Manter acordado", true, y));
             y += (HEADER_H + GAP) * u;
             out.push(Item {
+                clip: None,
                 rect: Rect {
                     x,
                     y,
@@ -396,6 +440,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
             });
             y += (ROW_H + 10.0) * u;
             out.push(Item {
+                clip: None,
                 rect: Rect {
                     x,
                     y,
@@ -435,6 +480,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
                 y += ROW_H * u;
             }
             out.push(Item {
+                clip: None,
                 rect: Rect {
                     x,
                     y: y + 6.0 * u,
@@ -450,6 +496,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
             y += (HEADER_H + GAP) * u;
             for (i, s) in m.screens.iter().enumerate() {
                 out.push(Item {
+                    clip: None,
                     rect: Rect {
                         x,
                         y,
@@ -476,6 +523,7 @@ fn tiles_page(i: usize) -> Page {
 
 fn choice(x: f32, y: f32, w: f32, u: f32, label: &'static str, act: Act, checked: bool) -> Item {
     Item {
+        clip: None,
         rect: Rect {
             x,
             y,
@@ -494,9 +542,171 @@ fn short(name: &str) -> &str {
 
 /// The item under the point, from the last one (what is on top) to the first.
 pub fn hit(items: &[Item], x: f32, y: f32) -> Option<usize> {
-    items
-        .iter()
-        .rposition(|i| i.act.is_some() && i.rect.contains(x, y))
+    items.iter().rposition(|i| {
+        i.act.is_some() && i.rect.contains(x, y) && i.clip.is_none_or(|c| c.contains(x, y))
+    })
+}
+
+/// The calendar takes the lower place only while there is little to read above it.
+pub fn calendar_shown(m: &Model) -> bool {
+    m.notes.iter().map(|g| g.notes.len()).sum::<usize>() <= 2
+}
+
+fn total(m: &Model) -> usize {
+    m.notes.iter().map(|g| g.notes.len()).sum()
+}
+
+const BLOCK_GAP: f32 = 8.0;
+const CROSS: f32 = 28.0;
+const NOTE_TITLE_ONLY_H: f32 = 12.0 + 20.0;
+const GROUP_H: f32 = 30.0;
+
+/// The items of the notifications, inside the area `at` of the panel, scrolled by `m.scroll`.
+/// Also how far it can be scrolled.
+pub fn note_items(m: &Model, at: Rect, u: f32) -> (Vec<Item>, f32) {
+    let mut out = Vec::new();
+    let (pad, head) = (10.0 * u, (4.0 + 34.0) * u);
+    if total(m) > 0 {
+        let w = 84.0 * u;
+        out.push(Item {
+            clip: None,
+            rect: Rect {
+                x: at.x + at.w - w - 12.0 * u,
+                y: at.y + 5.0 * u,
+                w,
+                h: 32.0 * u,
+            },
+            act: Some(Act::ClearAll),
+            look: Look::Pill("Limpar tudo"),
+        });
+    }
+    let list = Rect {
+        x: at.x + pad,
+        y: at.y + head,
+        w: at.w - 2.0 * pad,
+        h: (at.h - head - pad).max(0.0),
+    };
+    if total(m) == 0 {
+        out.push(Item {
+            clip: Some(list),
+            rect: list,
+            act: None,
+            look: Look::Empty("Nada novo por aqui"),
+        });
+        return (out, 0.0);
+    }
+    // Width of the text of a notification: the block, its two margins and the cross.
+    let room = list.w - 20.0 * u - 34.0 * u;
+    let mut y = 0.0f32;
+    let mut layout = Vec::new();
+    for (g, group) in m.notes.iter().enumerate() {
+        let start = y;
+        let mut rows = Vec::new();
+        y += (GROUP_H + 6.0) * u;
+        for (n, note) in group.notes.iter().enumerate() {
+            let h = (NOTE_TITLE_ONLY_H + 17.0 * lines_of(&text_of(m, note), room / u)) * u;
+            rows.push((g, n, y, h));
+            y += h;
+        }
+        y += 4.0 * u;
+        layout.push((g, start, y - start, rows));
+        y += BLOCK_GAP * u;
+    }
+    let content = (y - BLOCK_GAP * u).max(0.0);
+    let max = (content - list.h).max(0.0);
+    let top = list.y - m.scroll.clamp(0.0, max);
+    let mut add = |rect: Rect, act: Option<Act>, look: Look| {
+        out.push(Item {
+            clip: Some(list),
+            rect,
+            act,
+            look,
+        })
+    };
+    for (g, start, height, rows) in layout {
+        let group = &m.notes[g];
+        let block = Rect {
+            x: list.x,
+            y: top + start,
+            w: list.w,
+            h: height,
+        };
+        add(block, None, Look::Block(group.colour));
+        add(
+            Rect {
+                h: GROUP_H * u + 6.0 * u,
+                ..block
+            },
+            None,
+            Look::Group {
+                app: group.app.clone(),
+                count: group.notes.len(),
+                icon: group.icon.clone(),
+            },
+        );
+        add(
+            Rect {
+                x: block.x + block.w - CROSS * u - 6.0 * u,
+                y: block.y + 4.0 * u,
+                w: CROSS * u,
+                h: CROSS * u,
+            },
+            Some(Act::ClearGroup(g)),
+            Look::Cross,
+        );
+        for (g, n, ry, rh) in rows {
+            let note = &group.notes[n];
+            let row = Rect {
+                x: block.x + 10.0 * u,
+                y: top + ry,
+                w: block.w - 20.0 * u,
+                h: rh,
+            };
+            add(
+                row,
+                Some(Act::OpenNote(g, n)),
+                Look::Message {
+                    title: if m.hide {
+                        group.app.clone()
+                    } else {
+                        note.title.clone()
+                    },
+                    text: text_of(m, note),
+                    time: note.time.clone(),
+                },
+            );
+            add(
+                Rect {
+                    x: row.x + row.w - CROSS * u + 4.0 * u,
+                    y: row.y + 4.0 * u,
+                    w: CROSS * u,
+                    h: CROSS * u,
+                },
+                Some(Act::Remove(g, n)),
+                Look::Cross,
+            );
+        }
+    }
+    (out, max)
+}
+
+/// How many lines the text takes, 0 to 2: about 6.8 px a letter at 100%.
+fn lines_of(text: &str, width: f32) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    ((text.chars().count() as f32 * 6.8) / width)
+        .ceil()
+        .clamp(1.0, 2.0)
+}
+
+/// What to read of a notification: nothing of it while the screen is seen by others.
+fn text_of(m: &Model, note: &crate::notify::Note) -> String {
+    if m.hide {
+        "Nova notificação".into()
+    } else {
+        note.text.clone()
+    }
 }
 
 #[cfg(test)]
@@ -585,5 +795,93 @@ mod tests {
             let all = items(&m, area(), 1.0);
             assert!(all.iter().any(|i| i.act == Some(Act::Back)), "{p:?}");
         }
+    }
+
+    fn group(app: &str, n: usize) -> Group {
+        Group {
+            aumid: app.into(),
+            app: app.into(),
+            colour: [10, 20, 30],
+            icon: None,
+            notes: (0..n)
+                .map(|i| crate::notify::Note {
+                    id: i as u32,
+                    title: format!("Quem {i}"),
+                    text: "Texto secreto da mensagem".into(),
+                    time: "10:00".into(),
+                    when: i as i64,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_calendar_comes_only_with_at_most_two_notifications() {
+        let mut m = Model::new();
+        assert!(calendar_shown(&m));
+        m.notes = vec![group("A", 1), group("B", 1)];
+        assert!(calendar_shown(&m));
+        m.notes.push(group("C", 1));
+        assert!(!calendar_shown(&m));
+    }
+
+    #[test]
+    fn while_the_screen_is_seen_no_text_and_no_sender_is_shown() {
+        let mut m = Model::new();
+        m.notes = vec![group("Chat", 2)];
+        m.hide = true;
+        let at = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 412.0,
+            h: 400.0,
+        };
+        let (items, _) = note_items(&m, at, 1.0);
+        for i in &items {
+            if let Look::Message { title, text, .. } = &i.look {
+                assert_eq!(title, "Chat");
+                assert!(!text.contains("secreto"));
+            }
+        }
+        assert!(items.iter().any(|i| matches!(i.look, Look::Message { .. })));
+    }
+
+    #[test]
+    fn the_list_scrolls_only_as_far_as_it_goes() {
+        let mut m = Model::new();
+        m.notes = (0..8).map(|i| group(&format!("App {i}"), 3)).collect();
+        let at = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 412.0,
+            h: 400.0,
+        };
+        let (_, max) = note_items(&m, at, 1.0);
+        assert!(max > 0.0);
+        m.scroll = max + 500.0;
+        // Past the end it is held at the end: the last message is inside the area.
+        let (items, again) = note_items(&m, at, 1.0);
+        assert_eq!(max, again);
+        let last = items
+            .iter()
+            .rfind(|i| matches!(i.look, Look::Block(_)))
+            .unwrap();
+        assert!(last.rect.y + last.rect.h <= at.y + at.h);
+    }
+
+    #[test]
+    fn what_is_cut_by_the_list_cannot_be_touched() {
+        let mut m = Model::new();
+        m.notes = vec![group("A", 6)];
+        let at = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 412.0,
+            h: 300.0,
+        };
+        let (items, _) = note_items(&m, at, 1.0);
+        // The head of the area (the "Limpar tudo") is free; a cross far under the list is not.
+        let all = hit(&items, 380.0, 280.0).map(|i| items[i].act);
+        assert!(all.is_none_or(|a| a != Some(Act::Remove(0, 5))));
     }
 }

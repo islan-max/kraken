@@ -4,6 +4,7 @@
 //! that picture, so the program does almost nothing meanwhile.
 
 mod bright;
+mod notify;
 mod paint;
 mod power;
 mod project;
@@ -65,6 +66,9 @@ pub(crate) const WM_VOLUME: u32 = WM_APP + 3;
 pub(crate) const WM_MIC: u32 = WM_APP + 4;
 pub(crate) const WM_POWER: u32 = WM_APP + 5;
 pub(crate) const WM_BRIGHT: u32 = WM_APP + 6;
+pub(crate) const WM_NOTES: u32 = WM_APP + 7;
+/// The mouse hook says that the wheel turned over the panel (Windows may send it to the focus).
+const WM_WHEEL: u32 = WM_APP + 8;
 
 /// Sizes at 100%.
 pub(crate) const WIDTH: f32 = 440.0;
@@ -90,6 +94,9 @@ struct Open {
     sound: sound::Sound,
     _power: Option<power::Watch>,
     bright: bright::Bright,
+    notify: notify::Notify,
+    /// How far the list of notifications can be scrolled.
+    scroll_max: f32,
 }
 
 struct State {
@@ -378,11 +385,20 @@ fn step() {
 }
 
 /// Draws the whole panel again and keeps where each item is.
-fn draw_open(o: &mut Open, m: &ui::Model) -> windows::core::Result<()> {
+fn draw_open(o: &mut Open, m: &mut ui::Model) -> windows::core::Result<()> {
     let u = o.layout.u;
     let alone = m.page != Page::Main;
-    let areas = o.layout.areas(ui::main_height(m, u).ceil(), alone);
+    let calendar = !alone && ui::calendar_shown(m);
+    let areas = o
+        .layout
+        .areas(ui::main_height(m, u).ceil(), alone, calendar);
     o.items = ui::items(m, areas[0], u);
+    if !alone {
+        let (more, max) = ui::note_items(m, areas[1], u);
+        o.scroll_max = max;
+        m.scroll = m.scroll.clamp(0.0, max);
+        o.items.extend(more);
+    }
     let view = paint::View {
         items: &o.items,
         hover: o.hover,
@@ -498,6 +514,8 @@ fn open_window(
         model.power = power::read();
         model.project = project::read();
         model.screens.clear();
+        model.notes.clear();
+        model.scroll = 0.0;
         let monitors = kraken_dock::monitors::list()
             .into_iter()
             .map(|m| (m.handle.0 as isize, m.name))
@@ -517,6 +535,8 @@ fn open_window(
             sound,
             _power: power::Watch::new(control),
             bright: bright::Bright::start(control, monitors),
+            notify: notify::Notify::start(control),
+            scroll_max: 0.0,
         };
         draw_open(&mut o, model)?;
         Ok(o)
@@ -541,7 +561,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_CLOSE_PANEL => hide(),
         WM_TIMER if wp.0 == TIMER_SLIDE => step(),
         WM_TIMER if wp.0 == TIMER_AWAKE => awake_ended(),
-        WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT => told(msg),
+        WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT | WM_NOTES => told(msg),
+        WM_MOUSEWHEEL => wheel(((wp.0 >> 16) & 0xffff) as i16),
+        WM_WHEEL => wheel(wp.0 as i16),
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSELEAVE | WM_CAPTURECHANGED => {
             mouse(hwnd, msg, lp)
         }
@@ -569,6 +591,12 @@ fn told(msg: u32) {
             }
             WM_MIC => model.mic = o.sound.mic.as_ref().and_then(|e| e.muted()),
             WM_POWER => model.power = power::read(),
+            WM_NOTES => {
+                if let Some(found) = o.notify.found.lock().unwrap().take() {
+                    model.notes = found;
+                    model.hide = notify::screen_shared();
+                }
+            }
             _ => {
                 if let Some(found) = o.bright.found.lock().unwrap().take() {
                     model.screens = found;
@@ -579,6 +607,25 @@ fn told(msg: u32) {
     })
     .unwrap_or(false);
     if changed {
+        repaint();
+    }
+}
+
+/// The wheel scrolls the notifications.
+fn wheel(delta: i16) {
+    let moved = with_state(|st| {
+        let State { open, model, .. } = st;
+        let Some(o) = open.as_mut() else { return false };
+        if model.page != Page::Main || o.scroll_max <= 0.0 {
+            return false;
+        }
+        let to = (model.scroll - delta as f32 / 120.0 * 60.0 * o.layout.u).clamp(0.0, o.scroll_max);
+        let changed = to != model.scroll;
+        model.scroll = to;
+        changed
+    })
+    .unwrap_or(false);
+    if moved {
         repaint();
     }
 }
@@ -700,6 +747,42 @@ fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool
         }
         Act::Awake => set_awake(m, !m.awake.on, m.awake.choice),
         Act::AwakeFor(i) => set_awake(m, m.awake.on, i),
+        Act::ClearAll => {
+            let ids = m
+                .notes
+                .iter()
+                .flat_map(|g| g.notes.iter().map(|n| n.id))
+                .collect();
+            o.notify.remove(ids);
+            m.notes.clear();
+        }
+        Act::ClearGroup(g) => {
+            if g < m.notes.len() {
+                let group = m.notes.remove(g);
+                o.notify.remove(group.notes.iter().map(|n| n.id).collect());
+            }
+        }
+        Act::Remove(g, n) => {
+            if let Some(group) = m.notes.get_mut(g)
+                && n < group.notes.len()
+            {
+                let note = group.notes.remove(n);
+                o.notify.remove(vec![note.id]);
+                if group.notes.is_empty() {
+                    m.notes.remove(g);
+                }
+            }
+        }
+        Act::OpenNote(g, n) => {
+            if let Some(group) = m.notes.get(g)
+                && let Some(note) = group.notes.get(n)
+            {
+                // The app opens, and what was read is taken away, like a tap on a phone.
+                o.notify.open(&group.aumid);
+                o.notify.remove(vec![note.id]);
+                *hide_now = true;
+            }
+        }
         Act::Capture => {
             // The tool of Windows draws over the screen; the panel gets out of its way.
             open_url("ms-screenclip:");
@@ -825,6 +908,23 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
         }
     }
+    if code == HC_ACTION as i32 && wp.0 as u32 == WM_MOUSEWHEEL && WANTED.get() {
+        let m = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
+        let a = AREA.get();
+        if m.pt.x >= a.left && m.pt.x < a.right && m.pt.y >= a.top && m.pt.y < a.bottom {
+            let delta = (m.mouseData >> 16) as u16;
+            unsafe {
+                let _ = PostMessageW(
+                    Some(CONTROL.get()),
+                    WM_WHEEL,
+                    WPARAM(delta as usize),
+                    LPARAM(0),
+                );
+            }
+            // It is for the list, not for what is under the panel.
+            return LRESULT(1);
+        }
+    }
     unsafe { CallNextHookEx(None, code, wp, lp) }
 }
 
@@ -900,7 +1000,7 @@ mod tests {
     fn the_areas_fit_inside_the_panel() {
         for (u, h) in [(1.0, 1040), (1.25, 1393), (1.5, 600)] {
             let l = paint::Layout::new(u, (2000, h));
-            let areas = l.areas((270.0 * u).ceil(), false);
+            let areas = l.areas((270.0 * u).ceil(), false, true);
             let last = areas[2];
             assert!(last.y + last.h <= l.panel.y + l.panel.h, "u={u} h={h}");
             assert!(areas[1].h > 0.0, "u={u} h={h}");

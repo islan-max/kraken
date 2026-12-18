@@ -11,9 +11,11 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::core::Result;
 use windows_numerics::Vector2;
@@ -93,7 +95,7 @@ impl Layout {
 
     /// Controls, notifications and calendar: the first takes what it needs; with `alone` it
     /// takes all and the other two are hidden.
-    pub fn areas(&self, controls: f32, alone: bool) -> [Rect; 3] {
+    pub fn areas(&self, controls: f32, alone: bool, calendar: bool) -> [Rect; 3] {
         let u = self.u;
         let p = &self.panel;
         let (pad, gap) = ((PAD * u).round(), (GAP * u).round());
@@ -114,6 +116,30 @@ impl Layout {
                 h: 0.0,
             };
             return [all, none, none];
+        }
+        if !calendar {
+            let notes = (inner - controls - gap).max(0.0);
+            let none = Rect {
+                x,
+                y: y0 + inner,
+                w,
+                h: 0.0,
+            };
+            return [
+                Rect {
+                    x,
+                    y: y0,
+                    w,
+                    h: controls,
+                },
+                Rect {
+                    x,
+                    y: y0 + controls + gap,
+                    w,
+                    h: notes,
+                },
+                none,
+            ];
         }
         let rest = inner - controls - 2.0 * gap;
         let calendar = (CALENDAR * u).round().min(rest * 0.45);
@@ -155,6 +181,10 @@ struct Fonts {
     strong: IDWriteTextFormat,
     row: IDWriteTextFormat,
     small: IDWriteTextFormat,
+    small_center: IDWriteTextFormat,
+    small_right: IDWriteTextFormat,
+    /// Two lines, cut with dots.
+    body: IDWriteTextFormat,
     note: IDWriteTextFormat,
     percent: IDWriteTextFormat,
     icon: IDWriteTextFormat,
@@ -197,6 +227,24 @@ impl Fonts {
             strong: make(TEXT, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0, left)?,
             row: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 15.0, left)?,
             small: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 12.0, left)?,
+            small_center: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 13.0, center)?,
+            small_right: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 12.0, right)?,
+            body: {
+                let f = make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 13.5, left)?;
+                unsafe {
+                    f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+                    f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+                    let sign = dw.CreateEllipsisTrimmingSign(&f)?;
+                    f.SetTrimming(
+                        &DWRITE_TRIMMING {
+                            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                            ..Default::default()
+                        },
+                        &sign,
+                    )?;
+                }
+                f
+            },
             note: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 13.0, left)?,
             percent: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 14.0, right)?,
             icon: make(ICONS, DWRITE_FONT_WEIGHT_NORMAL, 17.0, center)?,
@@ -272,6 +320,9 @@ pub fn draw(
             let ink = solid(ctx, INK, 1.0)?;
             let dot = solid(ctx, accent, 1.0)?;
             for (a, name) in view.areas[1..].iter().zip(["Notificações", "Calendário"]) {
+                if a.h <= 0.0 {
+                    continue;
+                }
                 ctx.FillRoundedRectangle(&rounded(a, AREA_RADIUS * u), &tile);
                 let (tx, ty, th) = (a.x + PAD * u, a.y + 4.0 * u, 34.0 * u);
                 let r = DOT * u;
@@ -297,7 +348,14 @@ pub fn draw(
         }
         for (i, item) in view.items.iter().enumerate() {
             let hot = view.hover == Some(i) && item.act.is_some();
-            item_draw(ctx, &fonts, item, hot, accent, u)?;
+            if let Some(c) = &item.clip {
+                ctx.PushAxisAlignedClip(&rect(c.x, c.y, c.w, c.h), D2D1_ANTIALIAS_MODE_ALIASED);
+            }
+            let drawn = item_draw(ctx, &fonts, item, hot, accent, u);
+            if item.clip.is_some() {
+                ctx.PopAxisAlignedClip();
+            }
+            drawn?;
         }
         Ok(())
     })
@@ -379,14 +437,23 @@ fn item_draw(
                     w: r.w - 30.0 * u,
                     h: r.h,
                 };
-                text(ctx, label, &f.strong, &t, &ink);
-                let g = Rect {
-                    x: r.x + r.w - 24.0 * u,
-                    y: r.y,
-                    w: 16.0 * u,
-                    h: r.h,
-                };
-                glyph(ctx, f, ui::GO, &g, true, &ink);
+                if *label == "Mais" {
+                    text(ctx, label, &f.strong, &t, &ink);
+                    let g = Rect {
+                        x: r.x + r.w - 24.0 * u,
+                        y: r.y,
+                        w: 16.0 * u,
+                        h: r.h,
+                    };
+                    glyph(ctx, f, ui::GO, &g, true, &ink);
+                } else {
+                    let t = Rect {
+                        x: r.x,
+                        w: r.w,
+                        ..t
+                    };
+                    text(ctx, label, &f.small_center, &t, &ink);
+                }
             }
             Look::Tile {
                 glyph: c,
@@ -586,6 +653,111 @@ fn item_draw(
                     },
                     &knob,
                 );
+            }
+            Look::Block(c) => {
+                // 15% of the colour of the app over the grey of the panel (#1b1c1e).
+                let mix = |ground: u8, v: u8| (ground as f32 * 0.85 + v as f32 * 0.15) as u8;
+                let tint = [mix(0x1e, c[0]), mix(0x1c, c[1]), mix(0x1b, c[2])];
+                ctx.FillRoundedRectangle(&rounded(r, 16.0 * u), &solid(ctx, tint, 1.0)?);
+            }
+            Look::Group { app, count, icon } => {
+                let side = 22.0 * u;
+                let at = Rect {
+                    x: r.x + 10.0 * u,
+                    y: r.y + 7.0 * u,
+                    w: side,
+                    h: side,
+                };
+                if let Some(i) = icon {
+                    let n = crate::notify::ICON as usize;
+                    if let Ok(bitmap) = upload(ctx, n, n, &i.px) {
+                        ctx.DrawBitmap(
+                            &bitmap,
+                            Some(&rect(at.x, at.y, at.w, at.h)),
+                            1.0,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            None,
+                            None,
+                        );
+                    }
+                }
+                let name = Rect {
+                    x: at.x + side + 8.0 * u,
+                    y: r.y + 4.0 * u,
+                    w: r.w - 90.0 * u,
+                    h: 28.0 * u,
+                };
+                text(ctx, app, &f.strong, &name, &ink);
+                let faint = solid(ctx, INK, 0.7)?;
+                let n = Rect {
+                    x: r.x + r.w - 76.0 * u,
+                    w: 40.0 * u,
+                    ..name
+                };
+                text(ctx, &count.to_string(), &f.small_right, &n, &faint);
+            }
+            Look::Message {
+                title,
+                text: body,
+                time,
+            } => {
+                if hot {
+                    ctx.FillRoundedRectangle(&rounded(r, 10.0 * u), &white(0.05)?);
+                }
+                // The line over each notification.
+                ctx.FillRectangle(&rect(r.x, r.y, r.w, 1.0), &white(0.07)?);
+                let right = 34.0 * u;
+                let t = Rect {
+                    x: r.x,
+                    y: r.y + 6.0 * u,
+                    w: r.w - right - 46.0 * u,
+                    h: 20.0 * u,
+                };
+                text(ctx, title, &f.strong, &t, &ink);
+                let when = Rect {
+                    x: r.x + r.w - right - 46.0 * u,
+                    w: 46.0 * u,
+                    ..t
+                };
+                text(ctx, time, &f.small_right, &when, &dim);
+                if !body.is_empty() {
+                    let b = Rect {
+                        x: r.x,
+                        y: r.y + 26.0 * u,
+                        w: r.w - right,
+                        h: 36.0 * u,
+                    };
+                    let soft = solid(ctx, [0xdc, 0xda, 0xd9], 1.0)?;
+                    let wide: Vec<u16> = body.encode_utf16().collect();
+                    ctx.DrawText(
+                        &wide,
+                        &f.body,
+                        &rect(b.x, b.y, b.w, b.h),
+                        &soft,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+            }
+            Look::Cross => {
+                if hot {
+                    ctx.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 {
+                                x: r.x + r.w / 2.0,
+                                y: r.y + r.h / 2.0,
+                            },
+                            radiusX: r.w / 2.0 - 2.0 * u,
+                            radiusY: r.w / 2.0 - 2.0 * u,
+                        },
+                        &white(0.12)?,
+                    );
+                }
+                let faint = solid(ctx, INK, 0.6)?;
+                glyph(ctx, f, '\u{E711}', r, true, &faint);
+            }
+            Look::Empty(s) => {
+                text(ctx, s, &f.small_center, r, &dim);
             }
             Look::Note(s) => text(
                 ctx,
