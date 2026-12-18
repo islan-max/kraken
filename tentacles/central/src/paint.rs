@@ -17,11 +17,11 @@ use windows_numerics::Vector2;
 
 use crate::{MARGIN, WIDTH};
 
-const RADIUS: f32 = 22.0;
+const RADIUS: f32 = 25.0;
 const PAD: f32 = 14.0;
 const GAP: f32 = 10.0;
 /// The areas inside, like the tiles of the plan.
-const AREA_RADIUS: f32 = 15.0;
+const AREA_RADIUS: f32 = 25.0;
 const CONTROLS: f32 = 264.0;
 const CALENDAR: f32 = 250.0;
 const NOTES_MIN: f32 = 60.0;

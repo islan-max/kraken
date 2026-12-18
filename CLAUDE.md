@@ -42,6 +42,9 @@ Vieram de uma pesquisa (Google AI e Reddit) e das decisões do dono do projeto. 
 - Antes de escolher um caminho que muda como algo funciona, explicar em palavras simples o que cada opção representa e deixar a pessoa escolher. Escolher só o caminho mais rápido de programar não vale.
 - Perguntar o porquê das decisões de arquitetura, em vez de supor.
 
+## Cantos arredondados
+- Janelas principais e as seções de baixo delas (bordas inferiores) usam canto de 25 px a 100% de escala, multiplicado pela escala da tela. Vale para toda peça nova, para padronizar.
+
 ## Versões
 - Cada parte tem a própria versão no `Cargo.toml` e o próprio `CHANGELOG.md`.
 - Toda mudança no código sobe a versão da parte e a do Kraken: `VERSION`, `Cargo.toml` da raiz e a tabela do `CHANGELOG.md` da raiz.
