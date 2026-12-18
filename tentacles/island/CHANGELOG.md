@@ -2,6 +2,44 @@
 
 A ilha tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.10.0 (2026-12-18)
+
+### Novo
+- Ao ligar o carregador, a ilha abre maior: a bateria com o anel da carga, ondas verdes que saem dela e a porcentagem grande.
+
+### Mudado
+- Quando a ilha troca de um estado para outro, o conteúdo que sai encolhe um pouco e o que entra cresce até o tamanho certo, junto com o movimento da pílula.
+
+## 0.9.0 (2026-12-18)
+
+### Novo
+- Durante uma ligação a pílula mostra o tempo e duas ondas com a voz. Se o programa que usa o microfone é o WhatsApp, fica verde; se é o Instagram, com o degradê dele. Os outros continuam pretos.
+- Cronômetro e temporizador roxos: a pílula mostra o tempo; um clique abre o cartão com o tempo exato, volta (só no cronômetro), pausar e parar.
+
+### Ainda não
+- Nada no Kraken inicia o cronômetro ainda (o Windows não conta os do app Relógio): as funções `start_stopwatch` e `start_countdown` ficam prontas para um atalho ou comando.
+- As cores são provisórias, até serem escolhidas. O símbolo do app ainda é o do microfone, sem o logo do WhatsApp ou do Instagram.
+
+## 0.8.0 (2026-12-18)
+
+### Novo
+- Página da música no estilo da Now Bar: capa desfocada no fundo, nome rolando, artista, app e aparelho onde toca, barra de tempo em onda animada com o tempo atual e o total, e botões de embaralhar, voltar, pausar, avançar e repetir.
+- O botão do alto-falante abre a escolha da saída de som do Windows.
+
+### Mudado
+- As ondas e o nome rolando passaram a ser desenhados pela própria ilha (as barrinhas movidas pelo Windows saíram).
+
+### Custo
+- Com música tocando, a ilha usa cerca de 35 a 40 ms de processador por segundo (antes 3 a 10), porque o nome rolando e as ondas são desenhados 20 vezes por segundo. Parada, continua quase zero.
+
+### Ainda não
+- Salvar na biblioteca: o coração aparece apagado, porque o Windows não deixa pedir isso aos players.
+
+## 0.7.0 (2026-12-18)
+
+### Mudado
+- A pílula da música agora segue a Now Bar da Samsung: capa arredondada, nome da música rolando quando não cabe, duas ondas (grave e agudo) no ritmo do som e fundo na cor da capa.
+
 ## 0.6.0 (2026-12-17)
 
 ### Novo

@@ -7,11 +7,11 @@ use std::mem::ManuallyDrop;
 
 use kraken_core::win::WideStr;
 use kraken_dock::duo::{Duo, Glyphs};
-use kraken_dock::gpu::{self, Gpu, Sticks, WindowTarget, color, rect, solid};
+use kraken_dock::gpu::{self, Gpu, WindowTarget, color, rect, solid};
 use kraken_topbar::alerts::Tone;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
+    D2D_RECT_F, D2D_SIZE_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
 };
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -22,6 +22,7 @@ use crate::hardware::Load;
 use crate::media::{Cover, Media};
 use crate::notes::Note;
 use crate::senses::Copied;
+use crate::timer::{self, Timer};
 use crate::weather::Weather;
 use crate::{Alert, Bubble, Page, Scene, wave};
 
@@ -35,6 +36,8 @@ pub const REST: f32 = 26.0;
 /// Between the island and the bubble beside it.
 pub const BESIDE: f32 = 6.0;
 const SHADOW: f32 = 12.0;
+/// How much of the colour of the cover the pill of the music takes.
+const TINT: f32 = 0.5;
 
 const BLACK: [u8; 3] = [13, 11, 11];
 const WHITE: [u8; 3] = [255; 3];
@@ -42,6 +45,17 @@ const GREY: [u8; 3] = [160, 154, 154];
 pub const GREEN: [u8; 3] = [123, 209, 79];
 const RED: [u8; 3] = [74, 70, 240];
 const AMBER: [u8; 3] = [60, 170, 245];
+/// The colours of the calls and of the timer; provisional until they are chosen.
+const WHATSAPP: [u8; 3] = [85, 168, 31];
+const PURPLE: [u8; 3] = [255, 77, 124];
+const PURPLE_DARK: [u8; 3] = [150, 40, 70];
+/// Instagram, from left to right.
+const INSTAGRAM: [[u8; 3]; 4] = [
+    [41, 133, 245],
+    [123, 42, 221],
+    [175, 52, 129],
+    [212, 91, 81],
+];
 /// My voice, and the others'.
 const MINE: [u8; 3] = [245, 196, 127];
 const OTHERS: [u8; 3] = GREEN;
@@ -53,6 +67,12 @@ pub enum Act {
     Next,
     Previous,
     Shuffle,
+    Repeat,
+    /// Where the sound comes out.
+    Output,
+    TimerToggle,
+    TimerLap,
+    TimerEnd,
     Seek,
     OpenApp,
     /// The button of an alert.
@@ -79,13 +99,16 @@ pub fn shape(s: &Scene) -> Shape {
     let card = |w: f32, h: f32| Shape { w, h, r: 28.0 };
     match s {
         Scene::Idle => pill(104.0, REST),
-        Scene::Music => pill(124.0, REST),
-        Scene::Call => pill(112.0, REST),
+        Scene::Music => pill(156.0, REST),
+        Scene::Call => pill(136.0, REST),
+        Scene::Timer(false) => pill(116.0, REST),
+        Scene::Timer(true) => card(300.0, 124.0),
         Scene::Alert(a) => match a {
             Alert::Volume { .. } | Alert::Brightness(_) => pill(256.0, 54.0),
             Alert::Copied(_) | Alert::Saved(_) => pill(290.0, 54.0),
             Alert::Message(_) => pill(346.0, 54.0),
             Alert::Device { .. } => pill(250.0, 36.0),
+            Alert::Power { plugged: true, .. } => pill(236.0, 54.0),
             Alert::Caps(_)
             | Alert::Mic(_)
             | Alert::Power { .. }
@@ -106,8 +129,6 @@ pub struct View<'a> {
     pub media: Option<&'a Media>,
     pub app: &'a str,
     pub bars: [f32; wave::BARS],
-    /// The bars are pieces of their own now ([`Canvas::dance`]): leave their place empty.
-    pub dancing: bool,
     pub load: Load,
     /// Mine and the others'.
     pub voices: (f32, f32),
@@ -116,6 +137,13 @@ pub struct View<'a> {
     pub accent: [u8; 3],
     /// 0–1, back and forth.
     pub pulse: f32,
+    /// The device that the sound comes out of.
+    pub device: &'a str,
+    /// The app that uses the microphone and for how many seconds, while there is a call.
+    pub call: Option<(&'a str, u64)>,
+    pub timer: Option<&'a Timer>,
+    /// Seconds since the island started: what the lines that walk and the waves go by.
+    pub secs: f32,
     pub lit: &'a HashMap<Act, f32>,
 }
 
@@ -147,23 +175,7 @@ enum Side {
 const PLAIN: i32 = 400;
 const STRONG: i32 = 600;
 
-/// Width of each bar and from one to the next.
-const BAR: (f32, f32) = (2.4, 4.4);
-/// The tallest they get.
-const TALLEST: f32 = 20.0;
-
-/// Where the bars of the music go in each scene: left, middle and how tall.
-fn bars_at(s: &Scene) -> Option<(f32, f32, f32)> {
-    let g = shape(s);
-    match s {
-        Scene::Music => Some((g.w - 33.0, g.h / 2.0, 13.0)),
-        Scene::Open(Page::Music) => Some((g.w - 56.0, 48.0, TALLEST)),
-        _ => None,
-    }
-}
-
 pub struct Canvas {
-    sticks: Option<Sticks>,
     win: Option<WindowTarget>,
     ctx: ID2D1DeviceContext,
     dw: IDWriteFactory,
@@ -183,12 +195,7 @@ impl Canvas {
             let size = |v: f32| (v * scale).round() as u32;
             let win = hwnd.map(|h| WindowTarget::new(gpu, h, size(WIDTH), size(HEIGHT)));
             let win = win.transpose()?;
-            let sticks = win.as_ref().map(|w| {
-                let (wide, tall) = (BAR.0 * scale, TALLEST * scale);
-                Sticks::new(gpu, w, wave::BARS, wide, tall)
-            });
             Ok(Canvas {
-                sticks: sticks.transpose()?,
                 win,
                 dw: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
                 glyphs: Glyphs::new(&ctx)?,
@@ -215,23 +222,6 @@ impl Canvas {
         });
         self.win = Some(win);
         drawn.map(|_| hits)
-    }
-
-    /// Moves only the bars of the music, over an island that stands still in `s`.
-    pub fn dance(&mut self, s: &Scene, v: &View) -> Result<()> {
-        let (Some((x, y, tall)), Some(sticks)) = (bars_at(s), &mut self.sticks) else {
-            return Ok(());
-        };
-        let k = self.scale;
-        let left = ((WIDTH - shape(s).w) / 2.0 * k).round();
-        let place = (left + x * k, (TOP * k).round() + y * k, BAR.1 * k);
-        sticks.show(&self.ctx, place, &v.bars.map(|b| b * tall * k), v.colour())
-    }
-
-    pub fn stop_dancing(&mut self) {
-        if let Some(s) = &mut self.sticks {
-            s.hide();
-        }
     }
 
     /// Draws one frame to memory: premultiplied BGRA pixels and their size.
@@ -296,7 +286,10 @@ impl Canvas {
                 }
             }
             let body = rounded(0.0, 0.0, s.w, s.h, s.r);
-            ctx.FillRoundedRectangle(&body, &solid(&ctx, BLACK, f.opacity)?);
+            // What asks for a colour paints over the black, as visible as its scene.
+            for (scene, a) in f.scenes.iter().filter(|(_, a)| *a > 0.01) {
+                self.ground(scene, v, &body, a * f.opacity)?;
+            }
             // Over something as dark as the island, its edge can still be seen.
             let edge = rounded(0.4, 0.4, s.w - 0.8, s.h - 0.8, s.r);
             let line = solid(&ctx, WHITE, 0.07 * f.opacity)?;
@@ -323,6 +316,20 @@ impl Canvas {
                 };
                 ctx.PushLayer(&layer, None);
                 self.place(at.0, at.1);
+                // Each one grows into its place, or shrinks a little as it leaves.
+                let k = 0.92 + 0.08 * a;
+                let (cx, cy) = (goal.w / 2.0 * self.scale, goal.h / 2.0 * self.scale);
+                let mut now = Matrix3x2::identity();
+                ctx.GetTransform(&mut now);
+                let grow = Matrix3x2 {
+                    m11: k,
+                    m12: 0.0,
+                    m21: 0.0,
+                    m22: k,
+                    m31: cx * (1.0 - k),
+                    m32: cy * (1.0 - k),
+                };
+                ctx.SetTransform(&(grow * now));
                 let mut mine = Vec::new();
                 let drawn = self.scene(scene, v, goal, &mut mine);
                 ctx.PopLayer();
@@ -519,25 +526,6 @@ impl Canvas {
         self.fill(rounded(x - r, y - r, 2.0 * r, 2.0 * r, r), c, a)
     }
 
-    /// Upright bars centred at `y`, each with its own height.
-    fn bars(&self, heights: &[f32], x: f32, y: f32, h: f32, c: &[[u8; 3]]) -> Result<()> {
-        const WIDE: f32 = BAR.0;
-        const STEP: f32 = BAR.1;
-        for (i, v) in heights.iter().enumerate() {
-            let tall = (h * v).max(WIDE);
-            let r = rounded(x + i as f32 * STEP, y - tall / 2.0, WIDE, tall, WIDE / 2.0);
-            self.fill(r, c[i % c.len()], 1.0)?;
-        }
-        Ok(())
-    }
-
-    fn music_bars(&self, s: &Scene, v: &View) -> Result<()> {
-        match bars_at(s).filter(|_| !v.dancing) {
-            Some((x, y, tall)) => self.bars(&v.bars, x, y, tall, &[v.colour()]),
-            None => Ok(()),
-        }
-    }
-
     /// A track with its filled part.
     fn track(&self, x: f32, y: f32, w: f32, h: f32, value: f32, c: [u8; 3]) -> Result<()> {
         self.fill(rounded(x, y - h / 2.0, w, h, h / 2.0), WHITE, 0.16)?;
@@ -627,11 +615,9 @@ impl Canvas {
     fn scene(&mut self, s: &Scene, v: &View, g: Shape, hits: &mut Vec<Hit>) -> Result<()> {
         match s {
             Scene::Idle => self.idle(v, g),
-            Scene::Music => {
-                self.art(v, 4.0, 4.0, 18.0, 6.0, 1.0)?;
-                self.music_bars(s, v)
-            }
+            Scene::Music => self.pill_music(v, g),
             Scene::Call => self.call(v, g, hits),
+            Scene::Timer(_) => self.timer(v.timer, v, g, hits),
             Scene::Alert(a) => self.alert(a, v, g, hits),
             Scene::Open(p) => {
                 match p {
@@ -643,6 +629,192 @@ impl Canvas {
                 self.dots(*p, v, g, hits)
             }
         }
+    }
+
+    /// The colour that a scene gives to the body of the island, if it gives one.
+    fn ground(&self, scene: &Scene, v: &View, body: &D2D1_ROUNDED_RECT, a: f32) -> Result<()> {
+        let ctx = &self.ctx;
+        unsafe {
+            match scene {
+                Scene::Music => {
+                    let c = mix(BLACK, v.colour(), TINT);
+                    ctx.FillRoundedRectangle(body, &solid(ctx, c, a)?);
+                }
+                Scene::Timer(_) => {
+                    ctx.FillRoundedRectangle(body, &solid(ctx, mix(BLACK, PURPLE, 0.9), a)?);
+                }
+                Scene::Call => match call_kind(v) {
+                    Call::WhatsApp => {
+                        ctx.FillRoundedRectangle(body, &solid(ctx, WHATSAPP, a)?);
+                    }
+                    Call::Instagram => {
+                        let stops: Vec<D2D1_GRADIENT_STOP> = INSTAGRAM
+                            .iter()
+                            .enumerate()
+                            .map(|(i, c)| D2D1_GRADIENT_STOP {
+                                position: i as f32 / (INSTAGRAM.len() - 1) as f32,
+                                color: color(*c, a),
+                            })
+                            .collect();
+                        let target: ID2D1RenderTarget = ctx.cast()?;
+                        let stops = target.CreateGradientStopCollection(
+                            &stops,
+                            D2D1_GAMMA_2_2,
+                            D2D1_EXTEND_MODE_CLAMP,
+                        )?;
+                        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                            startPoint: Vector2 { x: 0.0, y: 0.0 },
+                            endPoint: Vector2 {
+                                x: body.rect.right,
+                                y: body.rect.bottom,
+                            },
+                        };
+                        let brush = target.CreateLinearGradientBrush(&line, None, &stops)?;
+                        ctx.FillRoundedRectangle(body, &brush);
+                    }
+                    Call::Other => {}
+                },
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The pill of the music: the cover, the name walking and two waves, bass and treble.
+    fn pill_music(&mut self, v: &View, g: Shape) -> Result<()> {
+        let y = (g.h - 18.0) / 2.0;
+        self.art(v, y, y, 18.0, 7.0, 1.0)?;
+        let Some(m) = v.media else { return Ok(()) };
+        let room = rect(y + 18.0 + 7.0, 0.0, g.w - 44.0 - 51.0 + 14.0, g.h);
+        let secs = if m.playing { v.secs } else { 0.0 };
+        self.marquee(&m.title, (12.0, STRONG), room, (WHITE, 0.95), secs)?;
+        let level = |a: usize, b: usize| v.bars[a].max(v.bars[b]);
+        let (bass, treble) = (level(0, 1), level(3, 4));
+        let live = m.playing;
+        let ink = mix(v.colour(), WHITE, 0.55);
+        self.waves(
+            (g.w - 44.0, g.h / 2.0, 34.0, 8.0),
+            (bass, treble),
+            (v.secs, live),
+            ink,
+        )
+    }
+
+    /// One line that walks to the left when it does not fit, stops for a moment, and starts again.
+    fn marquee(
+        &mut self,
+        s: &str,
+        (size, weight): (f32, i32),
+        r: D2D_RECT_F,
+        ink: ([u8; 3], f32),
+        secs: f32,
+    ) -> Result<()> {
+        const SPEED: f32 = 24.0;
+        const PAUSE: f32 = 1.8;
+        const GAP: f32 = 22.0;
+        let f = self.format(size, weight, Side::Left, false)?;
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        let (room, high) = (r.right - r.left, r.bottom - r.top);
+        let long = unsafe {
+            let layout = self.dw.CreateTextLayout(&wide, &f, 4000.0, high)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut m)?;
+            m.widthIncludingTrailingWhitespace
+        };
+        if long <= room {
+            return self.text(s, (size, weight), Side::Left, r, ink);
+        }
+        let period = PAUSE + (long + GAP) / SPEED;
+        let t = secs % period;
+        let off = if t < PAUSE { 0.0 } else { (t - PAUSE) * SPEED };
+        unsafe {
+            self.ctx
+                .PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+        let mut drawn = Ok(());
+        for x in [r.left - off, r.left - off + long + GAP] {
+            if drawn.is_ok() {
+                let at = rect(x, r.top, long + 4.0, high);
+                drawn = self.text(s, (size, weight), Side::Left, at, ink);
+            }
+        }
+        unsafe { self.ctx.PopAxisAlignedClip() };
+        drawn
+    }
+
+    /// Two waves over each other: the slow one follows the bass, the quick one the treble.
+    fn waves(
+        &self,
+        (x, y, w, tall): (f32, f32, f32, f32),
+        (bass, treble): (f32, f32),
+        (secs, live): (f32, bool),
+        ink: [u8; 3],
+    ) -> Result<()> {
+        let ctx = &self.ctx;
+        let factory: ID2D1Factory = unsafe { ctx.GetFactory()? };
+        // A line at rest when nothing plays.
+        let own = |level: f32| if live { 0.18 + 0.82 * level } else { 0.1 };
+        for (cycles, speed, level, c, a, thick) in [
+            (1.1, 3.4, own(bass), ink, 1.0, 1.7),
+            (2.3, -6.2, own(treble), WHITE, 0.75, 1.3),
+        ] {
+            let path = unsafe { factory.CreatePathGeometry()? };
+            unsafe {
+                let sink = path.Open()?;
+                const N: usize = 24;
+                for i in 0..=N {
+                    let t = i as f32 / N as f32;
+                    // Thinner at both ends, so that the wave does not start at a wall.
+                    let edge = (PI * t).sin().abs().powf(0.7);
+                    let phase = 2.0 * PI * cycles * t + secs * if live { speed } else { 0.0 };
+                    let p = Vector2 {
+                        x: x + w * t,
+                        y: y + phase.sin() * tall * level * edge,
+                    };
+                    if i == 0 {
+                        sink.BeginFigure(p, D2D1_FIGURE_BEGIN_HOLLOW);
+                    } else {
+                        sink.AddLine(p);
+                    }
+                }
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                sink.Close()?;
+                ctx.DrawGeometry(&path, &solid(ctx, c, a)?, thick, None);
+            }
+        }
+        Ok(())
+    }
+
+    /// The charger just plugged in: rings go out from the battery, as on the phone.
+    fn charging(&mut self, percent: u8, v: &View, g: Shape) -> Result<()> {
+        let (x, y) = (30.0, g.h / 2.0);
+        for i in 0..3 {
+            let t = (v.secs / 1.8 + i as f32 / 3.0).fract();
+            let (r, a) = (15.0 + 34.0 * t, 0.55 * (1.0 - t));
+            self.dot(x, y, r, GREEN, a)?;
+        }
+        self.dot(x, y, 17.0, BLACK, 1.0)?;
+        self.ring(x, y, 15.0, 3.0, percent as f32 / 100.0, GREEN)?;
+        let flash = 0.75 + 0.25 * (v.secs * 4.0 * PI).sin();
+        self.icon('\u{EA93}', 14.0, (x, y), GREEN, flash)?;
+        let name = rect(58.0, 9.0, g.w - 130.0, 18.0);
+        self.text("Carregando", (13.0, STRONG), Side::Left, name, (WHITE, 1.0))?;
+        let hint = rect(58.0, 28.0, g.w - 130.0, 16.0);
+        self.text(
+            "Conectado à energia",
+            (11.0, PLAIN),
+            Side::Left,
+            hint,
+            (GREY, 1.0),
+        )?;
+        let at = rect(g.w - 84.0, 0.0, 68.0, g.h);
+        self.text(
+            &format!("{percent}%"),
+            (22.0, STRONG),
+            Side::Right,
+            at,
+            (GREEN, 1.0),
+        )
     }
 
     fn idle(&mut self, v: &View, g: Shape) -> Result<()> {
@@ -658,10 +830,11 @@ impl Canvas {
 
     fn call(&mut self, v: &View, g: Shape, hits: &mut Vec<Hit>) -> Result<()> {
         let y = g.h / 2.0;
-        let (glyph, ink) = if v.muted {
-            ('\u{F781}', RED)
-        } else {
-            ('\u{E720}', AMBER)
+        let kind = call_kind(v);
+        let (glyph, ink) = match (v.muted, kind) {
+            (true, _) => ('\u{F781}', if kind == Call::Other { RED } else { WHITE }),
+            (_, Call::Other) => ('\u{E720}', AMBER),
+            _ => ('\u{E720}', WHITE),
         };
         self.icon(glyph, 13.0, (17.0, y), ink, 1.0)?;
         hits.push(Hit {
@@ -669,20 +842,104 @@ impl Canvas {
             // Only the drawing: the whole island was too easy to press without meaning it.
             at: rect(0.0, 0.0, 34.0, g.h),
         });
-        // Whoever is louder gives the colour; the middle moves the most.
+        let secs = v.call.map_or(0, |c| c.1);
+        let time = timer::format(std::time::Duration::from_secs(secs), false);
+        let at = rect(32.0, 0.0, 56.0, g.h);
+        self.text(&time, (12.5, STRONG), Side::Left, at, (WHITE, 0.95))?;
+        // Whoever is louder gives the colour; the slow wave is the voice that is heard.
         let (mine, others) = v.voices;
         let (level, c) = if mine >= others * 0.8 && !v.muted {
             (mine, MINE)
         } else {
             (others, OTHERS)
         };
-        let shape = [0.35, 0.6, 0.85, 1.0, 0.8, 0.95, 0.55, 0.3];
-        let beat = |i: usize| 0.75 + 0.25 * ((v.pulse * 5.0 + i as f32 * 1.7) * PI).sin();
-        let heights: [f32; 8] = std::array::from_fn(|i| (level * shape[i] * beat(i)).min(1.0));
-        self.bars(&heights, g.w - 48.0, y, 14.0, &[c])
+        let ink = if kind == Call::Other { c } else { WHITE };
+        let slow = level * (0.75 + 0.25 * ((v.secs * 3.0) * PI).sin());
+        let quick = level * (0.7 + 0.3 * ((v.secs * 5.0 + 1.3) * PI).sin());
+        self.waves(
+            (g.w - 46.0, y, 34.0, 8.0),
+            (slow, quick),
+            (v.secs, true),
+            ink,
+        )
     }
 
-    /// A square with an icon, at the start of the taller alerts.
+    /// The stopwatch or the countdown: a pill with the time, or a card with the buttons.
+    fn timer(&mut self, t: Option<&Timer>, v: &View, g: Shape, hits: &mut Vec<Hit>) -> Result<()> {
+        let Some(t) = t else { return Ok(()) };
+        let name = match t.kind {
+            timer::Kind::Stopwatch => "Cronômetro",
+            timer::Kind::Countdown(_) => "Temporizador",
+        };
+        let glyph = if matches!(t.kind, timer::Kind::Stopwatch) {
+            '\u{E916}'
+        } else {
+            '\u{E91A}'
+        };
+        let beat = if t.running() || t.finished() {
+            1.0
+        } else {
+            0.6
+        };
+        if g.h <= REST + 1.0 {
+            self.icon(glyph, 13.0, (17.0, g.h / 2.0), WHITE, 0.95)?;
+            let time = timer::format(t.shown(), false);
+            let at = rect(32.0, 0.0, g.w - 36.0, g.h);
+            return self.text(&time, (13.0, STRONG), Side::Left, at, (WHITE, beat));
+        }
+        self.icon(glyph, 13.0, (24.0, 22.0), WHITE, 0.9)?;
+        self.text(
+            name,
+            (12.0, STRONG),
+            Side::Left,
+            rect(38.0, 14.0, 130.0, 16.0),
+            (WHITE, 0.85),
+        )?;
+        if let Some(last) = t.laps.last() {
+            let word = format!("Volta {}  {}", t.laps.len(), timer::format(*last, true));
+            let at = rect(g.w - 170.0, 14.0, 150.0, 16.0);
+            self.text(&word, (11.0, PLAIN), Side::Right, at, (WHITE, 0.75))?;
+        }
+        let blink = if t.finished() {
+            0.5 + 0.5 * v.pulse
+        } else {
+            1.0
+        };
+        let big = rect(20.0, 32.0, g.w - 40.0, 44.0);
+        let time = timer::format(t.shown(), true);
+        self.text(&time, (34.0, STRONG), Side::Left, big, (WHITE, blink))?;
+        let (x, y) = (g.w / 2.0, 100.0);
+        if t.kind == timer::Kind::Stopwatch {
+            let ink = (WHITE, if t.running() { 0.95 } else { 0.35 });
+            self.button(
+                v,
+                hits,
+                Act::TimerLap,
+                ('\u{E7C1}', 15.0),
+                (x - 62.0, y),
+                ink,
+            )?;
+        }
+        self.dot(x, y, 17.0, WHITE, 0.96)?;
+        let play = if t.running() { '\u{F8AE}' } else { '\u{F5B0}' };
+        self.button(
+            v,
+            hits,
+            Act::TimerToggle,
+            (play, 18.0),
+            (x, y),
+            (PURPLE_DARK, 1.0),
+        )?;
+        self.button(
+            v,
+            hits,
+            Act::TimerEnd,
+            ('\u{E71A}', 15.0),
+            (x + 62.0, y),
+            (WHITE, 0.95),
+        )
+    }
+
     fn tile(&mut self, glyph: char, ink: [u8; 3]) -> Result<()> {
         self.fill(rounded(10.0, 9.0, 36.0, 36.0, 13.0), WHITE, 0.12)?;
         self.icon(glyph, 17.0, (28.0, 27.0), ink, 1.0)
@@ -746,6 +1003,10 @@ impl Canvas {
                 };
                 self.line(kind.glyph(), ink, name, state, g)
             }
+            Alert::Power {
+                plugged: true,
+                percent,
+            } => self.charging(*percent, v, g),
             Alert::Power { plugged, percent } => {
                 let (glyph, name) = if *plugged {
                     ('\u{EA93}', "Carregando")
@@ -906,21 +1167,57 @@ impl Canvas {
             return self.text(words, (13.5, STRONG), Side::Middle, r, (GREY, 1.0));
         };
         let c = v.colour();
-        self.art(v, 18.0, 22.0, 52.0, 13.0, 1.0)?;
+        let bright = mix(c, WHITE, 0.55);
+        if let Some(cover) = m.cover.clone() {
+            self.backdrop(&cover, g)?;
+        }
+        self.art(v, 16.0, 16.0, 56.0, 14.0, 1.0)?;
         hits.push(Hit {
             act: Act::OpenApp,
-            at: rect(18.0, 22.0, 52.0, 52.0),
+            at: rect(16.0, 16.0, 56.0, 56.0),
         });
-        let w = 190.0;
-        let title = rect(82.0, 23.0, w, 20.0);
-        self.text(&m.title, (14.5, STRONG), Side::Left, title, (WHITE, 1.0))?;
-        let artist = rect(82.0, 42.0, w, 16.0);
-        self.text(&m.artist, (12.0, PLAIN), Side::Left, artist, (GREY, 1.0))?;
-        let app = rect(82.0, 58.0, w, 15.0);
-        self.text(v.app, (11.0, PLAIN), Side::Left, app, (GREY, 0.7))?;
-        self.music_bars(&Scene::Open(Page::Music), v)?;
+        let x0 = 84.0;
+        let w = g.w - x0 - 56.0;
+        let secs = if m.playing { v.secs } else { 0.0 };
+        self.marquee(
+            &m.title,
+            (15.0, STRONG),
+            rect(x0, 16.0, w, 22.0),
+            (WHITE, 1.0),
+            secs,
+        )?;
+        let artist = rect(x0, 38.0, w, 16.0);
+        self.text(&m.artist, (12.5, PLAIN), Side::Left, artist, (WHITE, 0.75))?;
+        // Who plays and where: the app by its first letter, as there is no picture of it.
+        let initial: String = v.app.chars().take(1).flat_map(char::to_uppercase).collect();
+        self.dot(x0 + 7.0, 66.0, 7.0, WHITE, 0.9)?;
+        self.text(
+            &initial,
+            (9.0, STRONG),
+            Side::Middle,
+            rect(x0, 59.0, 14.0, 14.0),
+            (BLACK, 1.0),
+        )?;
+        let line = if v.device.is_empty() {
+            v.app.to_string()
+        } else {
+            format!("{} \u{2022} {}", v.app, v.device)
+        };
+        let at = rect(x0 + 20.0, 58.0, w - 20.0, 16.0);
+        self.text(&line, (11.0, PLAIN), Side::Left, at, (WHITE, 0.65))?;
+        // The heart is for saving in the library; Windows gives no way to ask for it.
+        self.icon('\u{EB51}', 15.0, (g.w - 36.0, 28.0), WHITE, 0.3)?;
+        let ink = (WHITE, 0.8);
+        self.button(
+            v,
+            hits,
+            Act::Output,
+            ('\u{E767}', 15.0),
+            (g.w - 36.0, 58.0),
+            ink,
+        )?;
 
-        let (from, to, y) = (58.0, g.w - 68.0, 98.0);
+        let (from, to, y) = (20.0, g.w - 32.0, 98.0);
         let at = m.position();
         let part = if m.length > 0.0 {
             (at / m.length) as f32
@@ -928,53 +1225,138 @@ impl Canvas {
             0.0
         };
         let lit = v.lit.get(&Act::Seek).copied().unwrap_or(0.0);
-        self.track(from, y, to - from, 4.0 + 1.5 * lit, part, c)?;
+        self.wave_bar(
+            (from, y, to - from),
+            part,
+            (secs, m.playing),
+            2.4 + 1.2 * lit,
+        )?;
         if m.length > 0.0 {
             let side = |s: f64| format!("{}:{:02}", s as u64 / 60, s as u64 % 60);
-            let left = rect(10.0, y - 9.0, 40.0, 18.0);
-            self.text(&side(at), (11.0, PLAIN), Side::Right, left, (GREY, 1.0))?;
-            let right = rect(to + 8.0, y - 9.0, 44.0, 18.0);
-            let rest = format!("-{}", side(m.length - at));
-            self.text(&rest, (11.0, PLAIN), Side::Left, right, (GREY, 1.0))?;
-            self.dot(from + (to - from) * part, y, 4.0 + 1.5 * lit, WHITE, 1.0)?;
+            let left = rect(from, y + 8.0, 50.0, 16.0);
+            self.text(&side(at), (11.0, PLAIN), Side::Left, left, (WHITE, 0.7))?;
+            let right = rect(to - 50.0, y + 8.0, 50.0, 16.0);
+            self.text(
+                &side(m.length),
+                (11.0, PLAIN),
+                Side::Right,
+                right,
+                (WHITE, 0.7),
+            )?;
             hits.push(Hit {
                 act: Act::Seek,
-                at: rect(from, y - 8.0, to - from, 16.0),
+                at: rect(from, y - 9.0, to - from, 18.0),
             });
         }
-        let (x, y) = (g.w / 2.0 - 4.0, 138.0);
+        let (x, y) = (g.w / 2.0 - 6.0, 146.0);
+        let tone = |on: bool| if on { (bright, 1.0) } else { (WHITE, 0.6) };
         if let Some(on) = m.shuffle {
-            let ink = if on { (c, 1.0) } else { (WHITE, 0.6) };
-            self.button(
-                v,
-                hits,
-                Act::Shuffle,
-                ('\u{E8B1}', 15.0),
-                (x - 106.0, y),
-                ink,
-            )?;
+            let at = (x - 108.0, y);
+            self.button(v, hits, Act::Shuffle, ('\u{E8B1}', 15.0), at, tone(on))?;
         }
         let ink = (WHITE, 0.95);
-        self.button(
-            v,
-            hits,
-            Act::Previous,
-            ('\u{F8AC}', 18.0),
-            (x - 54.0, y),
-            ink,
-        )?;
+        let back = ('\u{F8AC}', 19.0);
+        self.button(v, hits, Act::Previous, back, (x - 56.0, y), ink)?;
+        self.dot(x, y, 21.0, WHITE, 0.96)?;
         let play = if m.playing { '\u{F8AE}' } else { '\u{F5B0}' };
-        self.button(v, hits, Act::Toggle, (play, 23.0), (x, y), ink)?;
-        self.button(v, hits, Act::Next, ('\u{F8AD}', 18.0), (x + 54.0, y), ink)?;
-        let ink = (WHITE, 0.6);
-        self.button(
-            v,
-            hits,
-            Act::OpenApp,
-            ('\u{E8A7}', 14.0),
-            (x + 106.0, y),
-            ink,
-        )
+        self.button(v, hits, Act::Toggle, (play, 21.0), (x, y), (BLACK, 1.0))?;
+        self.button(v, hits, Act::Next, ('\u{F8AD}', 19.0), (x + 56.0, y), ink)?;
+        if let Some(r) = m.repeat {
+            let glyph = if r == 1 { '\u{E8ED}' } else { '\u{E8EE}' };
+            let at = (x + 108.0, y);
+            self.button(v, hits, Act::Repeat, (glyph, 15.0), at, tone(r != 0))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The cover very small and stretched over everything: a blur that costs nothing.
+    fn backdrop(&mut self, c: &Cover, g: Shape) -> Result<()> {
+        const SIDE: usize = 6;
+        let key = c.id ^ 0x5bd1_e995;
+        let ctx = self.ctx.clone();
+        if !self.pictures.contains_key(&key) {
+            if self.pictures.len() > 4 {
+                self.pictures.clear();
+            }
+            let (n, cell) = (c.size as usize, c.size as usize / SIDE);
+            let mut px = vec![0u8; SIDE * SIDE * 4];
+            for i in 0..SIDE * SIDE {
+                let (cx, cy) = (i % SIDE * cell, i / SIDE * cell);
+                let mut sum = [0u32; 4];
+                for y in cy..(cy + cell).min(n) {
+                    for x in cx..(cx + cell).min(n) {
+                        for (k, s) in sum.iter_mut().enumerate() {
+                            *s += c.px[(y * n + x) * 4 + k] as u32;
+                        }
+                    }
+                }
+                for (k, s) in sum.iter().enumerate() {
+                    px[i * 4 + k] = (s / (cell * cell) as u32) as u8;
+                }
+            }
+            let b = gpu::upload(&ctx, SIDE, SIDE, &px)?;
+            self.pictures.insert(key, b);
+        }
+        let Some(b) = self.pictures.get(&key) else {
+            return Ok(());
+        };
+        unsafe {
+            let all = rect(0.0, 0.0, g.w, g.h);
+            ctx.DrawBitmap(
+                b,
+                Some(&all),
+                0.8,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                None,
+                None,
+            );
+            // Darker, so that the white stays easy to read.
+            ctx.FillRectangle(&all, &solid(&ctx, BLACK, 0.45)?);
+        }
+        Ok(())
+    }
+
+    /// The line of the time: a wave where it has been played, a straight line where not yet.
+    fn wave_bar(
+        &self,
+        (x, y, w): (f32, f32, f32),
+        part: f32,
+        (secs, live): (f32, bool),
+        thick: f32,
+    ) -> Result<()> {
+        let ctx = &self.ctx;
+        let played = (w * part.clamp(0.0, 1.0)).max(thick);
+        self.fill(
+            rounded(x + played, y - 1.0, w - played, 2.0, 1.0),
+            WHITE,
+            0.3,
+        )?;
+        let factory: ID2D1Factory = unsafe { ctx.GetFactory()? };
+        let path = unsafe { factory.CreatePathGeometry()? };
+        unsafe {
+            let sink = path.Open()?;
+            let n = (played / 2.0).ceil().max(1.0) as usize;
+            for i in 0..=n {
+                let px = (i as f32 * 2.0).min(played);
+                let phase = px / 7.0 - if live { secs * 5.0 } else { 0.0 };
+                // Flat where it starts and grows into the wave.
+                let grow = (px / 10.0).min(1.0);
+                let p = Vector2 {
+                    x: x + px,
+                    y: y + phase.sin() * 2.4 * grow,
+                };
+                if i == 0 {
+                    sink.BeginFigure(p, D2D1_FIGURE_BEGIN_HOLLOW);
+                } else {
+                    sink.AddLine(p);
+                }
+            }
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            ctx.DrawGeometry(&path, &solid(ctx, WHITE, 1.0)?, thick, None);
+        }
+        Ok(())
     }
 
     fn calendar(&mut self, v: &View) -> Result<()> {
@@ -1089,6 +1471,31 @@ impl Canvas {
         }
         Ok(())
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Call {
+    WhatsApp,
+    Instagram,
+    Other,
+}
+
+/// By the name of the program that has the microphone.
+fn call_kind(v: &View) -> Call {
+    let name = v.call.map_or(String::new(), |c| c.0.to_lowercase());
+    if name.contains("whatsapp") {
+        Call::WhatsApp
+    } else if name.contains("instagram") {
+        Call::Instagram
+    } else {
+        Call::Other
+    }
+}
+
+/// `a` towards `b`, `t` of the way.
+fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8)
 }
 
 fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> D2D1_ROUNDED_RECT {
