@@ -4,6 +4,7 @@
 
 pub mod alerts;
 mod draw;
+mod hint;
 pub mod status;
 mod strip;
 
@@ -53,6 +54,8 @@ const WHEEL_STEP: f32 = 0.02;
 const TIMER_INK: usize = 5;
 const INK_STEP: f32 = 0.2;
 const TIMER_CLOCK: usize = 6;
+/// The mouse rested on something with words to show.
+const TIMER_TIP: usize = 8;
 const CLOCK_STEP: f32 = 0.09;
 /// Lighter than this behind it and the text turns dark; darker than that and it turns white.
 const INK_DARK: u8 = 150;
@@ -244,6 +247,7 @@ impl Tentacle for TopBar {
                 let _ = UnhookWinEvent(h);
             }
         }
+        hint::forget();
         st.bars.iter().for_each(release);
         if !explorer_runs() {
             restore_work_area();
@@ -845,6 +849,33 @@ fn set_hover(hwnd: HWND, part: Option<Part>) {
     });
     if moved.flatten() == Some(true) {
         unsafe { SetTimer(Some(hwnd), TIMER_HOVER, HOVER_MS, None) };
+        hint::hide();
+        unsafe {
+            if part == Some(Part::Battery) {
+                SetTimer(Some(hwnd), TIMER_TIP, hint::REST_MS, None);
+            } else {
+                let _ = KillTimer(Some(hwnd), TIMER_TIP);
+            }
+        }
+    }
+}
+
+/// The mouse rested: say what the piece under it knows.
+fn tip_step(hwnd: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_TIP);
+    }
+    let at = with_state(|st| {
+        let b = st.bars.iter().find(|b| b.hwnd == hwnd)?;
+        let s = b.spots.iter().find(|s| Some(s.part) == b.hover)?;
+        let x = b.rect.left + (s.x + s.w / 2.0) as i32;
+        Some((s.part, x, b.rect.top + height(b.scale)))
+    })
+    .flatten();
+    if let Some((Part::Battery, x, y)) = at
+        && let Some(text) = hint::battery()
+    {
+        hint::show(hwnd, &text, x, y + 4);
     }
 }
 
@@ -1047,6 +1078,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 TIMER_INK => ink_step(hwnd),
                 TIMER_CLOCK => clock_step(hwnd),
                 TIMER_HOVER => hover_step(hwnd),
+                TIMER_TIP => tip_step(hwnd),
                 TIMER_MINUTE => minute(hwnd),
                 _ => {}
             }

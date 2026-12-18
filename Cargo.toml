@@ -67,6 +67,7 @@ windows = { version = "0.101", features = [
     "Devices_Geolocation",
     "Devices_Radios",
     "Foundation",
+    "Devices_Power",
     "Foundation_Collections",
     "Foundation_Numerics",
     "Graphics_Effects",
