@@ -14,6 +14,7 @@ Cada peça é um **tentáculo**: quando liga, desliga a peça nativa do Windows;
 | [Barra de cima](tentacles/topbar/CHANGELOG.md) | App em foco, Bluetooth, rede, som, tela, bateria e hora. Acompanha a cor da janela encostada nela |
 | [Ilha](tentacles/island/CHANGELOG.md) | Hora e clima, música, chamadas, notificações dos apps e avisos de volume, brilho, Bluetooth e bateria. Abre em páginas de música, calendário, clima e hardware |
 | [Central](tentacles/central/CHANGELOG.md) | Painel lateral na direita, aberto por Win + A, na tela onde está o mouse. Por enquanto só mostra a divisão em controles, notificações e calendário |
+| [Launchpad](tentacles/launchpad/CHANGELOG.md) | Tela cheia com o fundo desfocado e os apps do menu Iniciar em páginas. A tecla **Windows** abre: já dá para digitar, o primeiro resultado fica em foco e o Enter abre |
 | [Painel](crates/panel/CHANGELOG.md) | Configurações, aplicadas na hora |
 | [Vigia](crates/watcher/CHANGELOG.md) | Reabre o Kraken se ele cair ou travar. Na terceira queda seguida, devolve a barra do Windows |
 
@@ -34,6 +35,7 @@ Ele abre como administrador em todo logon. Para remover: `.\scripts\desinstalar.
 | Atalho | O que faz |
 | --- | --- |
 | **Win + A** | Abre e fecha a Central. Também fecha com Esc ou com um clique fora dela |
+| **Windows** (sozinha) | Abre e fecha o Launchpad, no lugar do menu Iniciar. Digite para pesquisar, setas mudam o foco, **Enter** abre e **Esc** fecha. Se o Kraken fechar, a tecla volta ao menu Iniciar |
 | **Win + Shift + I** | Abre as configurações. O botão direito num espaço vazio da barra de tarefas também abre |
 | **Ctrl + Alt + Shift + Esc** | Emergência: fecha o Kraken e devolve a barra do Windows |
 
@@ -48,7 +50,7 @@ Com o Kraken aberto, o **Não perturbe** do Windows fica ligado: é assim que o 
 
 ## Desenvolvimento
 
-Para testar só a barra de cima, sem mexer no Kraken instalado: `cargo run -p kraken-topbar --example barra` (com `-- --sair` ela fecha). Para a ilha junto: `cargo run -p kraken-island --example ilha`.
+Para testar só a barra de cima, sem mexer no Kraken instalado: `cargo run -p kraken-topbar --example barra` (com `-- --sair` ela fecha). Para a ilha junto: `cargo run -p kraken-island --example ilha`. Para o Launchpad sozinho: `cargo run -p kraken-launchpad --example launchpad`.
 
 Cada mudança começa em uma issue, é feita em uma branch a partir de `develop` e entra por pull request.
 A `main` recebe apenas versões. As regras completas estão no [`CLAUDE.md`](CLAUDE.md).

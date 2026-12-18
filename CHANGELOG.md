@@ -6,14 +6,18 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | --- | --- | --- |
 | Central | 0.1.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
 | Ilha | 0.4.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
+| Launchpad | 0.1.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.4.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.4.1 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.5 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
 
-## 0.12.0-alpha (2026-12-18)
+## 0.13.0-alpha (2026-12-18)
 - Central 0.1.0: painel lateral na direita, aberto por Win+A. Por enquanto vazio, só com a divisão em Controles, Notificações e Calendário.
 - Barra de tarefas 1.4.1: nada muda para quem usa; o desenho ganhou um jeito de deslizar de lado, usado pela Central.
+
+## 0.12.0-alpha (2026-12-18)
+- Launchpad 0.1.0: tela cheia com desfoque e os apps do menu Iniciar. A tecla Windows abre, a pesquisa já vem pronta, o primeiro resultado fica em foco e o Enter abre.
 
 ## 0.11.1-alpha (2026-12-17)
 - Barra de tarefas 1.4.0: Reiniciar encerra também o que sobra do app antes de abrir de novo.
