@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.4.0 (2026-12-17)
+
+### Mudado
+- Reiniciar agora reinicia o app de verdade: depois que as janelas fecham, encerra o que sobrou dele (subprocessos, a parte perto do relógio) e abre de novo. Outros apps, mesmo os abertos por ele, continuam. O Explorer nunca é encerrado.
+
 ## 1.3.8 (2026-12-17)
 
 ### Mudado
