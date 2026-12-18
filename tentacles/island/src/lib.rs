@@ -158,6 +158,7 @@ impl Alert {
             Alert::Copied(Copied::Link(_) | Copied::Picture(_)) => 3200,
             Alert::Copied(_) => 1900,
             Alert::Device { .. } | Alert::Saved(_) => 4000,
+            Alert::Power { plugged: true, .. } => 3500,
             Alert::Power { .. } => 2500,
             Alert::Message(_) => 5000,
             Alert::Low(_) => 8000,
@@ -758,6 +759,7 @@ fn tick(st: &mut State) {
         && match st.scene {
             Scene::Music | Scene::Open(Page::Music) => playing,
             Scene::Call => true,
+            Scene::Alert(Alert::Power { plugged: true, .. }) => true,
             Scene::Timer(_) => st.timer.as_ref().is_some_and(|t| t.running()),
             _ => st.bubble_shown > 0.0 && st.bubble == Some(Bubble::Recording),
         };

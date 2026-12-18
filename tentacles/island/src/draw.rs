@@ -108,6 +108,7 @@ pub fn shape(s: &Scene) -> Shape {
             Alert::Copied(_) | Alert::Saved(_) => pill(290.0, 54.0),
             Alert::Message(_) => pill(346.0, 54.0),
             Alert::Device { .. } => pill(250.0, 36.0),
+            Alert::Power { plugged: true, .. } => pill(236.0, 54.0),
             Alert::Caps(_)
             | Alert::Mic(_)
             | Alert::Power { .. }
@@ -315,6 +316,20 @@ impl Canvas {
                 };
                 ctx.PushLayer(&layer, None);
                 self.place(at.0, at.1);
+                // Each one grows into its place, or shrinks a little as it leaves.
+                let k = 0.92 + 0.08 * a;
+                let (cx, cy) = (goal.w / 2.0 * self.scale, goal.h / 2.0 * self.scale);
+                let mut now = Matrix3x2::identity();
+                ctx.GetTransform(&mut now);
+                let grow = Matrix3x2 {
+                    m11: k,
+                    m12: 0.0,
+                    m21: 0.0,
+                    m22: k,
+                    m31: cx * (1.0 - k),
+                    m32: cy * (1.0 - k),
+                };
+                ctx.SetTransform(&(grow * now));
                 let mut mine = Vec::new();
                 let drawn = self.scene(scene, v, goal, &mut mine);
                 ctx.PopLayer();
@@ -770,6 +785,38 @@ impl Canvas {
         Ok(())
     }
 
+    /// The charger just plugged in: rings go out from the battery, as on the phone.
+    fn charging(&mut self, percent: u8, v: &View, g: Shape) -> Result<()> {
+        let (x, y) = (30.0, g.h / 2.0);
+        for i in 0..3 {
+            let t = (v.secs / 1.8 + i as f32 / 3.0).fract();
+            let (r, a) = (15.0 + 34.0 * t, 0.55 * (1.0 - t));
+            self.dot(x, y, r, GREEN, a)?;
+        }
+        self.dot(x, y, 17.0, BLACK, 1.0)?;
+        self.ring(x, y, 15.0, 3.0, percent as f32 / 100.0, GREEN)?;
+        let flash = 0.75 + 0.25 * (v.secs * 4.0 * PI).sin();
+        self.icon('\u{EA93}', 14.0, (x, y), GREEN, flash)?;
+        let name = rect(58.0, 9.0, g.w - 130.0, 18.0);
+        self.text("Carregando", (13.0, STRONG), Side::Left, name, (WHITE, 1.0))?;
+        let hint = rect(58.0, 28.0, g.w - 130.0, 16.0);
+        self.text(
+            "Conectado à energia",
+            (11.0, PLAIN),
+            Side::Left,
+            hint,
+            (GREY, 1.0),
+        )?;
+        let at = rect(g.w - 84.0, 0.0, 68.0, g.h);
+        self.text(
+            &format!("{percent}%"),
+            (22.0, STRONG),
+            Side::Right,
+            at,
+            (GREEN, 1.0),
+        )
+    }
+
     fn idle(&mut self, v: &View, g: Shape) -> Result<()> {
         let Some(w) = v.weather else {
             let all = rect(0.0, 0.0, g.w, g.h);
@@ -956,6 +1003,10 @@ impl Canvas {
                 };
                 self.line(kind.glyph(), ink, name, state, g)
             }
+            Alert::Power {
+                plugged: true,
+                percent,
+            } => self.charging(*percent, v, g),
             Alert::Power { plugged, percent } => {
                 let (glyph, name) = if *plugged {
                     ('\u{EA93}', "Carregando")

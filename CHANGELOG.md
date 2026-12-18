@@ -4,11 +4,14 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Ilha | 0.9.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
+| Ilha | 0.10.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Barra de cima | 0.9.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.6.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.3.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.20.0-alpha (2026-12-18)
+- Ilha 0.10.0: troca de um estado para outro com o conteúdo crescendo no lugar, e animação do carregador com ondas saindo da bateria.
 
 ## 0.19.0-alpha (2026-12-18)
 - Ilha 0.9.0: ligação do WhatsApp (verde) e do Instagram (degradê) com o tempo e ondas na pílula; cronômetro e temporizador roxos, com volta, parar e o tempo exato ao expandir.

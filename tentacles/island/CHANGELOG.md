@@ -2,6 +2,14 @@
 
 A ilha tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.10.0 (2026-12-18)
+
+### Novo
+- Ao ligar o carregador, a ilha abre maior: a bateria com o anel da carga, ondas verdes que saem dela e a porcentagem grande.
+
+### Mudado
+- Quando a ilha troca de um estado para outro, o conteúdo que sai encolhe um pouco e o que entra cresce até o tamanho certo, junto com o movimento da pílula.
+
 ## 0.9.0 (2026-12-18)
 
 ### Novo
