@@ -2,6 +2,16 @@
 
 A ilha tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.9.0 (2026-12-18)
+
+### Novo
+- Durante uma ligação a pílula mostra o tempo e duas ondas com a voz. Se o programa que usa o microfone é o WhatsApp, fica verde; se é o Instagram, com o degradê dele. Os outros continuam pretos.
+- Cronômetro e temporizador roxos: a pílula mostra o tempo; um clique abre o cartão com o tempo exato, volta (só no cronômetro), pausar e parar.
+
+### Ainda não
+- Nada no Kraken inicia o cronômetro ainda (o Windows não conta os do app Relógio): as funções `start_stopwatch` e `start_countdown` ficam prontas para um atalho ou comando.
+- As cores são provisórias, até serem escolhidas. O símbolo do app ainda é o do microfone, sem o logo do WhatsApp ou do Instagram.
+
 ## 0.8.0 (2026-12-18)
 
 ### Novo

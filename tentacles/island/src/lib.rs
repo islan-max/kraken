@@ -9,6 +9,7 @@ mod media;
 mod notes;
 mod picture;
 mod senses;
+mod timer;
 mod wave;
 mod weather;
 mod web;
@@ -174,6 +175,8 @@ pub enum Scene {
     Idle,
     Music,
     Call,
+    /// The stopwatch or the countdown; `true` when it is the big card.
+    Timer(bool),
     Alert(Alert),
     Open(Page),
 }
@@ -193,6 +196,7 @@ fn choose(
     uses: &Uses,
     music: bool,
     inside: bool,
+    timer: Option<bool>,
 ) -> (Scene, Option<Bubble>) {
     let scene = match (open, alert) {
         // Under the mouse the page stays; only pinned, it lets the notice through and comes back.
@@ -200,10 +204,11 @@ fn choose(
         (Some(p), _) if inside => Scene::Open(p),
         (_, Some(a)) => Scene::Alert(a.clone()),
         _ if uses.mic.is_some() => Scene::Call,
+        _ if timer.is_some() => Scene::Timer(timer == Some(true)),
         _ if music => Scene::Music,
         _ => Scene::Idle,
     };
-    let busy = matches!(scene, Scene::Alert(_) | Scene::Call);
+    let busy = matches!(scene, Scene::Alert(_) | Scene::Call | Scene::Timer(_));
     let bubble = if uses.screen.is_some() {
         Some(Bubble::Recording)
     } else if uses.camera.is_some() {
@@ -243,6 +248,10 @@ struct State {
     /// The name of the sound device, and when it was read.
     device: String,
     device_at: Option<Instant>,
+    /// The stopwatch or countdown, as it was when the island decided what to show.
+    timer: Option<timer::Timer>,
+    /// Since when the call goes on.
+    call_since: Option<Instant>,
     started: Instant,
 
     // What is going on.
@@ -364,6 +373,8 @@ impl Tentacle for Island {
             ticking: None,
             device: String::new(),
             device_at: None,
+            timer: None,
+            call_since: None,
             started: now,
             time: status::clock().1,
             media: None,
@@ -614,7 +625,15 @@ fn watch() {
 fn refresh() {
     ears::wake();
     let told = with_state(|st| {
-        let (scene, bubble) = choose(st.open, st.alert.as_ref(), &st.uses, st.music, st.inside);
+        st.timer = timer::now();
+        let (scene, bubble) = choose(
+            st.open,
+            st.alert.as_ref(),
+            &st.uses,
+            st.music,
+            st.inside,
+            st.timer.as_ref().map(|t| t.expanded),
+        );
         if scene != st.scene {
             let same_kind = match (&scene, &st.scene) {
                 (Scene::Alert(a), Scene::Alert(b)) => {
@@ -630,6 +649,10 @@ fn refresh() {
                 st.hover = None;
                 st.lit.clear();
             }
+        }
+        let call = st.scene == Scene::Call;
+        if call != st.call_since.is_some() {
+            st.call_since = call.then(Instant::now);
         }
         if bubble.is_some() {
             st.bubble = bubble;
@@ -711,9 +734,19 @@ fn tick(st: &mut State) {
         }
     };
     walk(&mut st.fade, 1.0, 0.22);
-    let (_, bubble) = choose(st.open, st.alert.as_ref(), &st.uses, st.music, st.inside);
+    let (_, bubble) = choose(
+        st.open,
+        st.alert.as_ref(),
+        &st.uses,
+        st.music,
+        st.inside,
+        st.timer.as_ref().map(|t| t.expanded),
+    );
     walk(&mut st.bubble_shown, bubble.is_some() as u8 as f32, 0.2);
-    let out = matches!(st.scene, Scene::Open(_) | Scene::Alert(_));
+    let out = matches!(
+        st.scene,
+        Scene::Open(_) | Scene::Alert(_) | Scene::Timer(true)
+    );
     walk(&mut st.lifted, out as u8 as f32, 0.2);
     for h in &st.hits {
         let now = st.lit.entry(h.act).or_insert(0.0);
@@ -725,6 +758,7 @@ fn tick(st: &mut State) {
         && match st.scene {
             Scene::Music | Scene::Open(Page::Music) => playing,
             Scene::Call => true,
+            Scene::Timer(_) => st.timer.as_ref().is_some_and(|t| t.running()),
             _ => st.bubble_shown > 0.0 && st.bubble == Some(Bubble::Recording),
         };
     paint(st);
@@ -826,6 +860,10 @@ fn show(st: &mut State) {
         accent: st.accent,
         pulse: 0.5 + 0.5 * (secs * 3.2).sin(),
         device: &st.device,
+        call: st
+            .call_since
+            .map(|t| (st.uses.mic.as_deref().unwrap_or(""), t.elapsed().as_secs())),
+        timer: st.timer.as_ref(),
         secs,
         lit: &st.lit,
     };
@@ -956,6 +994,9 @@ fn click(lp: LPARAM) {
         Some(Act::Previous) => order(Order::Previous),
         Some(Act::Shuffle) => order(Order::Shuffle),
         Some(Act::Repeat) => order(Order::Repeat),
+        Some(Act::TimerToggle) => timer_do(timer::toggle),
+        Some(Act::TimerLap) => timer_do(timer::lap),
+        Some(Act::TimerEnd) => timer_do(timer::end),
         Some(Act::Output) => {
             actions::ask_explorer("ms-settings:sound");
             close();
@@ -986,6 +1027,7 @@ fn click(lp: LPARAM) {
         Some(Act::Alert) => alert_button(),
         None => match scene {
             Scene::Alert(_) => end_alert(),
+            Scene::Timer(big) => timer_do(|| timer::expand(!big)),
             // The first click holds it open, the next one lets go.
             Scene::Open(_) => {
                 if with_state(|st| std::mem::replace(&mut st.pinned, true)) == Some(true) {
@@ -1008,6 +1050,12 @@ fn give_mic_back(st: &mut State) {
     {
         v.toggle_mute();
     }
+}
+
+/// Changes the stopwatch and shows it.
+fn timer_do(f: impl FnOnce()) {
+    f();
+    refresh();
 }
 
 fn order(o: Order) {
@@ -1439,7 +1487,10 @@ fn timer(hwnd: HWND, id: usize) {
             once(id);
             let dragging = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
             let ready = with_state(|st| {
-                st.inside && st.open.is_none() && st.alert.is_none() && st.scene != Scene::Call
+                st.inside
+                    && st.open.is_none()
+                    && st.alert.is_none()
+                    && !matches!(st.scene, Scene::Call | Scene::Timer(_))
             });
             if ready == Some(true) && !dragging {
                 open(first_page());
@@ -1486,6 +1537,17 @@ fn timer(hwnd: HWND, id: usize) {
 
 /// The size of a picture and its premultiplied BGRA pixels.
 pub type Sample = (u32, u32, Vec<u8>);
+
+/// Starts the stopwatch on the island. Only from the thread that runs the island.
+pub fn start_stopwatch() {
+    timer_do(|| timer::start(timer::Kind::Stopwatch));
+}
+
+/// Starts a countdown of `secs` seconds on the island.
+pub fn start_countdown(secs: u64) {
+    let d = Duration::from_secs(secs);
+    timer_do(|| timer::start(timer::Kind::Countdown(d)));
+}
 
 /// Every scene drawn to memory, to look at them without waiting for each thing to happen.
 pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
@@ -1598,6 +1660,8 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
         accent: accent(),
         pulse: 0.9,
         device: "WH-CH720N",
+        call: Some(("Chrome", 73)),
+        timer: None,
         secs: 1.0,
         lit: &lit,
     };
@@ -1608,6 +1672,32 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
             scenes: [(&Scene::Idle, 0.0), (scene, 1.0)],
             bubble: bubble.map(|b| (b, 1.0)),
             lifted: matches!(scene, Scene::Open(_) | Scene::Alert(_)) as u8 as f32,
+            opacity: 1.0,
+        };
+        out.push(canvas.picture(&frame, &view)?);
+    }
+    // The calls of each app, and the stopwatch small and big.
+    let mut stopwatch = timer::Timer::new(timer::Kind::Stopwatch);
+    stopwatch.laps = vec![Duration::from_millis(12_340)];
+    let mut big = stopwatch.clone();
+    big.expanded = true;
+    let more = [
+        (Scene::Call, Some("WhatsApp.exe"), None),
+        (Scene::Call, Some("Instagram"), None),
+        (Scene::Timer(false), None, Some(&stopwatch)),
+        (Scene::Timer(true), None, Some(&big)),
+    ];
+    for (scene, call, timer) in more {
+        let view = View {
+            call: call.map(|c| (c, 75)),
+            timer,
+            ..view
+        };
+        let frame = Frame {
+            shape: draw::shape(&scene),
+            scenes: [(&Scene::Idle, 0.0), (&scene, 1.0)],
+            bubble: None,
+            lifted: matches!(scene, Scene::Timer(true)) as u8 as f32,
             opacity: 1.0,
         };
         out.push(canvas.picture(&frame, &view)?);
@@ -1675,6 +1765,8 @@ mod tests {
                 accent: [165, 203, 214],
                 pulse: 0.5,
                 device: "",
+                call: None,
+                timer: None,
                 secs: 0.0,
                 lit: &HashMap::new(),
             };
@@ -1710,7 +1802,7 @@ mod tests {
     fn what_matters_the_most_wins() {
         let quiet = Uses::default();
         let caps = Alert::Caps(true);
-        let choose = |open, alert, uses: &Uses, music| choose(open, alert, uses, music, true);
+        let choose = |open, alert, uses: &Uses, music| choose(open, alert, uses, music, true, None);
         assert_eq!(choose(None, None, &quiet, false), (Scene::Idle, None));
         assert_eq!(choose(None, None, &quiet, true), (Scene::Music, None));
         // The music becomes the bubble while something else is shown, and then comes back.
@@ -1726,7 +1818,7 @@ mod tests {
         assert_eq!(over, (Scene::Alert(caps.clone()), cover));
         let opened = choose(Some(Page::Weather), Some(&caps), &quiet, true);
         assert_eq!(opened, (Scene::Open(Page::Weather), None));
-        let away = super::choose(Some(Page::Weather), Some(&caps), &quiet, false, false);
+        let away = super::choose(Some(Page::Weather), Some(&caps), &quiet, false, false, None);
         assert_eq!(away, (Scene::Alert(caps), None));
     }
 
@@ -1738,7 +1830,7 @@ mod tests {
         };
         for music in [false, true] {
             for open in [None, Some(Page::Music)] {
-                let (_, b) = choose(open, None, &uses, music, true);
+                let (_, b) = choose(open, None, &uses, music, true, None);
                 assert_eq!(b, Some(Bubble::Recording));
             }
         }
