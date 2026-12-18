@@ -4,11 +4,23 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Ilha | 0.4.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Barra de cima | 0.4.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.4.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
+| Barra de cima | 0.7.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
+| Barra de tarefas | 1.4.1 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.5 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.14.0-alpha (2026-12-18)
+- Barra de cima 0.7.0: a bateria do fone Bluetooth aparece ao lado do som.
+
+## 0.13.0-alpha (2026-12-17)
+- Barra de cima 0.6.0: parando o mouse na bateria, aparece quanto falta para ela acabar ou para carregar; aviso de chuva.
+- Ilha 0.6.0: o clima olha a próxima hora e avisa quando vem chuva.
+
+## 0.12.0-alpha (2026-12-17)
+- Barra de cima 0.5.0: menor que na 0.11 e com ícones menores; o Wi-Fi mostra quando está sem internet; o som mostra a saída (fone ou TV); avisos novos que só aparecem enquanto valem (chuva, microfone mudo, atualização esperando reinício, disco quase cheio, localização em uso, VPN, economia de energia, pendrive, proteção desligada, transmissão e modo das telas).
+- Ilha 0.5.0: avisa quando um desses itens da barra acende.
+- Barra de tarefas 1.4.1: o tamanho da barra de cima em telas grandes diminuiu.
 
 ## 0.11.1-alpha (2026-12-17)
 - Barra de tarefas 1.4.0: Reiniciar encerra também o que sobra do app antes de abrir de novo.

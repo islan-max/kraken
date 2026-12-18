@@ -21,6 +21,8 @@ pub struct Weather {
     pub wind: i32,
     pub code: u32,
     pub day: bool,
+    /// It rains now or the forecast says it will within the hour.
+    pub rain_soon: bool,
 }
 
 impl Weather {
@@ -87,7 +89,8 @@ fn at(latitude: f64, longitude: f64) -> Result<Weather> {
     // One decimal is about 10 km: enough for the weather, and it does not say where the house is.
     let path = format!(
         "/v1/forecast?latitude={latitude:.1}&longitude={longitude:.1}&current=temperature_2m,\
-         relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m"
+         relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m\
+         &minutely_15=precipitation&forecast_minutely_15=4"
     );
     let text = web::get("api.open-meteo.com", &path)?;
     parse(&text).ok_or_else(|| Error::new(E_FAIL, "resposta estranha"))
@@ -97,13 +100,21 @@ fn parse(text: &str) -> Option<Weather> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
     let now = v.get("current")?;
     let n = |k: &str| now.get(k)?.as_f64().map(|v| v.round() as i32);
+    let code = n("weather_code")? as u32;
+    // Drizzle, rain, showers and storms; and any quarter of an hour of the next hour with rain.
+    let raining = matches!(code, 51..=67 | 80..=82 | 95..=99);
+    let coming = v
+        .pointer("/minutely_15/precipitation")
+        .and_then(|p| p.as_array())
+        .is_some_and(|p| p.iter().any(|mm| mm.as_f64().is_some_and(|mm| mm >= 0.1)));
     Some(Weather {
         degrees: n("temperature_2m")?,
         feels: n("apparent_temperature")?,
         humidity: n("relative_humidity_2m")?,
         wind: n("wind_speed_10m")?,
-        code: n("weather_code")? as u32,
+        code,
         day: n("is_day")? == 1,
+        rain_soon: raining || coming,
     })
 }
 
@@ -126,6 +137,23 @@ mod tests {
         .unwrap();
         assert_eq!((w.degrees, w.feels, w.humidity, w.wind), (25, 27, 79, 13));
         assert_eq!(w.look().1, "Chuva fraca");
+        assert!(w.rain_soon);
         assert_eq!(parse("{}"), None);
+    }
+
+    #[test]
+    fn rain_is_now_or_in_the_next_hour() {
+        let at = |code: u32, mm: &str| {
+            let text = format!(
+                r#"{{"current":{{"temperature_2m":20,"relative_humidity_2m":50,
+                "apparent_temperature":20,"is_day":1,"weather_code":{code},"wind_speed_10m":5}},
+                "minutely_15":{{"precipitation":[{mm}]}}}}"#
+            );
+            parse(&text).unwrap().rain_soon
+        };
+        assert!(!at(2, "0.0,0.0,0.0,0.0"));
+        assert!(at(2, "0.0,0.0,0.3,0.0"));
+        assert!(at(63, "0.0,0.0,0.0,0.0"));
+        assert!(!at(2, "0.0,0.05,0.0,0.0"));
     }
 }

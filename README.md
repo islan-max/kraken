@@ -11,7 +11,7 @@ Cada peça é um **tentáculo**: quando liga, desliga a peça nativa do Windows;
 | Parte | O que faz |
 | --- | --- |
 | [Barra de tarefas](tentacles/dock/CHANGELOG.md) | Apps abertos e fixados com onda no mouse, miniaturas e menu próprio, que também reinicia o app. Uma em cada monitor, e some quando uma janela precisa do espaço |
-| [Barra de cima](tentacles/topbar/CHANGELOG.md) | App em foco, Bluetooth, rede, som, tela, bateria e hora. Acompanha a cor da janela encostada nela |
+| [Barra de cima](tentacles/topbar/CHANGELOG.md) | App em foco, Bluetooth, rede, som (com a bateria do fone Bluetooth ao lado), tela, bateria e hora, mais avisos que só aparecem quando importam (microfone mudo, VPN, disco cheio, transmissão de tela e outros). Acompanha a cor da janela encostada nela |
 | [Ilha](tentacles/island/CHANGELOG.md) | Hora e clima, música, chamadas, notificações dos apps e avisos de volume, brilho, Bluetooth e bateria. Abre em páginas de música, calendário, clima e hardware |
 | [Painel](crates/panel/CHANGELOG.md) | Configurações, aplicadas na hora |
 | [Vigia](crates/watcher/CHANGELOG.md) | Reabre o Kraken se ele cair ou travar. Na terceira queda seguida, devolve a barra do Windows |

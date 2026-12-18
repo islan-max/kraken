@@ -2,7 +2,9 @@
 //! Bluetooth, network, sound, screen, battery and clock on the right. It takes its own strip of the screen, so maximized
 //! windows start below it, and it only draws when something it shows changes.
 
+pub mod alerts;
 mod draw;
+mod hint;
 pub mod status;
 mod strip;
 
@@ -52,6 +54,8 @@ const WHEEL_STEP: f32 = 0.02;
 const TIMER_INK: usize = 5;
 const INK_STEP: f32 = 0.2;
 const TIMER_CLOCK: usize = 6;
+/// The mouse rested on something with words to show.
+const TIMER_TIP: usize = 8;
 const CLOCK_STEP: f32 = 0.09;
 /// Lighter than this behind it and the text turns dark; darker than that and it turns white.
 const INK_DARK: u8 = 150;
@@ -101,6 +105,14 @@ struct State {
     bluetooth: Bluetooth,
     network: Network,
     volume: Option<Volume>,
+    /// The charge of the headset that sounds now, when it says.
+    headset: Option<u8>,
+    /// The microphone is muted.
+    mic: bool,
+    /// The island says rain is coming.
+    rain: bool,
+    /// What the last look at the system found; the microphone comes apart.
+    polled: alerts::Set,
     battery: Option<Battery>,
     day: String,
     time: String,
@@ -119,6 +131,14 @@ struct State {
     config_changed: u32,
     /// Explorer started again and forgot who had a strip.
     explorer_back: u32,
+}
+
+/// For photos and tests: the notices to show whatever the PC says (`-1`: the real ones).
+static PRETEND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(-1);
+
+/// Shows these notices, as bits of [`alerts::Set`], instead of the real ones.
+pub fn pretend_alerts(bits: usize) {
+    PRETEND.store(bits as isize, std::sync::atomic::Ordering::Relaxed);
 }
 
 thread_local! {
@@ -160,6 +180,10 @@ impl Tentacle for TopBar {
             bluetooth: Bluetooth::Missing,
             network: Network::Off,
             volume: None,
+            headset: None,
+            mic: false,
+            rain: false,
+            polled: alerts::Set::default(),
             battery: status::battery(),
             day,
             time,
@@ -201,8 +225,12 @@ impl Tentacle for TopBar {
             },
         };
         STATE.with(|s| *s.borrow_mut() = Some(state));
-        with_state(|st| st.volume = st.audio.as_ref().and_then(Audio::read));
+        with_state(|st| {
+            st.volume = st.audio.as_ref().and_then(Audio::read);
+            st.mic = st.audio.as_ref().is_some_and(Audio::mic_muted);
+        });
         rebuild();
+        status::read_alerts();
         status::read_network();
         status::read_bluetooth();
         ears::listen(on_beat);
@@ -222,6 +250,7 @@ impl Tentacle for TopBar {
                 let _ = UnhookWinEvent(h);
             }
         }
+        hint::forget();
         st.bars.iter().for_each(release);
         if !explorer_runs() {
             restore_work_area();
@@ -500,6 +529,14 @@ fn paint(st: &mut State, i: usize) {
         bluetooth: st.bluetooth,
         network: st.network,
         volume: st.volume,
+        headset: st.headset,
+        alerts: match PRETEND.load(std::sync::atomic::Ordering::Relaxed) {
+            -1 => st
+                .polled
+                .with(alerts::Kind::Mic, st.mic)
+                .with(alerts::Kind::Rain, st.rain),
+            bits => alerts::Set::from_bits(bits as usize),
+        },
         battery: st.battery,
         day: &st.day,
         time: &st.time,
@@ -816,6 +853,33 @@ fn set_hover(hwnd: HWND, part: Option<Part>) {
     });
     if moved.flatten() == Some(true) {
         unsafe { SetTimer(Some(hwnd), TIMER_HOVER, HOVER_MS, None) };
+        hint::hide();
+        unsafe {
+            if part == Some(Part::Battery) {
+                SetTimer(Some(hwnd), TIMER_TIP, hint::REST_MS, None);
+            } else {
+                let _ = KillTimer(Some(hwnd), TIMER_TIP);
+            }
+        }
+    }
+}
+
+/// The mouse rested: say what the piece under it knows.
+fn tip_step(hwnd: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_TIP);
+    }
+    let at = with_state(|st| {
+        let b = st.bars.iter().find(|b| b.hwnd == hwnd)?;
+        let s = b.spots.iter().find(|s| Some(s.part) == b.hover)?;
+        let x = b.rect.left + (s.x + s.w / 2.0) as i32;
+        Some((s.part, x, b.rect.top + height(b.scale)))
+    })
+    .flatten();
+    if let Some((Part::Battery, x, y)) = at
+        && let Some(text) = hint::battery()
+    {
+        hint::show(hwnd, &text, x, y + 4);
     }
 }
 
@@ -854,7 +918,7 @@ fn click(hwnd: HWND, part: Part) {
         Part::Bluetooth => actions::open_uri("ms-settings:bluetooth"),
         Part::Screen => actions::open_uri("ms-settings:display"),
         Part::Battery => actions::open_uri("ms-settings:powersleep"),
-        Part::App | Part::Clock => {}
+        Part::App | Part::Clock | Part::Alert | Part::Headset => {}
     }
 }
 
@@ -1011,12 +1075,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     strips_again();
                 }
                 TIMER_SIGNAL => {
+                    status::read_alerts();
                     status::read_network();
                     status::read_bluetooth();
                 }
                 TIMER_INK => ink_step(hwnd),
                 TIMER_CLOCK => clock_step(hwnd),
                 TIMER_HOVER => hover_step(hwnd),
+                TIMER_TIP => tip_step(hwnd),
                 TIMER_MINUTE => minute(hwnd),
                 _ => {}
             }
@@ -1026,12 +1092,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_POWERBROADCAST => {
             let now = status::battery();
             update(|st| std::mem::replace(&mut st.battery, now) != now);
+            // Battery saver comes and goes with the power.
+            status::read_alerts();
             // Waking up: the time and the network are old.
             minute(hwnd);
             status::read_network();
             return LRESULT(1);
         }
         status::WM_DEVICE | status::WM_VOLUME => {
+            if msg == status::WM_DEVICE {
+                // Another output, another headset to ask the charge of.
+                status::read_alerts();
+            }
             update(|st| {
                 if msg == status::WM_DEVICE
                     && let Some(a) = &mut st.audio
@@ -1039,17 +1111,36 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.reconnect();
                 }
                 let now = st.audio.as_ref().and_then(Audio::read);
-                std::mem::replace(&mut st.volume, now) != now
+                let mic = st.audio.as_ref().is_some_and(Audio::mic_muted);
+                let moved = std::mem::replace(&mut st.volume, now) != now;
+                std::mem::replace(&mut st.mic, mic) != mic || moved
             });
             return LRESULT(0);
         }
         status::WM_NETWORK => {
+            // A VPN comes with the network.
+            status::read_alerts();
             status::read_network();
             return LRESULT(0);
         }
         status::WM_NETWORK_READ => {
             let now = Network::unpack(wp.0);
             update(|st| std::mem::replace(&mut st.network, now) != now);
+            return LRESULT(0);
+        }
+        status::WM_RAIN => {
+            let now = wp.0 == 1;
+            update(|st| std::mem::replace(&mut st.rain, now) != now);
+            return LRESULT(0);
+        }
+        status::WM_HEADSET_READ => {
+            let now = (wp.0 != status::NO_CHARGE).then_some(wp.0 as u8);
+            update(|st| std::mem::replace(&mut st.headset, now) != now);
+            return LRESULT(0);
+        }
+        status::WM_ALERTS_READ => {
+            let now = alerts::Set::from_bits(wp.0);
+            update(|st| std::mem::replace(&mut st.polled, now) != now);
             return LRESULT(0);
         }
         status::WM_BLUETOOTH_READ => {
@@ -1065,9 +1156,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_DEVICECHANGE => {
             if with_state(|st| st.bars.first().map(|b| b.hwnd)).flatten() == Some(hwnd) {
                 status::read_bluetooth();
+                // A pen drive, for one.
+                status::read_alerts();
             }
         }
         WM_DISPLAYCHANGE => {
+            // The way the screens are used may be one of the notices.
+            status::read_alerts();
             SCREENS.with(|s| s.borrow_mut().tell());
             unsafe { SetTimer(Some(hwnd), TIMER_SCREENS, SCREENS_MS, None) };
             return LRESULT(0);

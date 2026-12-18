@@ -6,15 +6,20 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::Radios::{Radio, RadioKind, RadioState};
-use windows::Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler};
+use windows::Networking::Connectivity::{
+    NetworkConnectivityLevel, NetworkInformation, NetworkStatusChangedEventHandler,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, PROPERTYKEY, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
 use windows::Win32::Media::Audio::{
-    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, EDataFlow, ERole, IMMDeviceEnumerator,
-    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, eConsole, eRender,
+    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator,
+    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, eCapture, eConsole,
+    eRender,
 };
+use windows::Win32::System::Com::STGM_READ;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt32;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
@@ -37,6 +42,13 @@ pub const WM_NETWORK_READ: u32 = WM_APP + 4;
 pub const WM_INK: u32 = WM_APP + 5;
 /// The Bluetooth was read; wParam is the [`Bluetooth`] as a number.
 pub const WM_BLUETOOTH_READ: u32 = WM_APP + 6;
+/// The island says if rain is coming; wParam is 1 or 0.
+pub const WM_RAIN: u32 = WM_APP + 8;
+/// The small notices were read; wParam is the [`alerts::Set`] as bits.
+pub const WM_ALERTS_READ: u32 = WM_APP + 7;
+/// The charge of the headset that sounds now was read; wParam is 0..=100, or [`NO_CHARGE`].
+pub const WM_HEADSET_READ: u32 = WM_APP + 9;
+pub const NO_CHARGE: usize = 255;
 
 /// Who hears about changes.
 #[derive(Clone, Copy)]
@@ -71,6 +83,8 @@ pub enum Network {
     Cable,
     /// Signal, 0–4.
     Wifi(u8),
+    /// Connected, but nothing goes out: no internet, or a page to sign in first.
+    NoInternet,
 }
 
 impl Network {
@@ -79,12 +93,14 @@ impl Network {
             Network::Off => 0,
             Network::Cable => 1,
             Network::Wifi(n) => 2 + n as usize,
+            Network::NoInternet => 7,
         }
     }
     pub fn unpack(v: usize) -> Self {
         match v {
             0 => Network::Off,
             1 => Network::Cable,
+            7 => Network::NoInternet,
             n => Network::Wifi((n - 2).min(4) as u8),
         }
     }
@@ -95,7 +111,23 @@ pub fn read_network() {
     std::thread::spawn(|| unsafe {
         let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         let now = (|| -> Result<Network> {
-            let p = NetworkInformation::GetInternetConnectionProfile()?;
+            let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else {
+                // No way out, but something may still be connected.
+                let linked = NetworkInformation::GetConnectionProfiles()?
+                    .into_iter()
+                    .any(|p| {
+                        p.GetNetworkConnectivityLevel()
+                            .is_ok_and(|l| l != NetworkConnectivityLevel::None)
+                    });
+                return Ok(if linked {
+                    Network::NoInternet
+                } else {
+                    Network::Off
+                });
+            };
+            if p.GetNetworkConnectivityLevel()? != NetworkConnectivityLevel::InternetAccess {
+                return Ok(Network::NoInternet);
+            }
             if !p.IsWlanConnectionProfile()? {
                 return Ok(Network::Cable);
             }
@@ -108,6 +140,77 @@ pub fn read_network() {
             CoUninitialize();
         }
     });
+}
+
+/// For the island, which knows the forecast.
+pub fn tell_rain(on: bool) {
+    tell(WM_RAIN, on as usize);
+}
+
+/// Reads the small notices away from the bar's thread, like [`read_network`].
+pub fn read_alerts() {
+    std::thread::spawn(|| {
+        tell(WM_ALERTS_READ, crate::alerts::read().bits());
+        tell(
+            WM_HEADSET_READ,
+            headset_charge().map_or(NO_CHARGE, |c| c as usize),
+        );
+    });
+}
+
+/// The charge of the Bluetooth device that sounds now, if it tells Windows.
+/// It is kept by one of the device's own parts, so it is found by the container they share.
+fn headset_charge() -> Option<u8> {
+    use windows::Devices::Enumeration::DeviceInformationKind;
+    use windows::Foundation::Collections::IIterable;
+    use windows::Foundation::IPropertyValue;
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToGUID;
+    use windows::core::{HSTRING, Interface};
+    const CONTAINER: PROPERTYKEY = PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c),
+        pid: 2,
+    };
+    const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+    let container = unsafe {
+        let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let id = (|| {
+            let devices: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = devices.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+            let value = device
+                .OpenPropertyStore(STGM_READ)
+                .ok()?
+                .GetValue(&CONTAINER)
+                .ok()?;
+            PropVariantToGUID(&value).ok()
+        })();
+        if started {
+            CoUninitialize();
+        }
+        id?
+    };
+    let filter = HSTRING::from(format!("System.Devices.ContainerId:=\"{{{container:?}}}\""));
+    let wanted: IIterable<HSTRING> = vec![HSTRING::from(BATTERY)].into();
+    let found = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
+        &filter,
+        &wanted,
+        DeviceInformationKind::Device,
+    )
+    .ok()?
+    .join()
+    .ok()?;
+    found.into_iter().find_map(|d| {
+        // Only what comes by Bluetooth: the PC's own sound has no charge to tell.
+        if !d.Id().ok()?.to_string_lossy().starts_with("BTH") {
+            return None;
+        }
+        let v = d.Properties().ok()?.Lookup(&HSTRING::from(BATTERY)).ok()?;
+        v.cast::<IPropertyValue>()
+            .ok()?
+            .GetUInt8()
+            .ok()
+            .map(|c| c.min(100))
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -223,10 +326,33 @@ impl IMMNotificationClient_Impl for OnDevice_Impl {
     }
 }
 
+/// Where the sound comes out, as far as Windows says.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Output {
+    /// Speakers of the PC or of a box: the symbol follows the level.
+    #[default]
+    Speakers,
+    Headphones,
+    /// A screen or a TV, by HDMI or DisplayPort.
+    Screen,
+}
+
+impl Output {
+    /// `PKEY_AudioEndpoint_FormFactor`.
+    fn of(form: u32) -> Self {
+        match form {
+            3 | 5 => Output::Headphones,
+            9 => Output::Screen,
+            _ => Output::Speakers,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Volume {
     pub level: f32,
     pub muted: bool,
+    pub output: Output,
 }
 
 /// The sound device in use.
@@ -235,6 +361,9 @@ pub struct Audio {
     on_device: IMMNotificationClient,
     on_volume: IAudioEndpointVolumeCallback,
     now: Option<IAudioEndpointVolume>,
+    /// The microphone Windows uses; its mute also tells the bar.
+    mic: Option<IAudioEndpointVolume>,
+    output: Output,
 }
 
 impl Audio {
@@ -249,6 +378,8 @@ impl Audio {
                 on_device,
                 on_volume: OnVolume.into(),
                 now: None,
+                mic: None,
+                output: Output::default(),
             };
             a.reconnect();
             Ok(a)
@@ -258,23 +389,43 @@ impl Audio {
     /// Follows the device Windows uses now; there may be none.
     pub fn reconnect(&mut self) {
         self.leave();
-        self.now = unsafe {
+        let device = unsafe { self.devices.GetDefaultAudioEndpoint(eRender, eConsole).ok() };
+        self.output = device.as_ref().map_or(Output::default(), form_factor);
+        self.mic = unsafe {
             self.devices
-                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .GetDefaultAudioEndpoint(eCapture, eConsole)
                 .and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None))
                 .inspect(|v| {
                     let _ = v.RegisterControlChangeNotify(&self.on_volume);
                 })
                 .ok()
         };
+        self.now = device.and_then(|d| unsafe {
+            d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+                .inspect(|v| {
+                    let _ = v.RegisterControlChangeNotify(&self.on_volume);
+                })
+                .ok()
+        });
     }
 
     fn leave(&mut self) {
+        if let Some(v) = self.mic.take() {
+            unsafe {
+                let _ = v.UnregisterControlChangeNotify(&self.on_volume);
+            }
+        }
         if let Some(v) = self.now.take() {
             unsafe {
                 let _ = v.UnregisterControlChangeNotify(&self.on_volume);
             }
         }
+    }
+
+    /// Muted for the whole of Windows; no microphone is not muted.
+    pub fn mic_muted(&self) -> bool {
+        let Some(v) = &self.mic else { return false };
+        unsafe { v.GetMute() }.is_ok_and(|m| m.as_bool())
     }
 
     pub fn read(&self) -> Option<Volume> {
@@ -283,6 +434,7 @@ impl Audio {
             Some(Volume {
                 level: v.GetMasterVolumeLevelScalar().ok()?,
                 muted: v.GetMute().ok()?.as_bool(),
+                output: self.output,
             })
         }
     }
@@ -306,6 +458,20 @@ impl Audio {
                 let _ = v.SetMute(!now.muted, std::ptr::null());
             }
         }
+    }
+}
+
+fn form_factor(d: &IMMDevice) -> Output {
+    const KEY: PROPERTYKEY = PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e),
+        pid: 0,
+    };
+    unsafe {
+        let form = d
+            .OpenPropertyStore(STGM_READ)
+            .and_then(|s| s.GetValue(&KEY))
+            .and_then(|v| PropVariantToUInt32(&v));
+        form.map_or(Output::default(), Output::of)
     }
 }
 
@@ -366,8 +532,24 @@ mod tests {
             Network::Cable,
             Network::Wifi(0),
             Network::Wifi(4),
+            Network::NoInternet,
         ] {
             assert_eq!(Network::unpack(n.pack()), n);
         }
+    }
+
+    #[test]
+    fn the_output_comes_from_the_form_factor() {
+        assert_eq!(Output::of(1), Output::Speakers);
+        assert_eq!(Output::of(3), Output::Headphones);
+        assert_eq!(Output::of(5), Output::Headphones);
+        assert_eq!(Output::of(9), Output::Screen);
+        assert_eq!(Output::of(10), Output::Speakers);
+    }
+
+    /// Not a check: shows what the headset says now (`-- --nocapture`).
+    #[test]
+    fn the_headset_now() {
+        println!("fone: {:?}", headset_charge());
     }
 }
