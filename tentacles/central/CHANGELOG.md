@@ -2,6 +2,19 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.2.0 (2026-12-18)
+
+### Novo
+- Controles que funcionam: volume e brilho em barras que se arrastam; microfone mudo (vale para o Windows inteiro); modo de energia (Economia, Equilibrado, Desempenho); manter acordado (até desligar, 30 minutos, 1 hora ou 3 horas); projetar (só a tela do PC, duplicar, estender, só a segunda tela).
+- Cada botão tem uma seta que abre uma página de detalhes dentro do painel, com botão de voltar. O brilho só ganha seta quando há mais de uma tela.
+- Botão Mais, que abre uma página com capturar a tela e bloquear o PC. As notificações e o calendário somem nela e voltam ao sair.
+- O brilho do notebook e o dos monitores externos são lidos e mudados de formas diferentes (driver de vídeo e DDC/CI); só aparecem as telas que respondem.
+
+### Como funciona
+- O que o painel mostra vem do Windows quando ele abre e é atualizado por aviso do próprio Windows (volume, microfone e modo de energia). Nada é conferido por relógio. Fechada, a Central continua sem janela, sem timer e sem leitura.
+- O DDC/CI é lento, então roda numa thread que só existe com o painel aberto.
+- Manter acordado continua valendo com o painel fechado; o fim do tempo é um único alarme, não um relógio que confere.
+
 ## 0.1.1 (2026-12-18)
 
 ### Corrigido
