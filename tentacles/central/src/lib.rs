@@ -334,6 +334,12 @@ fn end(o: Open) {
         let _ = UnhookWindowsHookEx(o.mouse_hook);
         let _ = DestroyWindow(o.hwnd);
     }
+    // The compositor lets go of the picture only after the next commit.
+    o.win.commit();
+    drop(o);
+    if let Ok(gpu) = Gpu::shared() {
+        gpu.trim();
+    }
     AREA.set(RECT::default());
 }
 

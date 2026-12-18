@@ -2,6 +2,16 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.1.1 (2026-12-18)
+
+### Corrigido
+- Ao fechar, a memória de vídeo do painel volta para a placa: de 10,6 MB para 1,1 MB (a imagem do painel só era solta quando a placa precisava). Antes ficava presa até o Kraken fechar.
+- Abrir e fechar 40 vezes não faz a memória crescer: ela sobe na primeira abertura e fica estável (sem vazamento).
+
+### Medido (exemplo sozinho, release, sem administrador)
+- Primeira abertura: +20 MB físicos e +11,6 MB privados, que são a placa de vídeo, o vidro e as bibliotecas de desenho carregadas. Com a placa e o vidro já criados antes, como dentro do Kraken, sobram +8 MB físicos e +6,5 MB privados.
+- Esse resto não volta ao fechar: são as bibliotecas do driver da placa e as threads do compositor, que o Windows mantém. Dentro do Kraken as outras peças já as carregam.
+
 ## 0.1.0 (2026-12-18)
 
 ### Novo

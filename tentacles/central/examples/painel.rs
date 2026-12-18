@@ -1,5 +1,5 @@
 //! The Central alone, to try it without touching the kraken that is running:
-//! `cargo run -p kraken-central --example painel`. `-- --sair` closes it.
+//! `cargo run -p kraken-central --example painel`. `-- --sair` closes it, `-- --com-gpu` makes the graphics card and the glass first.
 
 use kraken_core::Tentacle;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -19,6 +19,36 @@ fn main() -> windows::core::Result<()> {
         kraken_central::ask_running_to_quit();
         return Ok(());
     }
+    // `--com-gpu`: the graphics card and the glass already exist, as inside kraken (the bars
+    // made them), so that what is left is the cost of the Central alone.
+    let _warm = std::env::args().any(|a| a == "--com-gpu").then(|| {
+        // The bars also draw text with this font, so Windows has it loaded already.
+        let text = (|| -> windows::core::Result<_> {
+            use windows::Win32::Graphics::DirectWrite::*;
+            let dw: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+            let name = kraken_core::win::WideStr::new("Segoe UI Variable Text");
+            let loc = kraken_core::win::WideStr::new("pt-BR");
+            let f = unsafe {
+                dw.CreateTextFormat(
+                    name.pcwstr(),
+                    None,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    17.0,
+                    loc.pcwstr(),
+                )?
+            };
+            let wide: Vec<u16> = "Notificações".encode_utf16().collect();
+            let l = unsafe { dw.CreateTextLayout(&wide, &f, 100.0, 30.0)? };
+            Ok((dw, f, l))
+        })();
+        (
+            kraken_dock::gpu::Gpu::shared(),
+            kraken_dock::glass::Composer::new(),
+            text,
+        )
+    });
     let mut central = kraken_central::Central;
     central.enable()?;
     let mut msg = MSG::default();
