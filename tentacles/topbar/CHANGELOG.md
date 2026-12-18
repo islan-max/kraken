@@ -2,6 +2,14 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.7.1 (2026-12-18)
+
+### Corrigido
+- A dica ao parar o mouse não aparecia: faltava registrar a classe das dicas do Windows.
+
+### Mudou
+- A bateria do fone saiu da barra. Parando o mouse no ícone do som aparece o aparelho, o volume e a bateria do fone.
+
 ## 0.7.0 (2026-12-18)
 
 ### Novo

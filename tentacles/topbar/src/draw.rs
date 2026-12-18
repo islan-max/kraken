@@ -56,8 +56,6 @@ pub enum Part {
     Screen,
     Battery,
     Clock,
-    /// The charge of the headset that sounds now, next to the volume.
-    Headset,
     /// The small notices, which only show while they are true.
     Alert,
 }
@@ -65,7 +63,7 @@ pub enum Part {
 impl Part {
     /// The ones that do something when clicked.
     pub fn clickable(self) -> bool {
-        !matches!(self, Part::App | Part::Clock | Part::Alert | Part::Headset)
+        !matches!(self, Part::App | Part::Clock | Part::Alert)
     }
 }
 
@@ -83,7 +81,6 @@ pub struct View<'a> {
     pub bluetooth: Bluetooth,
     pub network: Network,
     pub volume: Option<Volume>,
-    pub headset: Option<u8>,
     pub alerts: alerts::Set,
     pub battery: Option<Battery>,
     pub day: &'a str,
@@ -213,10 +210,6 @@ impl Canvas {
         }
         right.push((Part::Screen, Some((None, '\u{E706}')), None));
         if let Some(vol) = v.volume {
-            // Right to left: the charge goes after the symbol, on its right.
-            if let Some(c) = v.headset {
-                right.push((Part::Headset, None, Some(c.to_string())));
-            }
             right.push((Part::Volume, Some(volume_icon(vol)), None));
         }
         right.push((Part::Network, Some(network_icon(v.network)), None));
@@ -269,11 +262,6 @@ impl Canvas {
             let cut = |c: char| self.glyphs.cut(c, ICON * u);
             let tone = match part {
                 Part::Alert => tones.next().unwrap_or(Tone::Plain),
-                Part::Headset => match v.headset {
-                    Some(0..=10) => Tone::Problem,
-                    Some(11..=20) => Tone::Attention,
-                    _ => Tone::Plain,
-                },
                 _ => Tone::Plain,
             };
             pieces.push(Piece {

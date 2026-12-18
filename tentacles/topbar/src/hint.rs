@@ -6,8 +6,9 @@ use windows::Devices::Power::Battery as Cells;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::Controls::{
-    TOOLTIPS_CLASSW, TTF_ABSOLUTE, TTF_TRACK, TTM_ADDTOOLW, TTM_TRACKACTIVATE, TTM_TRACKPOSITION,
-    TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+    ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, TOOLTIPS_CLASSW, TTF_ABSOLUTE,
+    TTF_TRACK, TTM_ADDTOOLW, TTM_TRACKACTIVATE, TTM_TRACKPOSITION, TTM_UPDATETIPTEXTW,
+    TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, SendMessageW, WINDOW_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
@@ -58,6 +59,24 @@ pub fn battery() -> Option<String> {
     Some(format!("{}%  ·  {tail}", b.percent))
 }
 
+/// What the sound output says when the mouse rests on it: the device, the level and its charge.
+pub fn sound(volume: Option<status::Volume>, charge: Option<u8>) -> Option<String> {
+    let name = status::output_name();
+    let mut lines = Vec::new();
+    lines.extend(name);
+    if let Some(v) = volume {
+        lines.push(if v.muted {
+            "Volume: mudo".to_string()
+        } else {
+            format!("Volume: {}%", (v.level * 100.0).round() as u32)
+        });
+    }
+    if let Some(c) = charge {
+        lines.push(format!("Bateria do fone: {c}%"));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 thread_local! {
     /// The tip window, and the bar it was made for.
     static TIP: Cell<Option<(HWND, HWND)>> = const { Cell::new(None) };
@@ -78,6 +97,11 @@ fn info(owner: HWND, text: &mut [u16]) -> TTTOOLINFOW {
 pub fn show(owner: HWND, text: &str, x: i32, y: i32) {
     let mut wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     unsafe {
+        // Without this the class of the tips does not exist and the window never comes.
+        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_WIN95_CLASSES,
+        });
         let tip = match TIP.get() {
             Some((tip, for_bar)) if for_bar == owner => tip,
             old => {

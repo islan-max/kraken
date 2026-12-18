@@ -158,6 +158,29 @@ pub fn read_alerts() {
     });
 }
 
+/// The name of the device the sound comes out of.
+pub fn output_name() -> Option<String> {
+    const NAME: PROPERTYKEY = PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+        pid: 14,
+    };
+    unsafe {
+        let devices: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let value = device
+            .OpenPropertyStore(STGM_READ)
+            .ok()?
+            .GetValue(&NAME)
+            .ok()?;
+        let name = windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc(&value)
+            .ok()?;
+        let text = name.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as *const _));
+        text
+    }
+}
+
 /// The charge of the Bluetooth device that sounds now, if it tells Windows.
 /// It is kept by one of the device's own parts, so it is found by the container they share.
 fn headset_charge() -> Option<u8> {

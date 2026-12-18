@@ -529,7 +529,6 @@ fn paint(st: &mut State, i: usize) {
         bluetooth: st.bluetooth,
         network: st.network,
         volume: st.volume,
-        headset: st.headset,
         alerts: match PRETEND.load(std::sync::atomic::Ordering::Relaxed) {
             -1 => st
                 .polled
@@ -855,7 +854,7 @@ fn set_hover(hwnd: HWND, part: Option<Part>) {
         unsafe { SetTimer(Some(hwnd), TIMER_HOVER, HOVER_MS, None) };
         hint::hide();
         unsafe {
-            if part == Some(Part::Battery) {
+            if matches!(part, Some(Part::Battery | Part::Volume)) {
                 SetTimer(Some(hwnd), TIMER_TIP, hint::REST_MS, None);
             } else {
                 let _ = KillTimer(Some(hwnd), TIMER_TIP);
@@ -876,9 +875,15 @@ fn tip_step(hwnd: HWND) {
         Some((s.part, x, b.rect.top + height(b.scale)))
     })
     .flatten();
-    if let Some((Part::Battery, x, y)) = at
-        && let Some(text) = hint::battery()
-    {
+    let text = match at {
+        Some((Part::Battery, ..)) => hint::battery(),
+        Some((Part::Volume, ..)) => {
+            let (volume, charge) = with_state(|st| (st.volume, st.headset)).unwrap_or_default();
+            hint::sound(volume, charge)
+        }
+        _ => None,
+    };
+    if let (Some((_, x, y)), Some(text)) = (at, text) {
         hint::show(hwnd, &text, x, y + 4);
     }
 }
@@ -918,7 +923,7 @@ fn click(hwnd: HWND, part: Part) {
         Part::Bluetooth => actions::open_uri("ms-settings:bluetooth"),
         Part::Screen => actions::open_uri("ms-settings:display"),
         Part::Battery => actions::open_uri("ms-settings:powersleep"),
-        Part::App | Part::Clock | Part::Alert | Part::Headset => {}
+        Part::App | Part::Clock | Part::Alert => {}
     }
 }
 

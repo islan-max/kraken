@@ -5,10 +5,13 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Barra de cima | 0.7.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
+| Barra de cima | 0.7.1 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.4.1 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.2.5 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.14.1-alpha (2026-12-18)
+- Barra de cima 0.7.1: a dica ao parar o mouse passou a aparecer de verdade; o som mostra aparelho, volume e bateria do fone, e o número da bateria saiu da barra.
 
 ## 0.14.0-alpha (2026-12-18)
 - Barra de cima 0.7.0: a bateria do fone Bluetooth aparece ao lado do som.
