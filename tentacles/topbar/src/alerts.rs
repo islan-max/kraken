@@ -94,6 +94,28 @@ impl Kind {
         }
     }
 
+    /// What the island says when it turns on (or off), in two short pieces.
+    pub fn words(self, on: bool) -> (&'static str, &'static str) {
+        match (self, on) {
+            (Kind::Protection, _) => ("Proteção", "Desligada"),
+            (Kind::Mic, true) => ("Microfone", "Mudo"),
+            (Kind::Mic, false) => ("Microfone", "Ligado"),
+            (Kind::Restart, _) => ("Atualização", "Reiniciar"),
+            (Kind::Disk, _) => ("Disco", "Quase cheio"),
+            (Kind::Location, _) => ("Localização", "Em uso"),
+            (Kind::Vpn, true) => ("VPN", "Ligada"),
+            (Kind::Vpn, false) => ("VPN", "Desligada"),
+            (Kind::Saver, _) => ("Economia", "Ligada"),
+            (Kind::Drive, _) => ("Pendrive", "Conectado"),
+            (Kind::Rain, _) => ("Chuva", "Vem aí"),
+        }
+    }
+
+    /// Whether the island also says when it goes away.
+    pub fn tells_when_gone(self) -> bool {
+        matches!(self, Kind::Mic | Kind::Vpn)
+    }
+
     /// For the island, and for messages between threads.
     pub fn number(self) -> usize {
         self as usize
@@ -210,7 +232,10 @@ fn in_use(capability: &str) -> bool {
     for name in children(HKEY_CURRENT_USER, &base) {
         if name == "NonPackaged" {
             for desktop in children(HKEY_CURRENT_USER, &format!(r"{base}\NonPackaged")) {
-                apps.push(format!(r"{base}\NonPackaged\{desktop}"));
+                // The weather of the island asks where the PC is; that is not news.
+                if !desktop.to_lowercase().contains("kraken") {
+                    apps.push(format!(r"{base}\NonPackaged\{desktop}"));
+                }
             }
         } else {
             apps.push(format!(r"{base}\{name}"));
