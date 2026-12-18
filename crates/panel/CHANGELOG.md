@@ -2,6 +2,11 @@
 
 O painel de configurações tem versão própria, separada da do Kraken.
 
+## 0.3.0 (2026-12-18)
+
+### Novo
+- Em Teclas, o atalho "Tela de energia" (padrão Win+S).
+
 ## 0.2.5 (2026-12-17)
 
 ### Mudado

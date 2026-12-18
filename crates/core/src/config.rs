@@ -177,6 +177,8 @@ pub struct Shortcut {
 pub struct Keys {
     pub panel: Option<Shortcut>,
     pub show_dock: Option<Shortcut>,
+    /// The power screen (sleep, hibernate, restart, shut down).
+    pub power: Option<Shortcut>,
     /// Win + 1 to 9 open the apps of the dock.
     pub numbers: bool,
 }
@@ -191,6 +193,11 @@ impl Default for Keys {
                 ..Default::default()
             }),
             show_dock: None,
+            power: Some(Shortcut {
+                win: true,
+                key: b'S' as u32,
+                ..Default::default()
+            }),
             numbers: true,
         }
     }

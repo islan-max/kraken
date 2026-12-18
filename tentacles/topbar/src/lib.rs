@@ -69,6 +69,7 @@ const CMD_SLEEP: usize = 2;
 const CMD_RESTART: usize = 3;
 const CMD_SHUTDOWN: usize = 4;
 const CMD_TASKMGR: usize = 5;
+const CMD_POWER_SCREEN: usize = 6;
 
 struct Bar {
     hwnd: HWND,
@@ -972,6 +973,7 @@ fn kraken_menu(hwnd: HWND) {
                 ),
                 item(CMD_TASKMGR, glyph::MONITOR, "Gerenciador de Tarefas", false),
                 Entry::Separator,
+                item(CMD_POWER_SCREEN, glyph::SHUTDOWN, "Tela de energia", false),
                 item(CMD_SLEEP, glyph::SLEEP, "Suspender", false),
                 item(CMD_RESTART, glyph::REBOOT, "Reiniciar", false),
                 item(CMD_SHUTDOWN, glyph::SHUTDOWN, "Desligar", true),
@@ -980,6 +982,13 @@ fn kraken_menu(hwnd: HWND) {
         match chosen {
             Some(CMD_SETTINGS) => actions::open_settings(),
             Some(CMD_TASKMGR) => actions::open_task_manager(),
+            Some(CMD_POWER_SCREEN) => {
+                if let Some(choice) =
+                    kraken_dock::power::show(&gpu, composer.as_ref(), colours.0, u, mon)
+                {
+                    kraken_dock::power::run(choice);
+                }
+            }
             Some(CMD_SLEEP) => {
                 // Off this thread: it only comes back when the PC wakes up.
                 std::thread::spawn(|| unsafe { SetSuspendState(0, 0, 0) });

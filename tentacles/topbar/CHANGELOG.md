@@ -2,6 +2,11 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.9.0 (2026-12-18)
+
+### Novo
+- O menu do botão do Windows ganhou "Tela de energia", que abre a tela de suspender, hibernar, reiniciar e desligar.
+
 ## 0.8.0 (2026-12-18)
 
 ### Mudado
