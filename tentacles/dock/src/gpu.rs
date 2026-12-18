@@ -186,6 +186,19 @@ impl WindowTarget {
         }
     }
 
+    /// Like [`WindowTarget::place`], also sliding the picture sideways (`right` pixels).
+    pub fn place_at(&self, opacity: f32, right: f32, down: f32) {
+        unsafe {
+            if let Ok(e) = self.dcomp.CreateEffectGroup() {
+                let _ = e.SetOpacity2(opacity);
+                let _ = self.visual.SetEffect(&e);
+            }
+            let _ = self.visual.SetOffsetX2(right);
+            let _ = self.visual.SetOffsetY2(down);
+            let _ = self.dcomp.Commit();
+        }
+    }
+
     /// Tells the compositor to show the window again (after its shape changed).
     pub fn commit(&self) {
         unsafe {

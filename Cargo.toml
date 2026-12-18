@@ -1,14 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/head", "crates/core", "crates/panel", "crates/watcher", "tentacles/dock", "tentacles/topbar", "tentacles/island"]
+members = ["crates/head", "crates/core", "crates/panel", "crates/watcher", "tentacles/dock", "tentacles/topbar", "tentacles/island", "tentacles/central"]
 
 [workspace.package]
-version = "0.11.1-alpha"
+version = "0.12.0-alpha"
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
 kraken-core = { path = "crates/core" }
+kraken-central = { path = "tentacles/central" }
 kraken-dock = { path = "tentacles/dock" }
 kraken-island = { path = "tentacles/island" }
 kraken-topbar = { path = "tentacles/topbar" }
