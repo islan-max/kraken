@@ -13,6 +13,7 @@ Uma tarefa só termina com o GitHub em ordem:
 - **Antes de apagar uma branch:** conferir que ela já entrou na `develop` e que nenhum pull request aberto usa ela como base. Se usar, mudar a base antes.
 - **Issue:** fechada à mão quando o pull request entra na `develop`, com o número dele. O GitHub só fecha sozinho o que chega na `main`.
 - **Pull request:** nenhum parado. Se outro já levou os mesmos commits, conferir que ele fechou.
+- **No PC:** quando a branch entra, remover a pasta de cópia dela (`git worktree remove <pasta>`, só depois de conferir que está limpa e que o código já está na `develop`) e a branch local (`git branch -d`). A pasta `target` de uma cópia chega a vários GB e só se apaga com a cópia.
 - **Release e tag:** não criar nem apagar sem o dono do projeto pedir.
 
 ## README sempre atualizado
