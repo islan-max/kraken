@@ -408,14 +408,17 @@ mod tests {
     #[test]
     fn every_level_has_its_picture() {
         let b = |percent, plugged| battery_icon(Battery { percent, plugged }) as u32;
+        let (empty, five, full, bolt) = (
+            set::BATT_0 as u32,
+            set::BATT_5 as u32,
+            set::BATT_FULL as u32,
+            set::BATT_BOLT as u32,
+        );
         assert_eq!(
             (b(0, false), b(75, false), b(100, false)),
-            (0xE850, 0xE858, 0xE83F)
+            (empty, five, full)
         );
-        assert_eq!(
-            (b(0, true), b(90, true), b(100, true)),
-            (0xE85A, 0xE83E, 0xEA93)
-        );
+        assert_eq!((b(0, true), b(90, true), b(100, true)), (bolt, bolt, full));
         let v = |level, muted| {
             volume_icon(Volume {
                 level,
@@ -426,8 +429,8 @@ mod tests {
         };
         assert_eq!(
             (v(0.0, false), v(0.5, false), v(1.0, false)),
-            ('\u{E992}', '\u{E994}', '\u{E995}')
+            (set::VOL_MUTE, set::VOL_DOWN, set::VOL_UP)
         );
-        assert_eq!(v(1.0, true), '\u{E74F}');
+        assert_eq!(v(1.0, true), set::VOL_OFF);
     }
 }
