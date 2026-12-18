@@ -213,10 +213,11 @@ impl Canvas {
         }
         right.push((Part::Screen, Some((None, '\u{E706}')), None));
         if let Some(vol) = v.volume {
-            right.push((Part::Volume, Some(volume_icon(vol)), None));
+            // Right to left: the charge goes after the symbol, on its right.
             if let Some(c) = v.headset {
                 right.push((Part::Headset, None, Some(c.to_string())));
             }
+            right.push((Part::Volume, Some(volume_icon(vol)), None));
         }
         right.push((Part::Network, Some(network_icon(v.network)), None));
         const BLUETOOTH: char = '\u{E702}';
