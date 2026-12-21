@@ -9,4 +9,5 @@ kraken-core.workspace = true
 kraken-dock.workspace = true
 kraken-topbar.workspace = true
 kraken-island.workspace = true
+kraken-launchpad.workspace = true
 windows.workspace = true
