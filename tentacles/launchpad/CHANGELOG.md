@@ -2,6 +2,11 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.5.1 (2026-12-20)
+
+### Novo
+- O campo de pesquisa aparece ativo desde a abertura (borda e fundo mais claros) e tem um cursor que pisca enquanto o Launchpad está na tela.
+
 ## 0.5.0 (2026-12-20)
 
 ### Consertado

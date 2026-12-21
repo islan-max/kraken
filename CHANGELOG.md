@@ -5,11 +5,14 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Launchpad | 0.5.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
+| Launchpad | 0.5.1 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.9.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.6.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.3.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.21.1-alpha (2026-12-20)
+- Launchpad 0.5.1: o campo de pesquisa mostra que está ativo (borda e fundo mais claros) e tem cursor piscando.
 
 ## 0.21.0-alpha (2026-12-20)
 - Launchpad 0.5.0: a tecla Windows não deixa mais o menu Iniciar abrir junto; ícones menores que acompanham o tamanho do monitor, com a placa colorida da barra de tarefas; pesquisa com lupa e borda; destaque suave que acompanha o mouse.

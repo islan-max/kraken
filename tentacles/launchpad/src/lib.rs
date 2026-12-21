@@ -88,6 +88,7 @@ struct Open {
     shown: std::time::Instant,
     /// The highlight: the tile it leaves, the one it goes to, and since when.
     glow: Cell<(Option<usize>, usize, std::time::Instant)>,
+    caret: Cell<bool>,
     size: (u32, u32),
     scale: f32,
     /// Drawn through a shared reference: what it shows borrows the rest of the state.
@@ -121,6 +122,9 @@ const TIMER_FADE: usize = 2;
 const FADE_MS: f32 = 180.0;
 /// The highlight of the tile in focus slides to the next one in this time.
 const TIMER_GLOW: usize = 3;
+/// The caret of the search field blinks while the Launchpad is on the screen.
+const TIMER_CARET: usize = 4;
+const CARET_MS: u32 = 530;
 const GLOW_MS: f32 = 150.0;
 const FADE_STEP_MS: u32 = 16;
 
@@ -362,6 +366,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         press: None,
         shown: std::time::Instant::now(),
         glow: Cell::new((None, 0, std::time::Instant::now())),
+        caret: Cell::new(true),
         focus: 0,
         size: (w, h),
         scale,
@@ -376,6 +381,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         SetTimer(Some(hwnd), TIMER_FADE, FADE_STEP_MS, None);
+        SetTimer(Some(hwnd), TIMER_CARET, CARET_MS, None);
         take_front(hwnd);
         let _ = SetFocus(Some(hwnd));
     }
@@ -521,6 +527,7 @@ impl Open {
             query: &self.query,
             focus,
             glow,
+            caret: self.caret.get(),
             glass: self.glass.is_some(),
             drag,
             folder,
@@ -597,6 +604,7 @@ impl Open {
     }
 
     fn key(&mut self, key: VIRTUAL_KEY) -> bool {
+        self.caret.set(true);
         if self.folder.is_some() {
             let cols = self.folder_layout().cols();
             let per = self.folder_layout().per_page();
@@ -643,6 +651,7 @@ impl Open {
 
     /// A letter: goes to the search, or to the name of the folder that is open.
     fn typed(&mut self, c: char) {
+        self.caret.set(true);
         if self.folder.is_some() {
             self.rename(Some(c));
         } else {
@@ -974,6 +983,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if over {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_FADE);
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_TIMER if wp.0 == TIMER_CARET => {
+            let open = OPEN.with(|o| {
+                let o = o.borrow();
+                let Some(s) = o.as_ref() else {
+                    return false;
+                };
+                s.caret.set(!s.caret.get());
+                let _ = s.draw();
+                true
+            });
+            if !open {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_CARET);
                 }
             }
             return LRESULT(0);

@@ -236,6 +236,8 @@ pub struct View<'a> {
     pub query: &'a str,
     pub focus: usize,
     pub glow: Glow,
+    /// The caret of the search field is in its visible half of the blink.
+    pub caret: bool,
     pub glass: bool,
     pub drag: Option<Drag<'a>>,
     pub folder: Option<FolderView<'a>>,
@@ -449,8 +451,9 @@ impl Canvas {
         let field = l.search;
         let radius = (field.bottom - field.top) / 2.0;
         self.round(field, radius, [0, 0, 0], 0.16)?;
-        self.round(field, radius, WHITE, 0.10)?;
-        self.rim(field, radius, 0.38)?;
+        // The field always has the typing: it is lit, and brighter than the rest.
+        self.round(field, radius, WHITE, 0.14)?;
+        self.rim(field, radius, 0.7)?;
         // The magnifier at the left, the text after it.
         let mid = (field.top + field.bottom) / 2.0;
         let lens = 7.0 * s;
@@ -484,10 +487,31 @@ impl Canvas {
             field.right - field.left - 56.0 * s,
             field.bottom - field.top,
         );
+        let mut caret_x = text.left;
         if v.query.is_empty() {
-            self.text("Pesquisar", &self.field, text, WHITE, 0.65)?;
+            self.text("Pesquisar", &self.field, text, WHITE, 0.55)?;
         } else {
             self.text(v.query, &self.field, text, WHITE, 1.0)?;
+            let wide: Vec<u16> = v.query.encode_utf16().collect();
+            unsafe {
+                if let Ok(layout) = self.dw.CreateTextLayout(&wide, &self.field, 4000.0, 100.0) {
+                    let mut m = Default::default();
+                    if layout.GetMetrics(&mut m).is_ok() {
+                        caret_x += m
+                            .widthIncludingTrailingWhitespace
+                            .min(text.right - text.left - 2.0);
+                    }
+                }
+            }
+        }
+        if v.caret {
+            let half = 10.0 * s;
+            self.round(
+                rect(caret_x + 1.0 * s, mid - half, 1.6 * s, 2.0 * half),
+                0.8 * s,
+                WHITE,
+                0.95,
+            )?;
         }
 
         let per = l.per_page();
