@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 
 use kraken_core::win::WideStr;
-use kraken_dock::gpu::{Gpu, WindowTarget, color, context, rect, solid, upload};
+use kraken_dock::gpu::{Gpu, WindowTarget, color, context, premultiply, rect, solid, upload};
+use kraken_dock::icons::{self, Image};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
@@ -13,8 +14,8 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::core::Result;
 use windows_numerics::Vector2;
@@ -41,19 +42,22 @@ pub struct Layout {
 impl Layout {
     pub fn new(w: f32, h: f32, scale: f32) -> Self {
         let s = scale;
-        let search_w = (260.0 * s).min(w * 0.8);
-        let search = rect((w - search_w) / 2.0, 26.0 * s, search_w, 30.0 * s);
-        let top = 104.0 * s;
+        let search_w = (280.0 * s).min(w * 0.8);
+        let search = rect((w - search_w) / 2.0, 30.0 * s, search_w, 36.0 * s);
+        let top = 120.0 * s;
         let bottom = h - 96.0 * s;
-        let cols = ((w * 0.8 / (150.0 * s)) as usize).clamp(3, 7);
-        let tile_w = (w * 0.8 / cols as f32).min(260.0 * s);
-        let rows = (((bottom - top) / (148.0 * s)) as usize).clamp(1, 5);
-        let tile_h = ((bottom - top) / rows as f32).min(200.0 * s);
+        // The icon follows the height of the monitor, so the same look fits a small screen and
+        // a big one; the grid takes the room that is left.
+        let icon = (h * 0.058).clamp(40.0 * s, 96.0 * s);
+        let cols = ((w * 0.8 / (icon * 2.1)) as usize).clamp(3, 7);
+        let tile_w = (w * 0.8 / cols as f32).min(icon * 2.9);
+        let rows = (((bottom - top) / (icon + 70.0 * s)) as usize).clamp(1, 5);
+        let tile_h = ((bottom - top) / rows as f32).min(icon * 1.3 + 70.0 * s);
         Layout {
             cols,
             rows,
             tile: (tile_w, tile_h),
-            icon: (tile_w * 0.5).min(tile_h * 0.55).min(104.0 * s),
+            icon,
             origin: ((w - tile_w * cols as f32) / 2.0, top),
             search,
             dots_y: h - 56.0 * s,
@@ -220,10 +224,18 @@ impl FolderLayout {
 }
 
 /// What one frame shows.
+/// The highlight of the tile in focus: it leaves `from` and arrives (`t` from 0 to 1) at the focus.
+#[derive(Clone, Copy)]
+pub struct Glow {
+    pub from: Option<usize>,
+    pub t: f32,
+}
+
 pub struct View<'a> {
     pub tiles: &'a [Tile<'a>],
     pub query: &'a str,
     pub focus: usize,
+    pub glow: Glow,
     pub glass: bool,
     pub drag: Option<Drag<'a>>,
     pub folder: Option<FolderView<'a>>,
@@ -267,7 +279,7 @@ impl Canvas {
             label.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
             label.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
             let field = format(17.0)?;
-            field.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            field.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             field.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             field.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let title = format(22.0)?;
@@ -310,8 +322,23 @@ impl Canvas {
         if let Some(b) = self.bitmaps.get(&key) {
             return Ok(b.clone());
         }
-        let px = icon::load(id, size as u32)?;
-        let bmp = upload(&self.ctx, size, size, &px)?;
+        let mut img = Image {
+            w: size,
+            h: size,
+            px: icon::load(id, size as u32)?,
+        };
+        // Windows gives premultiplied pixels; the plate (the one of the taskbar) wants them straight.
+        for p in img.px.as_chunks_mut::<4>().0 {
+            let a = p[3] as u32;
+            if a > 0 && a < 255 {
+                for c in &mut p[..3] {
+                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+        let mut img = icons::with_plate(&img, false);
+        premultiply(&mut img);
+        let bmp = upload(&self.ctx, img.w, img.h, &img.px)?;
         self.bitmaps.insert(key, bmp.clone());
         Ok(bmp)
     }
@@ -339,6 +366,25 @@ impl Canvas {
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
             );
         }
+        Ok(())
+    }
+
+    /// A thin light line on the edge, like the one of the taskbar.
+    fn rim(&self, r: D2D_RECT_F, radius: f32, a: f32) -> Result<()> {
+        let shape = D2D1_ROUNDED_RECT {
+            rect: rect(
+                r.left + 0.5,
+                r.top + 0.5,
+                r.right - r.left - 1.0,
+                r.bottom - r.top - 1.0,
+            ),
+            radiusX: radius - 0.5,
+            radiusY: radius - 0.5,
+        };
+        unsafe {
+            self.ctx
+                .DrawRoundedRectangle(&shape, &solid(&self.ctx, WHITE, a)?, 1.0, None)
+        };
         Ok(())
     }
 
@@ -402,11 +448,46 @@ impl Canvas {
         }
         let field = l.search;
         let radius = (field.bottom - field.top) / 2.0;
+        self.round(field, radius, [0, 0, 0], 0.16)?;
         self.round(field, radius, WHITE, 0.10)?;
+        self.rim(field, radius, 0.38)?;
+        // The magnifier at the left, the text after it.
+        let mid = (field.top + field.bottom) / 2.0;
+        let lens = 7.0 * s;
+        let (cx, cy) = (field.left + 22.0 * s, mid - 1.5 * s);
+        unsafe {
+            let brush = solid(&self.ctx, WHITE, 0.8)?;
+            let ring = D2D1_ELLIPSE {
+                point: Vector2 { x: cx, y: cy },
+                radiusX: lens,
+                radiusY: lens,
+            };
+            self.ctx.DrawEllipse(&ring, &brush, 1.7 * s, None);
+            let handle = lens * 0.72;
+            self.ctx.DrawLine(
+                Vector2 {
+                    x: cx + handle,
+                    y: cy + handle,
+                },
+                Vector2 {
+                    x: cx + lens + 4.5 * s,
+                    y: cy + lens + 4.5 * s,
+                },
+                &brush,
+                1.9 * s,
+                None,
+            );
+        }
+        let text = rect(
+            field.left + 44.0 * s,
+            field.top,
+            field.right - field.left - 56.0 * s,
+            field.bottom - field.top,
+        );
         if v.query.is_empty() {
-            self.text("Pesquisar", &self.field, field, WHITE, 0.6)?;
+            self.text("Pesquisar", &self.field, text, WHITE, 0.65)?;
         } else {
-            self.text(v.query, &self.field, field, WHITE, 1.0)?;
+            self.text(v.query, &self.field, text, WHITE, 1.0)?;
         }
 
         let per = l.per_page();
@@ -424,10 +505,21 @@ impl Canvas {
                 t.left + pad,
                 t.top + pad / 2.0,
                 l.tile.0 - 2.0 * pad,
-                l.tile.1 - pad,
+                (l.icon + 70.0 * s).min(l.tile.1 - pad),
             );
-            if first + n == v.focus && v.folder.is_none() {
-                self.round(around, 18.0 * s, WHITE, 0.2)?;
+            if v.folder.is_none() {
+                // The highlight slides: the old tile lets go while the new one takes it.
+                let mut lit = 0.0;
+                if first + n == v.focus {
+                    lit += v.glow.t;
+                }
+                if v.glow.from == Some(first + n) {
+                    lit += 1.0 - v.glow.t;
+                }
+                if lit > 0.0 {
+                    self.round(around, 20.0 * s, WHITE, 0.11 * lit)?;
+                    self.rim(around, 20.0 * s, 0.16 * lit)?;
+                }
             }
             if let Some((target, Drop::Merge)) = v.drag.as_ref().and_then(|d| d.target)
                 && target == n

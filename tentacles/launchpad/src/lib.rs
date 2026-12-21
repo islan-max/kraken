@@ -9,7 +9,7 @@ mod ears;
 mod icon;
 mod view;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use apps::App;
@@ -19,18 +19,21 @@ use kraken_core::{Tentacle, info};
 use kraken_dock::actions;
 use kraken_dock::glass::{Composer, Glass};
 use kraken_dock::gpu::Gpu;
-use view::{Canvas, Drag, Drop, FolderLayout, FolderView, Layout, Tile, View};
+use view::{Canvas, Drag, Drop, FolderLayout, FolderView, Glow, Layout, Tile, View};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThread, GetCurrentThreadId, SetThreadPriority,
+    THREAD_PRIORITY_HIGHEST,
+};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, ReleaseCapture, SendInput,
-    SetCapture, SetFocus, VIRTUAL_KEY, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_NEXT,
-    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_UP,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, ReleaseCapture,
+    SendInput, SetCapture, SetFocus, VIRTUAL_KEY, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN,
+    VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_UP,
 };
 use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -83,6 +86,8 @@ struct Open {
     press: Option<Press>,
     /// When the picture started to come in.
     shown: std::time::Instant,
+    /// The highlight: the tile it leaves, the one it goes to, and since when.
+    glow: Cell<(Option<usize>, usize, std::time::Instant)>,
     size: (u32, u32),
     scale: f32,
     /// Drawn through a shared reference: what it shows borrows the rest of the state.
@@ -114,6 +119,9 @@ const TIMER_FLIP: usize = 1;
 /// The picture comes in over this long, drawn by the card; the timer only runs meanwhile.
 const TIMER_FADE: usize = 2;
 const FADE_MS: f32 = 180.0;
+/// The highlight of the tile in focus slides to the next one in this time.
+const TIMER_GLOW: usize = 3;
+const GLOW_MS: f32 = 150.0;
 const FADE_STEP_MS: u32 = 16;
 
 thread_local! {
@@ -191,6 +199,8 @@ fn hear_key() -> Option<(std::thread::JoinHandle<()>, u32)> {
         .name("launchpad-tecla".into())
         .stack_size(64 * 1024)
         .spawn(move || unsafe {
+            // Windows gives a hook very little time to answer; a busy computer must not make it late.
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
             let hook = SetWindowsHookExW(
                 WH_KEYBOARD_LL,
                 Some(hook),
@@ -230,8 +240,10 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
             } else if is_win {
                 WIN_DOWN.store(false, Ordering::SeqCst);
-                if !WIN_WITH_KEY.load(Ordering::SeqCst) {
-                    release_masked(key.vkCode as u16);
+                // If the mask cannot be sent (a program running as administrator in front blocks
+                // it), the real release goes on: swallowing it would leave Windows thinking the
+                // key is still down.
+                if !WIN_WITH_KEY.load(Ordering::SeqCst) && release_masked(key.vkCode as u16) {
                     let hwnd = WINDOW.load(Ordering::SeqCst);
                     if hwnd != 0 {
                         unsafe {
@@ -247,7 +259,14 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     return LRESULT(1);
                 }
             } else if down && WIN_DOWN.load(Ordering::SeqCst) {
-                WIN_WITH_KEY.store(true, Ordering::SeqCst);
+                // A release can be lost (the lock screen, another hook): the real state of the
+                // keys says if the Windows key is still down.
+                let held = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0;
+                if held(VK_LWIN) || held(VK_RWIN) {
+                    WIN_WITH_KEY.store(true, Ordering::SeqCst);
+                } else {
+                    WIN_DOWN.store(false, Ordering::SeqCst);
+                }
             }
         }
     }
@@ -257,7 +276,7 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
 /// Windows would open the Start menu when the Windows key goes up with nothing pressed in
 /// between. What the hook sends only arrives after the hook returns, so the real release is
 /// held back and this sends, in order: a key nobody uses, down and up, and then the release.
-fn release_masked(win: u16) {
+fn release_masked(win: u16) -> bool {
     let key = |vk: u16, flags| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -274,7 +293,8 @@ fn release_masked(win: u16) {
         key(MASK, KEYEVENTF_KEYUP),
         key(win, KEYEVENTF_KEYUP),
     ];
-    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+    let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+    sent == keys.len() as u32
 }
 
 fn toggle(hwnd: HWND) {
@@ -341,6 +361,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         inside: 0,
         press: None,
         shown: std::time::Instant::now(),
+        glow: Cell::new((None, 0, std::time::Instant::now())),
         focus: 0,
         size: (w, h),
         scale,
@@ -355,7 +376,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         SetTimer(Some(hwnd), TIMER_FADE, FADE_STEP_MS, None);
-        let _ = SetForegroundWindow(hwnd);
+        take_front(hwnd);
         let _ = SetFocus(Some(hwnd));
     }
     Ok(())
@@ -387,6 +408,29 @@ impl Open {
             .fade(ease, (1.0 - ease) * 18.0 * self.scale);
         if let Some(g) = &self.glass {
             g.set_opacity(ease);
+        }
+    }
+
+    /// The highlight is still sliding from one tile to the other.
+    fn glowing(&self) -> bool {
+        self.glow.get().2.elapsed().as_secs_f32() * 1000.0 < GLOW_MS
+    }
+
+    /// The mouse over a tile puts it in focus. True if the focus changed.
+    fn hover(&mut self, x: f32, y: f32) -> bool {
+        if self.folder.is_some() {
+            return false;
+        }
+        let l = self.layout();
+        let per = l.per_page();
+        let items = self.count();
+        let first = self.focus.min(items.saturating_sub(1)) / per * per;
+        match l.tile_at(x, y).filter(|n| first + n < items) {
+            Some(n) if first + n != self.focus => {
+                self.focus = first + n;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -422,6 +466,16 @@ impl Open {
     fn draw(&self) -> windows::core::Result<()> {
         let (w, h) = self.size;
         let focus = self.focus.min(self.count().saturating_sub(1));
+        let (mut from, mut to, mut since) = self.glow.get();
+        if to != focus {
+            (from, to, since) = (Some(to), focus, std::time::Instant::now());
+            self.glow.set((from, to, since));
+        }
+        let t = (since.elapsed().as_secs_f32() * 1000.0 / GLOW_MS).min(1.0);
+        let glow = Glow {
+            from: from.filter(|_| t < 1.0),
+            t: 1.0 - (1.0 - t).powi(3),
+        };
         let found;
         let tiles: Vec<Tile> = if self.searching() {
             found = apps::filter(&self.apps, &self.query);
@@ -466,6 +520,7 @@ impl Open {
             tiles: &tiles,
             query: &self.query,
             focus,
+            glow,
             glass: self.glass.is_some(),
             drag,
             folder,
@@ -762,8 +817,15 @@ fn act(f: impl FnOnce(&mut Open) -> bool) {
             return false;
         };
         let done = f(state);
-        if !done && let Err(e) = state.draw() {
-            info!("launchpad: não desenhou ({e})");
+        if !done {
+            if let Err(e) = state.draw() {
+                info!("launchpad: não desenhou ({e})");
+            }
+            // The timer only runs while the highlight is moving.
+            let hwnd = WINDOW.load(Ordering::SeqCst);
+            if state.glowing() && hwnd != 0 {
+                unsafe { SetTimer(Some(HWND(hwnd as *mut _)), TIMER_GLOW, FADE_STEP_MS, None) };
+            }
         }
         done
     });
@@ -777,6 +839,28 @@ fn point(lp: LPARAM) -> (f32, f32) {
         (lp.0 & 0xFFFF) as i16 as f32,
         ((lp.0 >> 16) & 0xFFFF) as i16 as f32,
     )
+}
+
+/// Brings the window to the front even when another program, like the Start menu, has it:
+/// Windows only allows that to the thread that owns the front window, so this joins its input
+/// for the moment it takes.
+fn take_front(hwnd: HWND) {
+    unsafe {
+        if SetForegroundWindow(hwnd).as_bool() {
+            return;
+        }
+        let front = GetForegroundWindow();
+        let theirs = GetWindowThreadProcessId(front, None);
+        let ours = GetCurrentThreadId();
+        if theirs != 0 && theirs != ours {
+            let _ = AttachThreadInput(ours, theirs, true);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = AttachThreadInput(ours, theirs, false);
+        }
+        if GetForegroundWindow() != hwnd {
+            info!("launchpad: não conseguiu ficar na frente");
+        }
+    }
 }
 
 fn pressing() -> bool {
@@ -857,6 +941,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         unsafe { SetTimer(Some(hwnd), TIMER_FLIP, FLIP_MS, None) };
                     }
                 }
+            } else {
+                // Without a button down, the tile under the mouse takes the highlight; the
+                // picture is only drawn again when that changes.
+                let (x, y) = point(lp);
+                let changed = OPEN.with(|o| o.borrow_mut().as_mut().is_some_and(|s| s.hover(x, y)));
+                if changed {
+                    act(|_| false);
+                }
             }
             return LRESULT(0);
         }
@@ -882,6 +974,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if over {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_FADE);
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_TIMER if wp.0 == TIMER_GLOW => {
+            let moving = OPEN.with(|o| {
+                let o = o.borrow();
+                let Some(s) = o.as_ref() else {
+                    return false;
+                };
+                let _ = s.draw();
+                s.glowing()
+            });
+            if !moving {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_GLOW);
                 }
             }
             return LRESULT(0);

@@ -2,6 +2,17 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.5.0 (2026-12-20)
+
+### Consertado
+- O menu Iniciar do Windows podia abrir junto com o Launchpad, ou depois dele, e ficar na tela. A tecla Windows agora: (1) tem o gancho numa thread de prioridade alta; (2) só engole o soltar da tecla se o toque de máscara realmente foi enviado (programa de administrador na frente bloqueia, e aí o Windows deixava a tecla "presa"); (3) confere o estado real das teclas para não ficar preso se um soltar se perder; (4) puxa o Launchpad para a frente mesmo com o menu Iniciar em foco.
+
+### Mudado
+- O tamanho dos ícones e da grade acompanha a altura do monitor (menores que antes).
+- Os ícones ganham a mesma placa de cor da barra de tarefas, todos com o mesmo tamanho e formato.
+- A pesquisa ganhou lupa, borda clara e fundo translúcido.
+- O destaque do app em foco é mais suave, acompanha o mouse e desliza de um app para o outro.
+
 ## 0.4.1 (2026-12-20)
 
 ### Mudado
