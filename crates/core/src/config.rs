@@ -377,7 +377,9 @@ pub enum Names {
 /// What holding the left button on an app does.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub enum Hold {
+    /// The apps shake and can be moved or hidden, like on the iPhone.
     #[default]
+    Edit,
     Menu,
     Nothing,
 }
@@ -404,15 +406,15 @@ pub struct Launchpad {
 impl Default for Launchpad {
     fn default() -> Self {
         Launchpad {
-            icon: 100.0,
+            icon: 118.0,
             columns: 0,
             rows: 0,
             names: Names::Focus,
             folders: false,
             animation: true,
             arrows: true,
-            veil: 12.0,
-            hold: Hold::Menu,
+            veil: 22.0,
+            hold: Hold::Edit,
             close_on_open: true,
         }
     }

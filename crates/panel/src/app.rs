@@ -1044,7 +1044,11 @@ impl App {
         ui.choice(
             "lp-segurar",
             r,
-            &[(Hold::Menu, "Abre o menu"), (Hold::Nothing, "Nada")],
+            &[
+                (Hold::Edit, "Modo editar"),
+                (Hold::Menu, "Abre o menu"),
+                (Hold::Nothing, "Nada"),
+            ],
             &mut l.hold,
         );
         let r = f.row(ui, "Pastas", "Juntar apps arrastando um sobre o outro");

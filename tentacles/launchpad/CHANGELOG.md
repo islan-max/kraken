@@ -2,6 +2,22 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.7.0 (2026-12-21)
+
+### Novo
+- Ícones 18% maiores. Todos ganham a mesma forma: o recorte quadrado e a moldura que o Windows deixa dentro de alguns ícones da Loja (Forza, Cloudflare, Claude) saem, e o fundo dos ícones soltos tem a mesma escuridão, com a cor tirada da parte colorida do ícone.
+- O destaque do app em foco é uma linha fina e transparente colada no ícone, e desliza de um app para o outro.
+- Pesquisa mais transparente, com "Pesquisar" no meio; a lupa fica fixa e o texto some ao digitar.
+- As setas só aparecem quando o mouse chega perto da borda. Os ícones das páginas vizinhas são carregados antes, então a troca de página não trava.
+- O fundo fica 10 pontos mais escuro e o menu escurece o resto da tela.
+- Menu do botão direito com símbolos, como o da barra de tarefas: Abrir, Admin, Local e Copiar em quadrados em cima; Fixar na barra de tarefas, Reorganizar, Esconder e Desinstalar numa lista.
+- Esconder tira o app da tela na hora, sem fechar o Launchpad.
+- Segurar o botão esquerdo num app faz todos tremerem (modo editar), com um botão de menos em cada um que tira o app da lista. Arrastar muda a ordem; Esc ou um clique no fundo termina.
+
+### Corrigido
+- A tecla Windows apertada de novo com o Launchpad aberto fecha ele sem abrir o menu Iniciar (com ele aberto, a tecla sozinha não chega mais ao Windows).
+- Ao arrastar, a barra que mostra onde o app vai ficar é uma só.
+
 ## 0.6.0 (2026-12-20)
 
 ### Novo

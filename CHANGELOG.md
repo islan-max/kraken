@@ -5,11 +5,15 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Launchpad | 0.6.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
+| Launchpad | 0.7.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.9.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.6.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
-| Painel | 0.4.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+| Painel | 0.5.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.23.0-alpha (2026-12-21)
+- Launchpad 0.7.0: ícones 18% maiores e todos com a mesma forma (sem moldura quadrada por dentro); destaque fino e transparente junto do ícone que desliza entre os apps; pesquisa mais transparente com o texto no meio; setas só perto da borda; troca de página sem travar; fundo mais escuro; menu do botão direito com símbolos (inclui fixar na barra de tarefas, copiar caminho e reorganizar); esconder some na hora; segurar o botão esquerdo faz os apps tremerem como no iPhone, com botão para tirar da lista; a tecla Windows fecha o Launchpad sem abrir o menu Iniciar; uma barra só ao arrastar.
+- Painel 0.5.0: "Segurar o botão esquerdo" ganha "Modo editar".
 
 ## 0.22.0-alpha (2026-12-20)
 - Launchpad 0.6.0: menu de opções do app (botão direito ou segurar), nome do app só no foco, setas e animação para trocar de página, arrastar o fundo para o lado vira a página, pastas viram opção (desligadas por padrão) e tudo isso tem página própria no painel.

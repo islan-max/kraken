@@ -2,6 +2,11 @@
 
 O painel de configurações tem versão própria, separada da do Kraken.
 
+## 0.5.0 (2026-12-21)
+
+### Novo
+- Página "Launchpad": "Segurar o botão esquerdo" ganha "Modo editar" (os apps tremem e dá para tirar da lista), que passa a ser o padrão.
+
 ## 0.4.0 (2026-12-20)
 
 ### Novo

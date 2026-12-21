@@ -22,9 +22,11 @@ use kraken_dock::actions;
 use kraken_dock::glass::{Composer, Glass};
 use kraken_dock::gpu::Gpu;
 use view::{
-    Canvas, Drag, Drop, FolderLayout, FolderView, Glow, Layout, MenuView, Slide, Tile, View,
+    Canvas, Drag, Drop, FolderLayout, FolderView, Glow, Layout, MenuEntry, MenuView, Slide, Tile,
+    View,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
@@ -35,9 +37,10 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, ReleaseCapture,
-    SendInput, SetCapture, SetFocus, VIRTUAL_KEY, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN,
-    VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_UP,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, ReleaseCapture, SendInput, SetCapture, SetFocus,
+    VIRTUAL_KEY, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_NEXT, VK_PRIOR, VK_RETURN,
+    VK_RIGHT, VK_RWIN, VK_UP,
 };
 use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -55,6 +58,11 @@ const MARK: usize = 0x4b52_414b;
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static WIN_DOWN: AtomicBool = AtomicBool::new(false);
 static WIN_WITH_KEY: AtomicBool = AtomicBool::new(false);
+/// The Launchpad is on the screen (the hook runs in another thread and needs to know).
+static IS_OPEN: AtomicBool = AtomicBool::new(false);
+/// The press of the Windows key that is going on was kept from Windows by the hook, so Windows
+/// has to be told if it turns out to be a shortcut (Windows key and another).
+static WIN_KEPT: AtomicBool = AtomicBool::new(false);
 
 pub struct Launchpad {
     /// The thread that hears the Windows key, and its id (to tell it to stop).
@@ -96,6 +104,12 @@ struct Open {
     /// The page the screen left, the one it shows, and since when.
     turn: Cell<(usize, usize, std::time::Instant)>,
     arrow: Option<i8>,
+    /// The side of the screen the mouse is near (the arrow of that side shows).
+    edge: Option<i8>,
+    /// Since when the apps shake (the edit mode), if they do.
+    edit: Option<std::time::Instant>,
+    /// The page the icons around were loaded for.
+    loaded_for: Cell<usize>,
     menu: Option<Menu>,
     cfg: Prefs,
     size: (u32, u32),
@@ -120,6 +134,10 @@ struct Menu {
     items: Vec<menu::Item>,
     hover: Option<usize>,
 }
+
+const TIMER_PRELOAD: usize = 6;
+const TIMER_JIGGLE: usize = 7;
+const JIGGLE_MS: u32 = 18;
 
 #[derive(Clone, Copy)]
 enum Source {
@@ -260,6 +278,37 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         if key.dwExtraInfo != MARK {
             let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
             let is_win = key.vkCode == VK_LWIN.0 as u32 || key.vkCode == VK_RWIN.0 as u32;
+            if IS_OPEN.load(Ordering::SeqCst) {
+                // With the Launchpad open the Windows key never reaches Windows while it is
+                // alone: pressed and released with nothing between, it closes the Launchpad
+                // and the Start menu has no reason to open. (Letting the press through and
+                // masking the release was not enough the second time.)
+                if is_win && down {
+                    if !WIN_DOWN.swap(true, Ordering::SeqCst) {
+                        WIN_WITH_KEY.store(false, Ordering::SeqCst);
+                        WIN_KEPT.store(true, Ordering::SeqCst);
+                    }
+                    if WIN_KEPT.load(Ordering::SeqCst) {
+                        return LRESULT(1);
+                    }
+                } else if is_win {
+                    WIN_DOWN.store(false, Ordering::SeqCst);
+                    if WIN_KEPT.swap(false, Ordering::SeqCst) {
+                        if !WIN_WITH_KEY.load(Ordering::SeqCst) {
+                            tell_window();
+                        }
+                        return LRESULT(1);
+                    }
+                } else if down && WIN_KEPT.load(Ordering::SeqCst) {
+                    // Windows key and another key: a shortcut. Windows gets the key it did not
+                    // see, then this one.
+                    WIN_WITH_KEY.store(true, Ordering::SeqCst);
+                    if hand_over(key.vkCode as u16, key.scanCode as u16, key.flags.0 & 1 != 0) {
+                        return LRESULT(1);
+                    }
+                }
+                return unsafe { CallNextHookEx(None, code, wp, lp) };
+            }
             if is_win && down {
                 if !WIN_DOWN.swap(true, Ordering::SeqCst) {
                     WIN_WITH_KEY.store(false, Ordering::SeqCst);
@@ -321,6 +370,50 @@ fn release_masked(win: u16) -> bool {
     ];
     let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
     sent == keys.len() as u32
+}
+
+/// Tells the window that the Windows key was pressed alone.
+fn tell_window() {
+    let hwnd = WINDOW.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_TOGGLE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// The Windows key was kept from Windows and another key came: sends both, in order, so that
+/// the shortcut works. False if they could not be sent (the key then goes on as it is).
+fn hand_over(vk: u16, scan: u16, extended: bool) -> bool {
+    let key = |vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
+                dwFlags: flags,
+                dwExtraInfo: MARK,
+                ..Default::default()
+            },
+        },
+    };
+    let flags = if extended {
+        KEYEVENTF_EXTENDEDKEY
+    } else {
+        KEYBD_EVENT_FLAGS(0)
+    };
+    let keys = [
+        key(VK_LWIN.0, 0, KEYEVENTF_EXTENDEDKEY),
+        key(vk, scan, flags),
+    ];
+    let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+    if sent == keys.len() as u32 {
+        // Windows knows about the key now: its release goes through.
+        WIN_KEPT.store(false, Ordering::SeqCst);
+        true
+    } else {
+        false
+    }
 }
 
 fn toggle(hwnd: HWND) {
@@ -395,6 +488,9 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         caret: Cell::new(true),
         turn: Cell::new((0, 0, std::time::Instant::now())),
         arrow: None,
+        edge: None,
+        edit: None,
+        loaded_for: Cell::new(0),
         menu: None,
         cfg,
         focus: 0,
@@ -408,12 +504,15 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
     // Counted from here: drawing the first page took its time.
     state.shown = std::time::Instant::now();
     OPEN.with(|o| *o.borrow_mut() = Some(state));
+    IS_OPEN.store(true, Ordering::SeqCst);
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         if OPEN.with(|o| o.borrow().as_ref().is_some_and(|s| s.cfg.animation)) {
             SetTimer(Some(hwnd), TIMER_FADE, FADE_STEP_MS, None);
         }
         SetTimer(Some(hwnd), TIMER_CARET, CARET_MS, None);
+        // The icons of the next pages load while the first one is being looked at.
+        SetTimer(Some(hwnd), TIMER_PRELOAD, 40, None);
         take_front(hwnd);
         let _ = SetFocus(Some(hwnd));
     }
@@ -423,6 +522,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
 /// Hides the window and lets go of everything: the list, the icons and the picture.
 fn close() {
     let hwnd = WINDOW.load(Ordering::SeqCst);
+    IS_OPEN.store(false, Ordering::SeqCst);
     // Out of the cell first: hiding the window sends messages that look at it.
     let was = OPEN.with(|o| o.borrow_mut().take());
     if hwnd != 0 {
@@ -475,21 +575,33 @@ impl Open {
             return false;
         }
         let l = self.layout();
-        let over = l.arrow_at(x, y, self.size.0 as f32);
-        if over != self.arrow {
-            self.arrow = over;
-            return true;
+        let w = self.size.0 as f32;
+        let zone = 150.0 * self.scale;
+        let edge = if x < zone {
+            Some(-1)
+        } else if x > w - zone {
+            Some(1)
+        } else {
+            None
+        };
+        let over = l.arrow_at(x, y, w);
+        let mut changed = edge != self.edge || over != self.arrow;
+        (self.edge, self.arrow) = (edge, over);
+        // While the apps shake the one under the mouse is not "in focus": nothing is lit.
+        if self.edit.is_some() {
+            return changed;
         }
         let per = l.per_page();
         let items = self.count();
         let first = self.focus.min(items.saturating_sub(1)) / per * per;
-        match l.tile_at(x, y).filter(|n| first + n < items) {
-            Some(n) if first + n != self.focus => {
-                self.focus = first + n;
-                true
-            }
-            _ => false,
+        if let Some(n) = l.tile_at(x, y).filter(|n| first + n < items)
+            && first + n != self.focus
+            && over.is_none()
+        {
+            self.focus = first + n;
+            changed = true;
         }
+        changed
     }
 
     fn searching(&self) -> bool {
@@ -598,6 +710,8 @@ impl Open {
             glow,
             slide,
             arrow: self.arrow,
+            edge: self.edge,
+            jiggle: self.edit.map(|t| t.elapsed().as_secs_f32()),
             menu: self.menu_view(),
             caret: self.caret.get(),
             cfg: &self.cfg,
@@ -651,16 +765,20 @@ impl Open {
         self.press = None;
     }
 
-    /// Where the menu is: right of the tile if it fits, else left; inside the screen.
-    fn menu_geometry(
-        &self,
-        m: &Menu,
-    ) -> (windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, f32) {
+    /// Where the menu and each of its items are. The quick items are squares in a row on top,
+    /// the others a list under them. It is right of the app if it fits, else left, and always
+    /// inside the screen.
+    fn menu_places(&self, m: &Menu) -> (D2D_RECT_F, Vec<D2D_RECT_F>) {
+        let rect = kraken_dock::gpu::rect;
         let l = self.layout();
         let s = self.scale;
         let tile = l.tile_rect(m.slot % l.per_page());
-        let item_h = 38.0 * s;
-        let (w, h) = (270.0 * s, m.items.len() as f32 * item_h + 12.0 * s);
+        let quick = m.items.iter().filter(|i| i.quick()).count();
+        let rows = m.items.len() - quick;
+        let (pad, gap, square, row, apart) = (10.0 * s, 6.0 * s, 62.0 * s, 38.0 * s, 8.0 * s);
+        let w = 330.0 * s;
+        let top_part = if quick > 0 { square + apart } else { 0.0 };
+        let h = 2.0 * pad + top_part + rows as f32 * row;
         let (sw, sh) = (self.size.0 as f32, self.size.1 as f32);
         let left = if tile.right + w + 8.0 * s < sw {
             tile.right
@@ -668,25 +786,48 @@ impl Open {
             (tile.left - w - 8.0 * s).max(8.0 * s)
         };
         let top = (tile.top + 14.0 * s).min(sh - h - 8.0 * s).max(8.0 * s);
-        (kraken_dock::gpu::rect(left, top, w, h), item_h)
+        let each = (w - 2.0 * pad - gap * quick.saturating_sub(1) as f32) / quick.max(1) as f32;
+        let (mut q, mut r) = (0.0, 0.0);
+        let places = m
+            .items
+            .iter()
+            .map(|i| {
+                if i.quick() {
+                    let at = rect(left + pad + q * (each + gap), top + pad, each, square);
+                    q += 1.0;
+                    at
+                } else {
+                    let at = rect(
+                        left + pad,
+                        top + pad + top_part + r * row,
+                        w - 2.0 * pad,
+                        row,
+                    );
+                    r += 1.0;
+                    at
+                }
+            })
+            .collect();
+        (rect(left, top, w, h), places)
     }
 
     fn menu_view(&self) -> Option<MenuView> {
         let m = self.menu.as_ref()?;
-        let l = self.layout();
-        let t = l.tile_rect(m.slot % l.per_page());
-        let pad = 6.0 * self.scale;
-        let (rect, item_h) = self.menu_geometry(m);
+        let (panel, places) = self.menu_places(m);
         Some(MenuView {
-            tile: kraken_dock::gpu::rect(
-                t.left + pad,
-                t.top + pad / 2.0,
-                l.tile.0 - 2.0 * pad,
-                (l.icon + 70.0 * self.scale).min(l.tile.1 - pad),
-            ),
-            rect,
-            item_h,
-            labels: m.items.iter().map(|i| i.label()).collect(),
+            panel,
+            entries: m
+                .items
+                .iter()
+                .zip(places)
+                .map(|(i, at)| MenuEntry {
+                    glyph: i.glyph(),
+                    label: if i.quick() { i.short() } else { i.label() },
+                    quick: i.quick(),
+                    danger: i.danger(),
+                    at,
+                })
+                .collect(),
             hover: m.hover,
         })
     }
@@ -694,12 +835,10 @@ impl Open {
     /// The item under the point, if the menu is there.
     fn menu_item_at(&self, x: f32, y: f32) -> Option<usize> {
         let m = self.menu.as_ref()?;
-        let (r, item_h) = self.menu_geometry(m);
-        if x < r.left || x > r.right || y < r.top + 6.0 * self.scale {
-            return None;
-        }
-        let i = ((y - r.top - 6.0 * self.scale) / item_h) as usize;
-        (i < m.items.len()).then_some(i)
+        let (_, places) = self.menu_places(m);
+        places
+            .iter()
+            .position(|r| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
     }
 
     /// A click while the options are open: on an item it runs, anywhere else it closes them.
@@ -710,9 +849,91 @@ impl Open {
             return false;
         };
         match item {
-            Some(i) => menu::run(m.items[i], &m.id),
+            Some(i) => self.run_item(m.items[i], &m.id),
             None => false,
         }
+    }
+
+    /// Does what an item of the menu says. True if the Launchpad should close.
+    fn run_item(&mut self, item: menu::Item, id: &str) -> bool {
+        match item {
+            menu::Item::Hide => {
+                if let Some(a) = self.apps.iter().position(|a| a.id == id) {
+                    self.hide_app(a);
+                }
+                false
+            }
+            menu::Item::Arrange => {
+                self.enter_edit();
+                false
+            }
+            _ => menu::run(item, id),
+        }
+    }
+
+    /// The app goes from the list now (and stays out: the choice is kept in a file).
+    fn hide_app(&mut self, a: usize) {
+        menu::hide(&self.apps[a].id);
+        self.apps.remove(a);
+        let slots = std::mem::take(&mut self.slots);
+        let shift = |i: usize| if i > a { i - 1 } else { i };
+        self.slots = slots
+            .into_iter()
+            .filter_map(|s| match s {
+                Slot::App(i) if i == a => None,
+                Slot::App(i) => Some(Slot::App(shift(i))),
+                Slot::Folder(mut f) => {
+                    f.apps.retain(|&i| i != a);
+                    f.apps.iter_mut().for_each(|i| *i = shift(*i));
+                    match f.apps.len() {
+                        0 => None,
+                        1 => Some(Slot::App(f.apps[0])),
+                        _ => Some(Slot::Folder(f)),
+                    }
+                }
+            })
+            .collect();
+        self.folder = None;
+        self.press = None;
+        self.focus = self.focus.min(self.count().saturating_sub(1));
+        self.save();
+    }
+
+    /// The apps start to shake: they can be moved, and the button on each hides it.
+    fn enter_edit(&mut self) {
+        if self.edit.is_some() {
+            return;
+        }
+        self.edit = Some(std::time::Instant::now());
+        self.menu = None;
+        let hwnd = WINDOW.load(Ordering::SeqCst);
+        if hwnd != 0 {
+            unsafe { SetTimer(Some(HWND(hwnd as *mut _)), TIMER_JIGGLE, JIGGLE_MS, None) };
+        }
+    }
+
+    /// Loads a few of the icons of the pages next to this one. True while there are more.
+    fn preload_step(&self) -> bool {
+        let l = self.layout();
+        let per = l.per_page();
+        let page = self.focus.min(self.slots.len().saturating_sub(1)) / per;
+        let (from, to) = (
+            (page.saturating_sub(1)) * per,
+            ((page + 2) * per).min(self.slots.len()),
+        );
+        let mut ids: Vec<&str> = Vec::new();
+        for slot in self.slots.get(from..to).unwrap_or_default() {
+            match slot {
+                Slot::App(a) => ids.push(&self.apps[*a].id),
+                Slot::Folder(f) => {
+                    ids.extend(f.apps.iter().take(4).map(|&a| self.apps[a].id.as_str()))
+                }
+            }
+        }
+        // The size of the icons of the grid; the ones of a folder are drawn smaller and load on
+        // their own.
+        let size = l.icon.round() as usize;
+        self.canvas.borrow_mut().preload(&ids, size, 6)
     }
 
     fn open_app(&self, app: usize) {
@@ -762,17 +983,21 @@ impl Open {
             let last = m.items.len() - 1;
             match key {
                 VK_ESCAPE => self.menu = None,
-                VK_UP => m.hover = Some(m.hover.map_or(last, |h| h.saturating_sub(1))),
-                VK_DOWN => m.hover = Some(m.hover.map_or(0, |h| (h + 1).min(last))),
+                VK_UP | VK_LEFT => m.hover = Some(m.hover.map_or(last, |h| h.saturating_sub(1))),
+                VK_DOWN | VK_RIGHT => m.hover = Some(m.hover.map_or(0, |h| (h + 1).min(last))),
                 VK_RETURN => {
                     if let Some(i) = m.hover {
                         let (item, id) = (m.items[i], m.id.clone());
                         self.menu = None;
-                        return menu::run(item, &id);
+                        return self.run_item(item, &id);
                     }
                 }
                 _ => {}
             }
+            return false;
+        }
+        if self.edit.is_some() && key == VK_ESCAPE {
+            self.edit = None;
             return false;
         }
         if self.folder.is_some() {
@@ -877,8 +1102,20 @@ impl Open {
         let per = l.per_page();
         let items = self.count();
         let first = self.focus.min(items.saturating_sub(1)) / per * per;
+        // Shaking: the button on the corner of an app hides it.
+        if self.edit.is_some() && !self.searching() {
+            for n in 0..per.min(items.saturating_sub(first)) {
+                if matches!(self.slots.get(first + n), Some(Slot::App(_))) && l.badge_at(x, y, n) {
+                    if let Some(&Slot::App(a)) = self.slots.get(first + n) {
+                        self.hide_app(a);
+                    }
+                    return false;
+                }
+            }
+        }
         if self.cfg.arrows
             && let Some(side) = l.arrow_at(x, y, self.size.0 as f32)
+            && (self.edge == Some(side))
         {
             let there = if side < 0 {
                 first > 0
@@ -938,6 +1175,15 @@ impl Open {
             return false;
         };
         if !p.dragging {
+            // Shaking: a tap on an app does not open it, and one on the background ends it.
+            if self.edit.is_some() {
+                match p.source {
+                    Source::Tile(i) => self.focus = i,
+                    Source::Page => self.edit = None,
+                    Source::Member(_) => {}
+                }
+                return false;
+            }
             return match p.source {
                 Source::Tile(i) => {
                     self.focus = i;
@@ -1043,6 +1289,15 @@ fn act(f: impl FnOnce(&mut Open) -> bool) {
             if state.glowing() && hwnd != 0 {
                 unsafe { SetTimer(Some(HWND(hwnd as *mut _)), TIMER_GLOW, FADE_STEP_MS, None) };
             }
+            // A new page: its neighbours load while it is looked at.
+            if !state.searching() && hwnd != 0 {
+                let per = state.layout().per_page();
+                let page = state.focus.min(state.slots.len().saturating_sub(1)) / per;
+                if page != state.loaded_for.get() {
+                    state.loaded_for.set(page);
+                    unsafe { SetTimer(Some(HWND(hwnd as *mut _)), TIMER_PRELOAD, 20, None) };
+                }
+            }
         }
         done
     });
@@ -1136,7 +1391,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             act(|s| s.press_at(x, y));
             let hold = OPEN.with(|o| {
                 o.borrow().as_ref().is_some_and(|s| {
-                    s.cfg.hold == Hold::Menu
+                    s.cfg.hold != Hold::Nothing
+                        && s.edit.is_none()
                         && s.press
                             .as_ref()
                             .is_some_and(|p| matches!(p.source, Source::Tile(_)))
@@ -1210,10 +1466,39 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     && !s.searching()
                     && s.folder.is_none()
                 {
-                    s.open_menu(i);
+                    match s.cfg.hold {
+                        Hold::Menu => s.open_menu(i),
+                        Hold::Edit => s.enter_edit(),
+                        Hold::Nothing => {}
+                    }
                 }
                 false
             });
+            return LRESULT(0);
+        }
+        WM_TIMER if wp.0 == TIMER_JIGGLE => {
+            let shaking = OPEN.with(|o| {
+                let o = o.borrow();
+                let Some(s) = o.as_ref().filter(|s| s.edit.is_some()) else {
+                    return false;
+                };
+                let _ = s.draw();
+                true
+            });
+            if !shaking {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_JIGGLE);
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_TIMER if wp.0 == TIMER_PRELOAD => {
+            let more = OPEN.with(|o| o.borrow().as_ref().is_some_and(|s| s.preload_step()));
+            if !more {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_PRELOAD);
+                }
+            }
             return LRESULT(0);
         }
         WM_LBUTTONUP => {

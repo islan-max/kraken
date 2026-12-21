@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use kraken_core::win::WideStr;
 use kraken_dock::gpu::{Gpu, WindowTarget, color, context, premultiply, rect, solid, upload};
-use kraken_dock::icons::{self, Image};
+use kraken_dock::icons::Image;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
@@ -74,6 +74,26 @@ impl Layout {
 
     pub fn per_page(&self) -> usize {
         self.cols * self.rows
+    }
+
+    /// Where the icon of tile `n` is (top left corner).
+    pub fn icon_at(&self, n: usize) -> (f32, f32) {
+        let t = self.tile_rect(n);
+        (
+            t.left + (self.tile.0 - self.icon) / 2.0,
+            t.top + 14.0 * self.scale,
+        )
+    }
+
+    /// The round button that hides an app in the edit mode, over the corner of its icon.
+    pub fn badge_center(&self, n: usize) -> (f32, f32) {
+        let (x, y) = self.icon_at(n);
+        (x + 1.0 * self.scale, y + 1.0 * self.scale)
+    }
+
+    pub fn badge_at(&self, x: f32, y: f32, n: usize) -> bool {
+        let c = self.badge_center(n);
+        (x - c.0).hypot(y - c.1) <= 15.0 * self.scale
     }
 
     /// The middle of the arrow of a side (-1 left, 1 right).
@@ -262,13 +282,21 @@ pub struct Slide {
     pub t: f32,
 }
 
+/// One option of the menu of an app: a symbol and its name, in a square on top (the quick ones)
+/// or in a line of the list.
+pub struct MenuEntry {
+    pub glyph: char,
+    pub label: &'static str,
+    pub quick: bool,
+    /// Red: it can lose the user's work.
+    pub danger: bool,
+    pub at: D2D_RECT_F,
+}
+
 /// The options of an app, open over the grid. The geometry is worked out by the Launchpad.
 pub struct MenuView {
-    /// The tile kept sharp (the others are dimmed).
-    pub tile: D2D_RECT_F,
-    pub rect: D2D_RECT_F,
-    pub item_h: f32,
-    pub labels: Vec<&'static str>,
+    pub panel: D2D_RECT_F,
+    pub entries: Vec<MenuEntry>,
     pub hover: Option<usize>,
 }
 
@@ -280,6 +308,10 @@ pub struct View<'a> {
     pub slide: Option<Slide>,
     /// The arrow the mouse is over (-1 left, 1 right).
     pub arrow: Option<i8>,
+    /// The side of the screen the mouse is near: the arrow of that side shows.
+    pub edge: Option<i8>,
+    /// The apps are shaking (the edit mode): seconds since it began.
+    pub jiggle: Option<f32>,
     pub menu: Option<MenuView>,
     /// The caret of the search field is in its visible half of the blink.
     pub caret: bool,
@@ -296,6 +328,9 @@ pub struct Canvas {
     label: IDWriteTextFormat,
     item: IDWriteTextFormat,
     field: IDWriteTextFormat,
+    hint: IDWriteTextFormat,
+    glyphs: IDWriteTextFormat,
+    tiny: IDWriteTextFormat,
     title: IDWriteTextFormat,
     bitmaps: HashMap<(String, usize), ID2D1Bitmap1>,
     scale: f32,
@@ -335,6 +370,28 @@ impl Canvas {
             field.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             field.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             field.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            // What is in the field before anything is typed: in the middle of it.
+            let hint = format(17.0)?;
+            hint.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            hint.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            hint.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            // The symbols of the menu: the font that Windows 11 uses for its own.
+            let glyphs = dw.CreateTextFormat(
+                WideStr::new("Segoe Fluent Icons").pcwstr(),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                19.0 * scale,
+                WideStr::new("pt-BR").pcwstr(),
+            )?;
+            glyphs.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            glyphs.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            glyphs.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            let tiny = format(11.5)?;
+            tiny.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            tiny.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+            tiny.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let title = format(22.0)?;
             title.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             title.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -346,6 +403,9 @@ impl Canvas {
                 label,
                 item,
                 field,
+                hint,
+                glyphs,
+                tiny,
                 title,
                 bitmaps: HashMap::new(),
                 scale,
@@ -390,7 +450,7 @@ impl Canvas {
                 }
             }
         }
-        let mut img = icons::with_plate(&img, false);
+        let mut img = icon::finish(img);
         premultiply(&mut img);
         let bmp = upload(&self.ctx, img.w, img.h, &img.px)?;
         self.bitmaps.insert(key, bmp.clone());
@@ -514,29 +574,34 @@ impl Canvas {
                 l.tile.0 - 2.0 * pad,
                 (l.icon + 70.0 * s).min(l.tile.1 - pad),
             );
-            if v.folder.is_none() {
-                // The highlight slides: the old tile lets go while the new one takes it.
-                let mut lit = 0.0;
-                if first + n == v.focus {
-                    lit += v.glow.t;
-                }
-                if v.glow.from == Some(first + n) {
-                    lit += 1.0 - v.glow.t;
-                }
-                if lit > 0.0 {
-                    self.round(around, 20.0 * s, WHITE, 0.11 * lit)?;
-                    self.rim(around, 20.0 * s, 0.16 * lit)?;
-                }
-            }
             if let Some((target, Drop::Merge)) = v.drag.as_ref().and_then(|d| d.target)
                 && target == n
             {
                 self.round(around, 18.0 * s, WHITE, 0.34)?;
             }
             let size = l.icon;
-            let (x, y) = (t.left + (l.tile.0 - size) / 2.0, t.top + 14.0 * s);
+            let (x, y) = l.icon_at(n);
             let a = if faint { 0.25 } else { 1.0 };
+            if let Some(time) = v.jiggle {
+                // Each app shakes a little, out of step with the others, like on the iPhone.
+                let phase = (first + n) as f32 * 1.7;
+                let angle = 2.3 * (time * 36.0 + phase).sin();
+                let lift = 0.8 * s * (time * 29.0 + phase * 1.3).sin();
+                let centre = Vector2 {
+                    x: x + size / 2.0,
+                    y: y + size / 2.0,
+                };
+                unsafe {
+                    self.ctx.SetTransform(
+                        &(Matrix3x2::rotation_around(angle, centre)
+                            * Matrix3x2::translation(dx, lift)),
+                    );
+                }
+            }
             self.icon_of(tile, x, y, size, a)?;
+            if v.jiggle.is_some() && matches!(tile, Tile::App(_)) && !faint {
+                self.badge(l.badge_center(n))?;
+            }
             let name = rect(
                 t.left + 8.0 * s,
                 y + size + 8.0 * s,
@@ -555,13 +620,20 @@ impl Canvas {
                 && target == n
                 && mark != Drop::Merge
             {
+                // One bar for one place: the edge between two tiles is the same whether it is
+                // the end of the first or the start of the next.
                 let bar = 4.0 * s;
                 let at = if mark == Drop::Before {
-                    t.left + pad
+                    t.left
                 } else {
-                    t.right - pad - bar
+                    t.right
                 };
-                self.round(rect(at, y, bar, size), bar / 2.0, WHITE, 0.95)?;
+                self.round(rect(at - bar / 2.0, y, bar, size), bar / 2.0, WHITE, 0.95)?;
+            }
+            if v.jiggle.is_some() {
+                unsafe {
+                    self.ctx.SetTransform(&Matrix3x2::translation(dx, 0.0));
+                }
             }
         }
 
@@ -571,37 +643,132 @@ impl Canvas {
         Ok(())
     }
 
+    /// The round button of the edit mode: a minus on dark grey.
+    fn badge(&self, c: (f32, f32)) -> Result<()> {
+        let s = self.scale;
+        let r = 11.5 * s;
+        let disc = rect(c.0 - r, c.1 - r, 2.0 * r, 2.0 * r);
+        self.round(disc, r, [58, 58, 62], 0.96)?;
+        self.rim(disc, r, 0.4)?;
+        let brush = solid(&self.ctx, WHITE, 0.95)?;
+        unsafe {
+            self.ctx.DrawLine(
+                Vector2 {
+                    x: c.0 - 5.0 * s,
+                    y: c.1,
+                },
+                Vector2 {
+                    x: c.0 + 5.0 * s,
+                    y: c.1,
+                },
+                &brush,
+                2.2 * s,
+                None,
+            );
+        }
+        Ok(())
+    }
+
+    /// The line around the app in focus, close to its icon. It slides from the app it leaves
+    /// to the one it reaches.
+    fn highlight(&mut self, l: &Layout, v: &View, page: usize) -> Result<()> {
+        if v.folder.is_some() || v.jiggle.is_some() || v.menu.is_some() || v.drag.is_some() {
+            return Ok(());
+        }
+        let per = l.per_page();
+        let grow = 7.0 * self.scale;
+        let around = |slot: usize| {
+            (slot / per == page).then(|| {
+                let (x, y) = l.icon_at(slot % per);
+                rect(x - grow, y - grow, l.icon + 2.0 * grow, l.icon + 2.0 * grow)
+            })
+        };
+        let to = around(v.focus);
+        let from = v.glow.from.and_then(around);
+        let (r, a) = match (from, to) {
+            (Some(a), Some(b)) => {
+                let k = v.glow.t;
+                let mix = |p: f32, q: f32| p + (q - p) * k;
+                (
+                    D2D_RECT_F {
+                        left: mix(a.left, b.left),
+                        top: mix(a.top, b.top),
+                        right: mix(a.right, b.right),
+                        bottom: mix(a.bottom, b.bottom),
+                    },
+                    1.0,
+                )
+            }
+            (None, Some(b)) => (b, v.glow.t),
+            _ => return Ok(()),
+        };
+        let radius = l.icon * 0.225 + grow;
+        self.round(r, radius, WHITE, 0.06 * a)?;
+        self.rim(r, radius, 0.42 * a)?;
+        Ok(())
+    }
+
+    /// Loads, a few at a time, the icons of the pages next to the one on the screen, so that
+    /// turning the page does not wait for Windows. True while there is more to load.
+    pub fn preload(&mut self, ids: &[&str], size: usize, at_most: usize) -> bool {
+        let mut loaded = 0;
+        for id in ids {
+            if self.bitmaps.contains_key(&(id.to_string(), size)) {
+                continue;
+            }
+            if loaded == at_most {
+                return true;
+            }
+            let _ = self.bitmap(id, size);
+            loaded += 1;
+        }
+        false
+    }
+
     /// Everything but the app that was chosen goes dark, and the options open next to it.
     fn menu(&mut self, m: &MenuView, w: f32, h: f32) -> Result<()> {
         let s = self.scale;
-        let t = m.tile;
-        for r in [
-            rect(0.0, 0.0, w, t.top),
-            rect(0.0, t.bottom, w, h - t.bottom),
-            rect(0.0, t.top, t.left, t.bottom - t.top),
-            rect(t.right, t.top, w - t.right, t.bottom - t.top),
-        ] {
-            self.round(r, 0.0, [0, 0, 0], 0.55)?;
-        }
-        self.round(m.rect, 14.0 * s, [28, 28, 32], 0.92)?;
-        self.rim(m.rect, 14.0 * s, 0.25)?;
-        for (i, label) in m.labels.iter().enumerate() {
-            let r = rect(
-                m.rect.left + 6.0 * s,
-                m.rect.top + 6.0 * s + i as f32 * m.item_h,
-                m.rect.right - m.rect.left - 12.0 * s,
-                m.item_h,
-            );
-            if m.hover == Some(i) {
-                self.round(r, 9.0 * s, WHITE, 0.16)?;
+        // Everything goes dark; the app that was chosen is drawn again over it, sharp.
+        self.round(rect(0.0, 0.0, w, h), 0.0, [0, 0, 0], 0.65)?;
+        self.round(m.panel, 16.0 * s, [26, 26, 30], 0.94)?;
+        self.rim(m.panel, 16.0 * s, 0.22)?;
+        // What can lose the user's work is red (the colours are blue, green, red).
+        let danger = [112, 112, 255];
+        for (i, e) in m.entries.iter().enumerate() {
+            let hot = m.hover == Some(i);
+            let ink = if e.danger { danger } else { WHITE };
+            let glyph = e.glyph.to_string();
+            if e.quick {
+                self.round(e.at, 11.0 * s, WHITE, if hot { 0.17 } else { 0.07 })?;
+                let top = rect(
+                    e.at.left,
+                    e.at.top + 7.0 * s,
+                    e.at.right - e.at.left,
+                    28.0 * s,
+                );
+                self.text(&glyph, &self.glyphs, top, ink, 1.0)?;
+                let name = rect(
+                    e.at.left + 2.0 * s,
+                    e.at.top + 38.0 * s,
+                    e.at.right - e.at.left - 4.0 * s,
+                    18.0 * s,
+                );
+                self.text(e.label, &self.tiny, name, ink, 0.92)?;
+            } else {
+                if hot {
+                    self.round(e.at, 9.0 * s, WHITE, 0.15)?;
+                }
+                let h = e.at.bottom - e.at.top;
+                let icon = rect(e.at.left + 8.0 * s, e.at.top, 28.0 * s, h);
+                self.text(&glyph, &self.glyphs, icon, ink, 1.0)?;
+                let text = rect(
+                    e.at.left + 46.0 * s,
+                    e.at.top + (h - 20.0 * s) / 2.0,
+                    e.at.right - e.at.left - 54.0 * s,
+                    h,
+                );
+                self.text(e.label, &self.item, text, ink, 1.0)?;
             }
-            let text = rect(
-                r.left + 12.0 * s,
-                r.top + 9.0 * s,
-                r.right - r.left - 24.0 * s,
-                m.item_h,
-            );
-            self.text(label, &self.item, text, WHITE, 1.0)?;
         }
         Ok(())
     }
@@ -614,7 +781,8 @@ impl Canvas {
         let s = self.scale;
         for side in [-1i8, 1] {
             let there = if side < 0 { page > 0 } else { page + 1 < pages };
-            if !there {
+            // Only when the mouse comes near that edge.
+            if !there || (v.edge != Some(side) && v.arrow != Some(side)) {
                 continue;
             }
             let c = l.arrow_center(side, w);
@@ -656,16 +824,17 @@ impl Canvas {
         }
         let field = l.search;
         let radius = (field.bottom - field.top) / 2.0;
-        self.round(field, radius, [0, 0, 0], 0.16)?;
-        // The field always has the typing: it is lit, and brighter than the rest.
-        self.round(field, radius, WHITE, 0.14)?;
-        self.rim(field, radius, 0.7)?;
-        // The magnifier at the left, the text after it.
+        // Clear glass: the line and the fill let the screen behind show through.
+        const LINE: f32 = 0.42;
+        self.round(field, radius, [0, 0, 0], 0.08)?;
+        self.round(field, radius, WHITE, 0.07)?;
+        self.rim(field, radius, LINE)?;
+        // The magnifier stays at the left; it is as clear as the line, and a little more.
         let mid = (field.top + field.bottom) / 2.0;
         let lens = 7.0 * s;
         let (cx, cy) = (field.left + 22.0 * s, mid - 1.5 * s);
         unsafe {
-            let brush = solid(&self.ctx, WHITE, 0.8)?;
+            let brush = solid(&self.ctx, WHITE, LINE + 0.18)?;
             let ring = D2D1_ELLIPSE {
                 point: Vector2 { x: cx, y: cy },
                 radiusX: lens,
@@ -695,7 +864,8 @@ impl Canvas {
         );
         let mut caret_x = text.left;
         if v.query.is_empty() {
-            self.text("Pesquisar", &self.field, text, WHITE, 0.55)?;
+            // In the middle of the whole field, as clear as the line; it goes away when typing.
+            self.text("Pesquisar", &self.hint, field, WHITE, LINE + 0.05)?;
         } else {
             self.text(v.query, &self.field, text, WHITE, 1.0)?;
             let wide: Vec<u16> = v.query.encode_utf16().collect();
@@ -729,11 +899,26 @@ impl Canvas {
                 self.page_at(&l, v, sl.from, -dir * sl.t * w)?;
                 self.page_at(&l, v, page, dir * (1.0 - sl.t) * w)?;
             }
-            _ => self.page_at(&l, v, page, 0.0)?,
+            _ => {
+                self.page_at(&l, v, page, 0.0)?;
+                self.highlight(&l, v, page)?;
+            }
         }
         self.arrows(&l, v, w, page, v.tiles.len().div_ceil(per))?;
         if let Some(m) = &v.menu {
             self.menu(m, w, h)?;
+            if let Some(tile) = v.tiles.get(v.focus) {
+                let (x, y) = l.icon_at(v.focus % per);
+                self.icon_of(tile, x, y, l.icon, 1.0)?;
+                let t = l.tile_rect(v.focus % per);
+                let name = rect(
+                    t.left + 8.0 * s,
+                    y + l.icon + 8.0 * s,
+                    l.tile.0 - 16.0 * s,
+                    38.0 * s,
+                );
+                self.text(tile.name(), &self.label, name, WHITE, 1.0)?;
+            }
         }
 
         let pages = v.tiles.len().div_ceil(per);
