@@ -52,17 +52,19 @@ pub enum Page {
     Keys,
     Power,
     Dock,
+    Launchpad,
     About,
 }
 
 impl Page {
-    const ALL: [(Page, &'static str, char); 7] = [
+    const ALL: [(Page, &'static str, char); 8] = [
         (Page::General, "Geral", '\u{E713}'),
         (Page::Look, "Aparência", '\u{E790}'),
         (Page::Alerts, "Avisos", '\u{EA8F}'),
         (Page::Keys, "Atalhos", '\u{E765}'),
         (Page::Power, "Desempenho", '\u{EC4A}'),
         (Page::Dock, "Barra de tarefas", '\u{E90E}'),
+        (Page::Launchpad, "Launchpad", '\u{E71D}'),
         (Page::About, "Sobre", '\u{E946}'),
     ];
 
@@ -83,6 +85,7 @@ impl Page {
             Page::Keys => "Clique em um atalho e aperte as teclas novas.",
             Page::Power => "Quanto o Kraken gasta e onde economizar.",
             Page::Dock => "",
+            Page::Launchpad => "A tela cheia que abre com a tecla Windows.",
             Page::About => "Versões, novidades e registro de erros.",
         }
     }
@@ -685,6 +688,7 @@ impl App {
                 Page::Keys => self.keys(ui, &mut f),
                 Page::Power => self.power(ui, &mut f),
                 Page::Dock => self.dock(ui, &mut f),
+                Page::Launchpad => self.launchpad(ui, &mut f),
                 Page::About => self.about(ui, &mut f),
             },
         }
@@ -965,6 +969,110 @@ impl App {
         let c = &self.now.config;
         if let Some(s) = &mut self.sample {
             s.draw(ui, c, light, accent, scale, at, show);
+        }
+    }
+
+    fn launchpad(&mut self, ui: &mut Ui, f: &mut Flow) {
+        use config::{Hold, Names};
+        let l = &mut self.now.config.launchpad;
+        f.head(ui, "Grade");
+        let r = f.row(
+            ui,
+            "Tamanho dos ícones",
+            "Em relação ao que cabe no monitor",
+        );
+        ui.slider(
+            "lp-icone",
+            r,
+            config::Launchpad::ICON,
+            1.0,
+            "%",
+            &mut l.icon,
+        );
+        let mut cols = l.columns as f32;
+        let r = f.row(
+            ui,
+            "Apps por linha",
+            "0 deixa o Kraken escolher pelo monitor",
+        );
+        ui.slider(
+            "lp-colunas",
+            r,
+            (0.0, config::Launchpad::COLUMNS as f32),
+            1.0,
+            "",
+            &mut cols,
+        );
+        l.columns = cols as u32;
+        let mut rows = l.rows as f32;
+        let r = f.row(
+            ui,
+            "Linhas por página",
+            "0 deixa o Kraken escolher pelo monitor",
+        );
+        ui.slider(
+            "lp-linhas",
+            r,
+            (0.0, config::Launchpad::ROWS as f32),
+            1.0,
+            "",
+            &mut rows,
+        );
+        l.rows = rows as u32;
+        let r = f.row(ui, "Nome dos apps", "");
+        ui.choice(
+            "lp-nomes",
+            r,
+            &[
+                (Names::Focus, "Só no foco"),
+                (Names::Always, "Sempre"),
+                (Names::Never, "Nunca"),
+            ],
+            &mut l.names,
+        );
+        f.head(ui, "Visual");
+        let r = f.row(ui, "Escurecer o fundo", "Quanto o fundo desfocado escurece");
+        ui.slider("lp-veu", r, (0.0, 70.0), 1.0, "%", &mut l.veil);
+        let r = f.row(ui, "Animações", "Entrada da tela e troca de página");
+        ui.switch("lp-animacao", r, &mut l.animation);
+        let r = f.row(ui, "Setas para mudar de página", "Aparecem nas laterais");
+        ui.switch("lp-setas", r, &mut l.arrows);
+        f.head(ui, "Comportamento");
+        let r = f.row(ui, "Fechar ao abrir um app", "");
+        ui.switch("lp-fechar", r, &mut l.close_on_open);
+        let r = f.row(ui, "Segurar o botão esquerdo", "Sobre um app, sem mover");
+        ui.choice(
+            "lp-segurar",
+            r,
+            &[(Hold::Menu, "Abre o menu"), (Hold::Nothing, "Nada")],
+            &mut l.hold,
+        );
+        let r = f.row(ui, "Pastas", "Juntar apps arrastando um sobre o outro");
+        ui.switch("lp-pastas", r, &mut l.folders);
+        l.fix();
+        f.head(ui, "Listas");
+        let r = f.row(
+            ui,
+            "Apps escondidos",
+            "Volta a mostrar os que você escondeu",
+        );
+        let (_, go) = ui.button("lp-escondidos", r, "Mostrar todos");
+        if go {
+            let _ = std::fs::remove_file(kraken_core::log::data_dir().join("launchpad.ocultos"));
+        }
+        let r = f.row(ui, "Organização", "Ordem e pastas voltam ao alfabeto");
+        let (_, go) = ui.button("lp-ordem", r, "Desfazer");
+        if go {
+            let _ = std::fs::remove_file(kraken_core::log::data_dir().join("launchpad.arranjo"));
+        }
+        let r = f.row(
+            ui,
+            "Lista de apps",
+            "Lê tudo de novo do Windows na próxima abertura",
+        );
+        let (_, go) = ui.button("lp-lista", r, "Atualizar");
+        if go {
+            let _ = std::fs::remove_file(kraken_core::log::data_dir().join("launchpad.lista"));
         }
     }
 

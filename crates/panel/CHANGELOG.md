@@ -2,6 +2,11 @@
 
 O painel de configurações tem versão própria, separada da do Kraken.
 
+## 0.4.0 (2026-12-20)
+
+### Novo
+- Página "Launchpad" com as opções: tamanho dos ícones, apps por linha e por página, nome dos apps, fundo, animações, setas, pastas e as listas (mostrar escondidos, desfazer organização, atualizar lista).
+
 ## 0.3.0 (2026-12-18)
 
 ### Novo

@@ -14,12 +14,13 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use apps::App;
 use arrange::Slot;
+use kraken_core::config::{Config, Launchpad as Prefs};
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
 use kraken_dock::actions;
 use kraken_dock::glass::{Composer, Glass};
 use kraken_dock::gpu::Gpu;
-use view::{Canvas, Drag, Drop, FolderLayout, FolderView, Glow, Layout, Tile, View};
+use view::{Canvas, Drag, Drop, FolderLayout, FolderView, Glow, Layout, Slide, Tile, View};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -89,6 +90,10 @@ struct Open {
     /// The highlight: the tile it leaves, the one it goes to, and since when.
     glow: Cell<(Option<usize>, usize, std::time::Instant)>,
     caret: Cell<bool>,
+    /// The page the screen left, the one it shows, and since when.
+    turn: Cell<(usize, usize, std::time::Instant)>,
+    arrow: Option<i8>,
+    cfg: Prefs,
     size: (u32, u32),
     scale: f32,
     /// Drawn through a shared reference: what it shows borrows the rest of the state.
@@ -110,6 +115,8 @@ enum Source {
     Tile(usize),
     /// An app inside the open folder.
     Member(usize),
+    /// The empty background: a click closes, a drag to the side turns the page.
+    Page,
 }
 
 /// Moves of the mouse smaller than this (in units of 1.0 scale) are still a click.
@@ -126,6 +133,7 @@ const TIMER_GLOW: usize = 3;
 const TIMER_CARET: usize = 4;
 const CARET_MS: u32 = 530;
 const GLOW_MS: f32 = 150.0;
+const PAGE_MS: f32 = 280.0;
 const FADE_STEP_MS: u32 = 16;
 
 thread_local! {
@@ -355,8 +363,12 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
     if let Some(g) = &glass {
         let _ = g.place(0.0, 0.0, w as f32, h as f32, 0.0);
     }
+    let cfg = Config::load().launchpad;
     let apps = apps::installed();
-    let slots = arrange::load(&apps);
+    let mut slots = arrange::load(&apps);
+    if !cfg.folders {
+        slots = arrange::flatten(slots);
+    }
     let mut state = Open {
         apps,
         slots,
@@ -367,6 +379,9 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         shown: std::time::Instant::now(),
         glow: Cell::new((None, 0, std::time::Instant::now())),
         caret: Cell::new(true),
+        turn: Cell::new((0, 0, std::time::Instant::now())),
+        arrow: None,
+        cfg,
         focus: 0,
         size: (w, h),
         scale,
@@ -374,13 +389,15 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         glass,
     };
     state.draw()?;
-    state.fade(0.0);
+    state.fade(if state.cfg.animation { 0.0 } else { 1.0 });
     // Counted from here: drawing the first page took its time.
     state.shown = std::time::Instant::now();
     OPEN.with(|o| *o.borrow_mut() = Some(state));
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
-        SetTimer(Some(hwnd), TIMER_FADE, FADE_STEP_MS, None);
+        if OPEN.with(|o| o.borrow().as_ref().is_some_and(|s| s.cfg.animation)) {
+            SetTimer(Some(hwnd), TIMER_FADE, FADE_STEP_MS, None);
+        }
         SetTimer(Some(hwnd), TIMER_CARET, CARET_MS, None);
         take_front(hwnd);
         let _ = SetFocus(Some(hwnd));
@@ -403,7 +420,12 @@ fn close() {
 
 impl Open {
     fn layout(&self) -> Layout {
-        Layout::new(self.size.0 as f32, self.size.1 as f32, self.scale)
+        Layout::new(
+            self.size.0 as f32,
+            self.size.1 as f32,
+            self.scale,
+            &self.cfg,
+        )
     }
 
     /// How far the picture has come in (0 to 1) and shown so.
@@ -419,7 +441,9 @@ impl Open {
 
     /// The highlight is still sliding from one tile to the other.
     fn glowing(&self) -> bool {
-        self.glow.get().2.elapsed().as_secs_f32() * 1000.0 < GLOW_MS
+        self.cfg.animation
+            && (self.glow.get().2.elapsed().as_secs_f32() * 1000.0 < GLOW_MS
+                || self.turn.get().2.elapsed().as_secs_f32() * 1000.0 < PAGE_MS)
     }
 
     /// The mouse over a tile puts it in focus. True if the focus changed.
@@ -428,6 +452,11 @@ impl Open {
             return false;
         }
         let l = self.layout();
+        let over = l.arrow_at(x, y, self.size.0 as f32);
+        if over != self.arrow {
+            self.arrow = over;
+            return true;
+        }
         let per = l.per_page();
         let items = self.count();
         let first = self.focus.min(items.saturating_sub(1)) / per * per;
@@ -477,7 +506,23 @@ impl Open {
             (from, to, since) = (Some(to), focus, std::time::Instant::now());
             self.glow.set((from, to, since));
         }
-        let t = (since.elapsed().as_secs_f32() * 1000.0 / GLOW_MS).min(1.0);
+        let per = self.layout().per_page();
+        let at = focus / per;
+        let (mut left, mut now, mut began) = self.turn.get();
+        if now != at {
+            (left, now, began) = (now, at, std::time::Instant::now());
+            self.turn.set((left, now, began));
+        }
+        let slid = (began.elapsed().as_secs_f32() * 1000.0 / PAGE_MS).min(1.0);
+        let slide = (self.cfg.animation && slid < 1.0).then(|| Slide {
+            from: left,
+            t: 1.0 - (1.0 - slid).powi(3),
+        });
+        let t = if self.cfg.animation {
+            (since.elapsed().as_secs_f32() * 1000.0 / GLOW_MS).min(1.0)
+        } else {
+            1.0
+        };
         let glow = Glow {
             from: from.filter(|_| t < 1.0),
             t: 1.0 - (1.0 - t).powi(3),
@@ -496,7 +541,7 @@ impl Open {
                 focus: self.inside,
                 hole: self.press.as_ref().and_then(|p| match p.source {
                     Source::Member(m) => Some(m),
-                    Source::Tile(_) => None,
+                    Source::Tile(_) | Source::Page => None,
                 }),
             }),
             Slot::App(_) => None,
@@ -505,10 +550,11 @@ impl Open {
             let ghost = match p.source {
                 Source::Tile(i) => tiles.get(i).map(|t| clone_tile(t))?,
                 Source::Member(m) => Tile::App(&self.apps[*self.members().get(m)?]),
+                Source::Page => return None,
             };
             let from = match p.source {
                 Source::Tile(i) => Some(i),
-                Source::Member(_) => None,
+                Source::Member(_) | Source::Page => None,
             };
             Some(Drag {
                 ghost,
@@ -527,7 +573,10 @@ impl Open {
             query: &self.query,
             focus,
             glow,
+            slide,
+            arrow: self.arrow,
             caret: self.caret.get(),
+            cfg: &self.cfg,
             glass: self.glass.is_some(),
             drag,
             folder,
@@ -548,7 +597,7 @@ impl Open {
         }
         let fx = (x - (l.origin.0 + (n % l.cols) as f32 * l.tile.0)) / l.tile.0;
         let moving_folder = matches!(self.slots.get(from), Some(Slot::Folder(_)));
-        let mark = if moving_folder {
+        let mark = if moving_folder || !self.cfg.folders {
             if fx < 0.5 { Drop::Before } else { Drop::After }
         } else if slot == from {
             return None;
@@ -575,12 +624,12 @@ impl Open {
                 return false;
             };
             actions::ask_explorer(&format!(r"shell:AppsFolder\{}", app.id));
-            return true;
+            return self.cfg.close_on_open;
         }
         match self.slots.get(focus) {
             Some(&Slot::App(a)) => {
                 self.open_app(a);
-                true
+                self.cfg.close_on_open
             }
             Some(Slot::Folder(_)) => {
                 self.folder = Some(focus);
@@ -596,7 +645,7 @@ impl Open {
             return false;
         };
         self.open_app(a);
-        true
+        self.cfg.close_on_open
     }
 
     fn go_to(&mut self, focus: usize) {
@@ -704,6 +753,19 @@ impl Open {
         let per = l.per_page();
         let items = self.count();
         let first = self.focus.min(items.saturating_sub(1)) / per * per;
+        if self.cfg.arrows
+            && let Some(side) = l.arrow_at(x, y, self.size.0 as f32)
+        {
+            let there = if side < 0 {
+                first > 0
+            } else {
+                first + per < items
+            };
+            if there {
+                self.page(side as isize);
+                return false;
+            }
+        }
         if let Some(n) = l.tile_at(x, y).filter(|n| first + n < items) {
             self.focus = first + n;
             self.press = down.map(|p| Press {
@@ -716,8 +778,18 @@ impl Open {
             self.go_to(p * per);
             return false;
         }
-        // The empty part of the screen closes it, like in the other Launchpad.
-        let field = l.search;
+        // The empty part of the screen: a click closes it, like in the other Launchpad, and a
+        // drag to the side turns the page.
+        self.press = down.map(|p| Press {
+            source: Source::Page,
+            ..p
+        });
+        false
+    }
+
+    /// A click that began and ended on the empty background closes, but not on the search field.
+    fn empty_click(&self, x: f32, y: f32) -> bool {
+        let field = self.layout().search;
         !(x >= field.left && x <= field.right && y >= field.top && y <= field.bottom)
     }
 
@@ -728,7 +800,11 @@ impl Open {
             return;
         };
         p.at = (x, y);
-        if !p.dragging && !searching && (x - p.down.0).hypot(y - p.down.1) > DRAG * scale {
+        let background = matches!(p.source, Source::Page);
+        if !p.dragging
+            && (!searching || background)
+            && (x - p.down.0).hypot(y - p.down.1) > DRAG * scale
+        {
             p.dragging = true;
         }
     }
@@ -747,6 +823,8 @@ impl Open {
                     self.inside = i;
                     self.open_member()
                 }
+                // A click on the empty background closes, except on the search field.
+                Source::Page => self.empty_click(x, y),
             };
         }
         match p.source {
@@ -764,6 +842,12 @@ impl Open {
                     }
                 } else {
                     self.focus = self.focus.min(per * (self.count().div_ceil(per)));
+                }
+            }
+            Source::Page => {
+                let dx = x - p.down.0;
+                if dx.abs() > 60.0 * self.scale {
+                    self.page(if dx < 0.0 { 1 } else { -1 });
                 }
             }
             Source::Member(pos) => {

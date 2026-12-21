@@ -18,10 +18,11 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::core::Result;
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::apps::App;
 use crate::icon;
+use kraken_core::config::{Launchpad as Prefs, Names};
 
 const WHITE: [u8; 3] = [255, 255, 255];
 
@@ -40,7 +41,7 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn new(w: f32, h: f32, scale: f32) -> Self {
+    pub fn new(w: f32, h: f32, scale: f32, cfg: &Prefs) -> Self {
         let s = scale;
         let search_w = (280.0 * s).min(w * 0.8);
         let search = rect((w - search_w) / 2.0, 30.0 * s, search_w, 36.0 * s);
@@ -48,10 +49,16 @@ impl Layout {
         let bottom = h - 96.0 * s;
         // The icon follows the height of the monitor, so the same look fits a small screen and
         // a big one; the grid takes the room that is left.
-        let icon = (h * 0.058).clamp(40.0 * s, 96.0 * s);
-        let cols = ((w * 0.8 / (icon * 2.1)) as usize).clamp(3, 7);
+        let icon = (h * 0.058 * cfg.icon / 100.0).clamp(24.0 * s, 150.0 * s);
+        let cols = match cfg.columns {
+            0 => ((w * 0.8 / (icon * 2.1)) as usize).clamp(3, 7),
+            n => n as usize,
+        };
         let tile_w = (w * 0.8 / cols as f32).min(icon * 2.9);
-        let rows = (((bottom - top) / (icon + 70.0 * s)) as usize).clamp(1, 5);
+        let rows = match cfg.rows {
+            0 => (((bottom - top) / (icon + 70.0 * s)) as usize).clamp(1, 5),
+            n => n as usize,
+        };
         let tile_h = ((bottom - top) / rows as f32).min(icon * 1.3 + 70.0 * s);
         Layout {
             cols,
@@ -67,6 +74,23 @@ impl Layout {
 
     pub fn per_page(&self) -> usize {
         self.cols * self.rows
+    }
+
+    /// The middle of the arrow of a side (-1 left, 1 right).
+    pub fn arrow_center(&self, side: i8, w: f32) -> (f32, f32) {
+        let x = if side < 0 {
+            44.0 * self.scale
+        } else {
+            w - 44.0 * self.scale
+        };
+        (x, self.origin.1 + self.rows as f32 * self.tile.1 / 2.0)
+    }
+
+    pub fn arrow_at(&self, x: f32, y: f32, w: f32) -> Option<i8> {
+        [-1i8, 1].into_iter().find(|&side| {
+            let c = self.arrow_center(side, w);
+            (x - c.0).hypot(y - c.1) <= 30.0 * self.scale
+        })
     }
 
     /// The tile of position `n` inside its page.
@@ -231,13 +255,24 @@ pub struct Glow {
     pub t: f32,
 }
 
+/// A page is being turned: the one the screen leaves, and how far (0 to 1, eased) it has gone.
+#[derive(Clone, Copy)]
+pub struct Slide {
+    pub from: usize,
+    pub t: f32,
+}
+
 pub struct View<'a> {
     pub tiles: &'a [Tile<'a>],
     pub query: &'a str,
     pub focus: usize,
     pub glow: Glow,
+    pub slide: Option<Slide>,
+    /// The arrow the mouse is over (-1 left, 1 right).
+    pub arrow: Option<i8>,
     /// The caret of the search field is in its visible half of the blink.
     pub caret: bool,
+    pub cfg: &'a Prefs,
     pub glass: bool,
     pub drag: Option<Drag<'a>>,
     pub folder: Option<FolderView<'a>>,
@@ -440,12 +475,131 @@ impl Canvas {
         }
     }
 
+    /// One page of the grid, `dx` pixels to the side.
+    fn page_at(&mut self, l: &Layout, v: &View, page: usize, dx: f32) -> Result<()> {
+        let s = self.scale;
+        let per = l.per_page();
+        unsafe {
+            self.ctx.SetTransform(&Matrix3x2::translation(dx, 0.0));
+        }
+        let first = page * per;
+        let hole = v.drag.as_ref().and_then(|d| d.hole);
+        for n in 0..per {
+            let Some(tile) = v.tiles.get(first + n) else {
+                break;
+            };
+            let t = l.tile_rect(n);
+            let faint = hole == Some(first + n);
+            let pad = 6.0 * s;
+            let around = rect(
+                t.left + pad,
+                t.top + pad / 2.0,
+                l.tile.0 - 2.0 * pad,
+                (l.icon + 70.0 * s).min(l.tile.1 - pad),
+            );
+            if v.folder.is_none() {
+                // The highlight slides: the old tile lets go while the new one takes it.
+                let mut lit = 0.0;
+                if first + n == v.focus {
+                    lit += v.glow.t;
+                }
+                if v.glow.from == Some(first + n) {
+                    lit += 1.0 - v.glow.t;
+                }
+                if lit > 0.0 {
+                    self.round(around, 20.0 * s, WHITE, 0.11 * lit)?;
+                    self.rim(around, 20.0 * s, 0.16 * lit)?;
+                }
+            }
+            if let Some((target, Drop::Merge)) = v.drag.as_ref().and_then(|d| d.target)
+                && target == n
+            {
+                self.round(around, 18.0 * s, WHITE, 0.34)?;
+            }
+            let size = l.icon;
+            let (x, y) = (t.left + (l.tile.0 - size) / 2.0, t.top + 14.0 * s);
+            let a = if faint { 0.25 } else { 1.0 };
+            self.icon_of(tile, x, y, size, a)?;
+            let name = rect(
+                t.left + 8.0 * s,
+                y + size + 8.0 * s,
+                l.tile.0 - 16.0 * s,
+                38.0 * s,
+            );
+            let shown = match v.cfg.names {
+                Names::Always => true,
+                Names::Focus => first + n == v.focus,
+                Names::Never => false,
+            };
+            if shown {
+                self.text(tile.name(), &self.label, name, WHITE, a)?;
+            }
+            if let Some((target, mark)) = v.drag.as_ref().and_then(|d| d.target)
+                && target == n
+                && mark != Drop::Merge
+            {
+                let bar = 4.0 * s;
+                let at = if mark == Drop::Before {
+                    t.left + pad
+                } else {
+                    t.right - pad - bar
+                };
+                self.round(rect(at, y, bar, size), bar / 2.0, WHITE, 0.95)?;
+            }
+        }
+
+        unsafe {
+            self.ctx.SetTransform(&Matrix3x2::identity());
+        }
+        Ok(())
+    }
+
+    /// The arrows at the sides, for the pages that exist there.
+    fn arrows(&mut self, l: &Layout, v: &View, w: f32, page: usize, pages: usize) -> Result<()> {
+        if !v.cfg.arrows || v.folder.is_some() {
+            return Ok(());
+        }
+        let s = self.scale;
+        for side in [-1i8, 1] {
+            let there = if side < 0 { page > 0 } else { page + 1 < pages };
+            if !there {
+                continue;
+            }
+            let c = l.arrow_center(side, w);
+            let r = 22.0 * s;
+            let lit = if v.arrow == Some(side) { 1.0 } else { 0.0 };
+            let disc = rect(c.0 - r, c.1 - r, 2.0 * r, 2.0 * r);
+            self.round(disc, r, WHITE, 0.10 + 0.10 * lit)?;
+            self.rim(disc, r, 0.3 + 0.3 * lit)?;
+            let brush = solid(&self.ctx, WHITE, 0.9)?;
+            let (dx, dy) = (5.0 * s * side as f32, 9.0 * s);
+            unsafe {
+                for sign in [-1.0f32, 1.0] {
+                    self.ctx.DrawLine(
+                        Vector2 {
+                            x: c.0 + dx,
+                            y: c.1,
+                        },
+                        Vector2 {
+                            x: c.0 - dx,
+                            y: c.1 + sign * dy,
+                        },
+                        &brush,
+                        2.2 * s,
+                        None,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn paint(&mut self, w: f32, h: f32, v: &View) -> Result<()> {
-        let l = Layout::new(w, h, self.scale);
+        let l = Layout::new(w, h, self.scale, v.cfg);
         let s = self.scale;
         unsafe {
             // A light veil over the glass, so that white text reads on any wallpaper.
-            let veil = if v.glass { 0.12 } else { 0.82 };
+            let veil = if v.glass { v.cfg.veil / 100.0 } else { 0.82 };
             self.ctx.Clear(Some(&color([0, 0, 0], veil)));
         }
         let field = l.search;
@@ -516,64 +670,16 @@ impl Canvas {
 
         let per = l.per_page();
         let page = v.focus / per;
-        let first = page * per;
-        let hole = v.drag.as_ref().and_then(|d| d.hole);
-        for n in 0..per {
-            let Some(tile) = v.tiles.get(first + n) else {
-                break;
-            };
-            let t = l.tile_rect(n);
-            let faint = hole == Some(first + n);
-            let pad = 6.0 * s;
-            let around = rect(
-                t.left + pad,
-                t.top + pad / 2.0,
-                l.tile.0 - 2.0 * pad,
-                (l.icon + 70.0 * s).min(l.tile.1 - pad),
-            );
-            if v.folder.is_none() {
-                // The highlight slides: the old tile lets go while the new one takes it.
-                let mut lit = 0.0;
-                if first + n == v.focus {
-                    lit += v.glow.t;
-                }
-                if v.glow.from == Some(first + n) {
-                    lit += 1.0 - v.glow.t;
-                }
-                if lit > 0.0 {
-                    self.round(around, 20.0 * s, WHITE, 0.11 * lit)?;
-                    self.rim(around, 20.0 * s, 0.16 * lit)?;
-                }
+        match v.slide {
+            Some(sl) if sl.from != page => {
+                // Both pages move: the old one leaves while the new one comes in.
+                let dir = if page > sl.from { 1.0 } else { -1.0 };
+                self.page_at(&l, v, sl.from, -dir * sl.t * w)?;
+                self.page_at(&l, v, page, dir * (1.0 - sl.t) * w)?;
             }
-            if let Some((target, Drop::Merge)) = v.drag.as_ref().and_then(|d| d.target)
-                && target == n
-            {
-                self.round(around, 18.0 * s, WHITE, 0.34)?;
-            }
-            let size = l.icon;
-            let (x, y) = (t.left + (l.tile.0 - size) / 2.0, t.top + 14.0 * s);
-            let a = if faint { 0.25 } else { 1.0 };
-            self.icon_of(tile, x, y, size, a)?;
-            let name = rect(
-                t.left + 8.0 * s,
-                y + size + 8.0 * s,
-                l.tile.0 - 16.0 * s,
-                38.0 * s,
-            );
-            self.text(tile.name(), &self.label, name, WHITE, a)?;
-            if let Some((target, mark)) = v.drag.as_ref().and_then(|d| d.target)
-                && target == n
-                && mark != Drop::Merge
-            {
-                let bar = 4.0 * s;
-                let at = if mark == Drop::Before {
-                    t.left + pad
-                } else {
-                    t.right - pad - bar
-                };
-                self.round(rect(at, y, bar, size), bar / 2.0, WHITE, 0.95)?;
-            }
+            _ => self.page_at(&l, v, page, 0.0)?,
         }
+        self.arrows(&l, v, w, page, v.tiles.len().div_ceil(per))?;
 
         let pages = v.tiles.len().div_ceil(per);
         if pages > 1 {
@@ -687,7 +793,7 @@ mod tests {
     fn grid_fits_the_screen_and_hits_match() {
         for (w, h) in [(1920.0, 1080.0), (1366.0, 768.0), (3840.0, 2160.0)] {
             let scale = if w > 3000.0 { 2.0 } else { 1.0 };
-            let l = Layout::new(w, h, scale);
+            let l = Layout::new(w, h, scale, &Prefs::default());
             assert!(l.cols * l.rows >= 3);
             assert!(l.origin.0 >= 0.0);
             assert!(l.origin.1 + l.rows as f32 * l.tile.1 <= h);
@@ -738,7 +844,7 @@ mod tests {
 
     #[test]
     fn dots_are_found() {
-        let l = Layout::new(1920.0, 1080.0, 1.0);
+        let l = Layout::new(1920.0, 1080.0, 1.0, &Prefs::default());
         let gap = 24.0;
         let first = (1920.0 - gap * 2.0) / 2.0;
         assert_eq!(l.dot_at(first + gap, l.dots_y, 1920.0, 3), Some(1));

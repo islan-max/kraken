@@ -2,6 +2,14 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.6.0 (2026-12-20)
+
+### Novo
+- O nome do app só aparece no app em foco (dá para escolher "Sempre" ou "Nunca" no painel).
+- Setas nas laterais (só quando existe outra página daquele lado) e animação de deslizar ao trocar de página. Arrastar o fundo para o lado também troca de página.
+- Opções no painel: tamanho dos ícones, apps por linha, linhas por página, escurecer o fundo, animações, setas, fechar ao abrir, pastas.
+- As pastas ficam desligadas até a pessoa ligar nas opções; desligadas, os apps que estavam em pastas aparecem soltos (a organização guardada não é apagada).
+
 ## 0.5.1 (2026-12-20)
 
 ### Novo
