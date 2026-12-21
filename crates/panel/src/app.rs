@@ -115,6 +115,7 @@ enum Sub {
 enum Key {
     Panel,
     Show,
+    Power,
 }
 
 /// What the window has to do once the frame is over.
@@ -344,9 +345,13 @@ impl App {
         if key.is_some() && k.show_dock == key {
             k.show_dock = None;
         }
+        if key.is_some() && k.power == key {
+            k.power = None;
+        }
         match which {
             Key::Panel => k.panel = key,
             Key::Show => k.show_dock = key,
+            Key::Power => k.power = key,
         }
     }
 
@@ -863,6 +868,12 @@ impl App {
                 "Mostrar a barra de tarefas",
                 "Ela sobe por uns segundos na tela do mouse",
                 k.show_dock,
+            ),
+            (
+                Key::Power,
+                "Tela de energia",
+                "Suspender, hibernar, reiniciar e desligar",
+                k.power,
             ),
         ] {
             let on = self.recording == Some(which);
