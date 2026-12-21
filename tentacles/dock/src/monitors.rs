@@ -162,7 +162,7 @@ pub fn top_scale(m: HMONITOR) -> f32 {
 /// From the diagonal of the screen to how much bigger things are drawn.
 fn farther(inches: f32) -> f32 {
     const NEAR: (f32, f32) = (17.0, 1.125);
-    const FAR: (f32, f32) = (27.0, 1.3);
+    const FAR: (f32, f32) = (27.0, 1.17);
     let t = ((inches - NEAR.0) / (FAR.0 - NEAR.0)).clamp(0.0, 1.0);
     NEAR.1 + (FAR.1 - NEAR.1) * t
 }
@@ -244,9 +244,9 @@ mod tests {
     fn big_screens_get_a_bigger_bar() {
         assert_eq!(farther(0.0), 1.125);
         assert_eq!(farther(15.3), 1.125);
-        assert!(farther(24.0) > 1.2 && farther(24.0) < 1.3);
-        assert!((farther(27.1) - 1.3).abs() < 1e-5);
-        assert!((farther(65.0) - 1.3).abs() < 1e-5);
+        assert!(farther(24.0) > 1.14 && farther(24.0) < 1.17);
+        assert!((farther(27.1) - 1.17).abs() < 1e-5);
+        assert!((farther(65.0) - 1.17).abs() < 1e-5);
     }
 
     #[test]

@@ -2,15 +2,26 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
-## 1.4.2 (2026-12-18)
+## 1.6.1 (2026-12-20)
 
 ### Mudado
-- Nada muda para quem usa. `Gpu::trim` pede à placa que solte a memória de janelas já fechadas; a Central usa.
+- Nada muda para quem usa. O desenho ganhou um jeito de deslizar de lado, e `Gpu::trim` pede à placa que solte a memória de janelas já fechadas. A Central usa os dois.
 
-## 1.4.1 (2026-12-18)
+## 1.6.0 (2026-12-18)
+
+### Novo
+- Tela de energia: a tela inteira fica borrada e um cartão no meio oferece suspender, hibernar, reiniciar e desligar, um botão redondo para cada. Abre com Win+S (muda nas configurações) e pelo menu do botão do Windows. Esc, clique fora ou outra janela fecham; setas e Enter também funcionam. Reiniciar e desligar perguntam antes, porque um app pode ter trabalho sem salvar. Hibernar só aparece se o PC tem hibernação.
+- Exemplo `energia`, para ver a tela sem mexer no Kraken instalado.
+
+## 1.5.0 (2026-12-18)
+
+### Novo
+- O módulo de ícones em duas cores (`duo`) lê também a fonte de ícones do Kraken (Material Symbols Rounded, Apache 2.0, só os ícones usados: cerca de 20 KB). Os caracteres do Kraken ficam numa faixa própria, e o resto continua vindo do Segoe Fluent. As cópias da fonte ficam em `%LOCALAPPDATA%\Kraken\fonts`.
+
+## 1.4.1 (2026-12-17)
 
 ### Mudado
-- Nada muda para quem usa. O desenho ganhou um jeito de deslizar de lado, que a Central usa para subir pela direita.
+- A barra de cima e a ilha crescem menos em telas grandes (no máximo 17% acima da escala do Windows).
 
 ## 1.4.0 (2026-12-17)
 

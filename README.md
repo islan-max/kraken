@@ -10,8 +10,8 @@ Cada peça é um **tentáculo**: quando liga, desliga a peça nativa do Windows;
 
 | Parte | O que faz |
 | --- | --- |
-| [Barra de tarefas](tentacles/dock/CHANGELOG.md) | Apps abertos e fixados com onda no mouse, miniaturas e menu próprio, que também reinicia o app. Uma em cada monitor, e some quando uma janela precisa do espaço |
-| [Barra de cima](tentacles/topbar/CHANGELOG.md) | App em foco, Bluetooth, rede, som, tela, bateria e hora. Acompanha a cor da janela encostada nela |
+| [Barra de tarefas](tentacles/dock/CHANGELOG.md) | Apps abertos e fixados com onda no mouse, miniaturas e menu próprio, que também reinicia o app. Também traz a tela de energia (Win+S): suspender, hibernar, reiniciar e desligar com a tela borrada. Uma em cada monitor, e some quando uma janela precisa do espaço |
+| [Barra de cima](tentacles/topbar/CHANGELOG.md) | App em foco, Bluetooth, rede, som (parando o mouse: aparelho, volume e bateria do fone), tela, bateria e hora, mais avisos que só aparecem quando importam (microfone mudo, VPN, disco cheio, transmissão de tela e outros). Acompanha a cor da janela encostada nela |
 | [Ilha](tentacles/island/CHANGELOG.md) | Hora e clima, música, chamadas, notificações dos apps e avisos de volume, brilho, Bluetooth e bateria. Abre em páginas de música, calendário, clima e hardware |
 | [Central](tentacles/central/CHANGELOG.md) | Painel lateral na direita, aberto por Win + A, na tela onde está o mouse. Controles de Wi-Fi, Bluetooth, volume e saída de som, brilho, microfone, modo escuro, luz noturna, apps em segundo plano, histórico do copiado, modo de energia, manter acordado, projetar, capturar a tela e bloquear o PC. Notificações do Windows por app, com tirar uma, tirar o grupo e limpar tudo. Calendário do mês com os feriados nacionais, quando há poucas notificações |
 | [Launchpad](tentacles/launchpad/CHANGELOG.md) | Tela cheia com o fundo desfocado e os apps do menu Iniciar em páginas. A tecla **Windows** abre: já dá para digitar, o primeiro resultado fica em foco e o Enter abre |
@@ -37,6 +37,7 @@ Ele abre como administrador em todo logon. Para remover: `.\scripts\desinstalar.
 | **Win + A** | Abre e fecha a Central. Também fecha com Esc ou com um clique fora dela |
 | **Windows** (sozinha) | Abre e fecha o Launchpad, no lugar do menu Iniciar. Digite para pesquisar, setas mudam o foco, **Enter** abre e **Esc** fecha. Se o Kraken fechar, a tecla volta ao menu Iniciar |
 | **Win + Shift + I** | Abre as configurações. O botão direito num espaço vazio da barra de tarefas também abre |
+| **Win + S** | Abre a tela de energia: suspender, hibernar, reiniciar e desligar. O botão do Windows na barra de cima também abre |
 | **Ctrl + Alt + Shift + Esc** | Emergência: fecha o Kraken e devolve a barra do Windows |
 
 Com o Kraken aberto, o **Não perturbe** do Windows fica ligado: é assim que o balão some e a notificação aparece só na ilha. Ele volta ao normal quando o Kraken fecha.
@@ -59,4 +60,4 @@ O Kraken tem uma versão e cada tentáculo tem a sua. Toda mudança sobe a vers�
 
 ## Licença
 
-[MIT](LICENSE)
+[MIT](LICENSE). Os ícones da barra de cima são do [Material Symbols Rounded](https://github.com/google/material-design-icons) (Google, Apache 2.0).
