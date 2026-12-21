@@ -40,6 +40,13 @@ pub fn cache_path() -> PathBuf {
 
 /// Every app, in alphabetical order. From the file when it is there, else from Windows.
 pub fn installed() -> Vec<App> {
+    let hidden = crate::menu::hidden();
+    let mut apps = all();
+    apps.retain(|a| !hidden.contains(&a.id));
+    apps
+}
+
+fn all() -> Vec<App> {
     if let Some(apps) = read_cache() {
         return apps;
     }

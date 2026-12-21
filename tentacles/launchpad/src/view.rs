@@ -94,7 +94,7 @@ impl Layout {
     }
 
     /// The tile of position `n` inside its page.
-    fn tile_rect(&self, n: usize) -> D2D_RECT_F {
+    pub fn tile_rect(&self, n: usize) -> D2D_RECT_F {
         let (col, row) = (n % self.cols, n / self.cols);
         rect(
             self.origin.0 + col as f32 * self.tile.0,
@@ -262,6 +262,16 @@ pub struct Slide {
     pub t: f32,
 }
 
+/// The options of an app, open over the grid. The geometry is worked out by the Launchpad.
+pub struct MenuView {
+    /// The tile kept sharp (the others are dimmed).
+    pub tile: D2D_RECT_F,
+    pub rect: D2D_RECT_F,
+    pub item_h: f32,
+    pub labels: Vec<&'static str>,
+    pub hover: Option<usize>,
+}
+
 pub struct View<'a> {
     pub tiles: &'a [Tile<'a>],
     pub query: &'a str,
@@ -270,6 +280,7 @@ pub struct View<'a> {
     pub slide: Option<Slide>,
     /// The arrow the mouse is over (-1 left, 1 right).
     pub arrow: Option<i8>,
+    pub menu: Option<MenuView>,
     /// The caret of the search field is in its visible half of the blink.
     pub caret: bool,
     pub cfg: &'a Prefs,
@@ -283,6 +294,7 @@ pub struct Canvas {
     ctx: ID2D1DeviceContext,
     dw: IDWriteFactory,
     label: IDWriteTextFormat,
+    item: IDWriteTextFormat,
     field: IDWriteTextFormat,
     title: IDWriteTextFormat,
     bitmaps: HashMap<(String, usize), ID2D1Bitmap1>,
@@ -315,6 +327,10 @@ impl Canvas {
             label.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             label.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
             label.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            let item = format(15.0)?;
+            item.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            item.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+            item.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let field = format(17.0)?;
             field.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             field.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -328,6 +344,7 @@ impl Canvas {
                 ctx,
                 dw,
                 label,
+                item,
                 field,
                 title,
                 bitmaps: HashMap::new(),
@@ -554,6 +571,41 @@ impl Canvas {
         Ok(())
     }
 
+    /// Everything but the app that was chosen goes dark, and the options open next to it.
+    fn menu(&mut self, m: &MenuView, w: f32, h: f32) -> Result<()> {
+        let s = self.scale;
+        let t = m.tile;
+        for r in [
+            rect(0.0, 0.0, w, t.top),
+            rect(0.0, t.bottom, w, h - t.bottom),
+            rect(0.0, t.top, t.left, t.bottom - t.top),
+            rect(t.right, t.top, w - t.right, t.bottom - t.top),
+        ] {
+            self.round(r, 0.0, [0, 0, 0], 0.55)?;
+        }
+        self.round(m.rect, 14.0 * s, [28, 28, 32], 0.92)?;
+        self.rim(m.rect, 14.0 * s, 0.25)?;
+        for (i, label) in m.labels.iter().enumerate() {
+            let r = rect(
+                m.rect.left + 6.0 * s,
+                m.rect.top + 6.0 * s + i as f32 * m.item_h,
+                m.rect.right - m.rect.left - 12.0 * s,
+                m.item_h,
+            );
+            if m.hover == Some(i) {
+                self.round(r, 9.0 * s, WHITE, 0.16)?;
+            }
+            let text = rect(
+                r.left + 12.0 * s,
+                r.top + 9.0 * s,
+                r.right - r.left - 24.0 * s,
+                m.item_h,
+            );
+            self.text(label, &self.item, text, WHITE, 1.0)?;
+        }
+        Ok(())
+    }
+
     /// The arrows at the sides, for the pages that exist there.
     fn arrows(&mut self, l: &Layout, v: &View, w: f32, page: usize, pages: usize) -> Result<()> {
         if !v.cfg.arrows || v.folder.is_some() {
@@ -680,6 +732,9 @@ impl Canvas {
             _ => self.page_at(&l, v, page, 0.0)?,
         }
         self.arrows(&l, v, w, page, v.tiles.len().div_ceil(per))?;
+        if let Some(m) = &v.menu {
+            self.menu(m, w, h)?;
+        }
 
         let pages = v.tiles.len().div_ceil(per);
         if pages > 1 {

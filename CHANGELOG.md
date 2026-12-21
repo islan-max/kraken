@@ -12,7 +12,7 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
 
 ## 0.22.0-alpha (2026-12-20)
-- Launchpad 0.6.0: nome do app só no foco, setas e animação para trocar de página, arrastar o fundo para o lado vira a página, pastas viram opção (desligadas por padrão) e tudo isso tem página própria no painel.
+- Launchpad 0.6.0: menu de opções do app (botão direito ou segurar), nome do app só no foco, setas e animação para trocar de página, arrastar o fundo para o lado vira a página, pastas viram opção (desligadas por padrão) e tudo isso tem página própria no painel.
 - Painel 0.4.0: página "Launchpad" com todas as opções.
 
 ## 0.21.1-alpha (2026-12-20)

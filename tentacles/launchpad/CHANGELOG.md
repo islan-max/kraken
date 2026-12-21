@@ -7,6 +7,7 @@ O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe 
 ### Novo
 - O nome do app só aparece no app em foco (dá para escolher "Sempre" ou "Nunca" no painel).
 - Setas nas laterais (só quando existe outra página daquele lado) e animação de deslizar ao trocar de página. Arrastar o fundo para o lado também troca de página.
+- Botão direito (ou segurar o esquerdo, sem mexer) abre as opções do app: Abrir, Abrir como administrador, Abrir local do arquivo e Copiar caminho (quando o Windows informa o arquivo), Esconder da lista e Desinstalar. O app escolhido fica nítido e o resto escurece. Segurar pode ser desligado no painel.
 - Opções no painel: tamanho dos ícones, apps por linha, linhas por página, escurecer o fundo, animações, setas, fechar ao abrir, pastas.
 - As pastas ficam desligadas até a pessoa ligar nas opções; desligadas, os apps que estavam em pastas aparecem soltos (a organização guardada não é apagada).
 

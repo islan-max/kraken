@@ -7,6 +7,7 @@ mod apps;
 mod arrange;
 mod ears;
 mod icon;
+mod menu;
 mod view;
 
 use std::cell::{Cell, RefCell};
@@ -14,13 +15,15 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use apps::App;
 use arrange::Slot;
-use kraken_core::config::{Config, Launchpad as Prefs};
+use kraken_core::config::{Config, Hold, Launchpad as Prefs};
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
 use kraken_dock::actions;
 use kraken_dock::glass::{Composer, Glass};
 use kraken_dock::gpu::Gpu;
-use view::{Canvas, Drag, Drop, FolderLayout, FolderView, Glow, Layout, Slide, Tile, View};
+use view::{
+    Canvas, Drag, Drop, FolderLayout, FolderView, Glow, Layout, MenuView, Slide, Tile, View,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -93,6 +96,7 @@ struct Open {
     /// The page the screen left, the one it shows, and since when.
     turn: Cell<(usize, usize, std::time::Instant)>,
     arrow: Option<i8>,
+    menu: Option<Menu>,
     cfg: Prefs,
     size: (u32, u32),
     scale: f32,
@@ -107,6 +111,14 @@ struct Press {
     down: (f32, f32),
     at: (f32, f32),
     dragging: bool,
+}
+
+/// The options of the app in slot `slot`, open.
+struct Menu {
+    slot: usize,
+    id: String,
+    items: Vec<menu::Item>,
+    hover: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -124,6 +136,8 @@ const DRAG: f32 = 8.0;
 /// The drag waits this long at the edge of the screen before it turns the page.
 const FLIP_MS: u32 = 650;
 const TIMER_FLIP: usize = 1;
+const TIMER_HOLD: usize = 5;
+const HOLD_MS: u32 = 550;
 /// The picture comes in over this long, drawn by the card; the timer only runs meanwhile.
 const TIMER_FADE: usize = 2;
 const FADE_MS: f32 = 180.0;
@@ -381,6 +395,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         caret: Cell::new(true),
         turn: Cell::new((0, 0, std::time::Instant::now())),
         arrow: None,
+        menu: None,
         cfg,
         focus: 0,
         size: (w, h),
@@ -448,6 +463,14 @@ impl Open {
 
     /// The mouse over a tile puts it in focus. True if the focus changed.
     fn hover(&mut self, x: f32, y: f32) -> bool {
+        if self.menu.is_some() {
+            let over = self.menu_item_at(x, y);
+            let changed = self.menu.as_ref().is_some_and(|m| m.hover != over);
+            if let Some(m) = self.menu.as_mut() {
+                m.hover = over;
+            }
+            return changed;
+        }
         if self.folder.is_some() {
             return false;
         }
@@ -575,6 +598,7 @@ impl Open {
             glow,
             slide,
             arrow: self.arrow,
+            menu: self.menu_view(),
             caret: self.caret.get(),
             cfg: &self.cfg,
             glass: self.glass.is_some(),
@@ -609,6 +633,86 @@ impl Open {
             Drop::Merge
         };
         (slot != from).then_some((slot, mark))
+    }
+
+    /// Opens the options of the app in the slot, next to its tile.
+    fn open_menu(&mut self, slot: usize) {
+        let Some(&Slot::App(a)) = self.slots.get(slot) else {
+            return;
+        };
+        let id = self.apps[a].id.clone();
+        self.focus = slot;
+        self.menu = Some(Menu {
+            slot,
+            items: menu::items_for(&id),
+            id,
+            hover: None,
+        });
+        self.press = None;
+    }
+
+    /// Where the menu is: right of the tile if it fits, else left; inside the screen.
+    fn menu_geometry(
+        &self,
+        m: &Menu,
+    ) -> (windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, f32) {
+        let l = self.layout();
+        let s = self.scale;
+        let tile = l.tile_rect(m.slot % l.per_page());
+        let item_h = 38.0 * s;
+        let (w, h) = (270.0 * s, m.items.len() as f32 * item_h + 12.0 * s);
+        let (sw, sh) = (self.size.0 as f32, self.size.1 as f32);
+        let left = if tile.right + w + 8.0 * s < sw {
+            tile.right
+        } else {
+            (tile.left - w - 8.0 * s).max(8.0 * s)
+        };
+        let top = (tile.top + 14.0 * s).min(sh - h - 8.0 * s).max(8.0 * s);
+        (kraken_dock::gpu::rect(left, top, w, h), item_h)
+    }
+
+    fn menu_view(&self) -> Option<MenuView> {
+        let m = self.menu.as_ref()?;
+        let l = self.layout();
+        let t = l.tile_rect(m.slot % l.per_page());
+        let pad = 6.0 * self.scale;
+        let (rect, item_h) = self.menu_geometry(m);
+        Some(MenuView {
+            tile: kraken_dock::gpu::rect(
+                t.left + pad,
+                t.top + pad / 2.0,
+                l.tile.0 - 2.0 * pad,
+                (l.icon + 70.0 * self.scale).min(l.tile.1 - pad),
+            ),
+            rect,
+            item_h,
+            labels: m.items.iter().map(|i| i.label()).collect(),
+            hover: m.hover,
+        })
+    }
+
+    /// The item under the point, if the menu is there.
+    fn menu_item_at(&self, x: f32, y: f32) -> Option<usize> {
+        let m = self.menu.as_ref()?;
+        let (r, item_h) = self.menu_geometry(m);
+        if x < r.left || x > r.right || y < r.top + 6.0 * self.scale {
+            return None;
+        }
+        let i = ((y - r.top - 6.0 * self.scale) / item_h) as usize;
+        (i < m.items.len()).then_some(i)
+    }
+
+    /// A click while the options are open: on an item it runs, anywhere else it closes them.
+    /// True if the Launchpad should close.
+    fn menu_click(&mut self, x: f32, y: f32) -> bool {
+        let item = self.menu_item_at(x, y);
+        let Some(m) = self.menu.take() else {
+            return false;
+        };
+        match item {
+            Some(i) => menu::run(m.items[i], &m.id),
+            None => false,
+        }
     }
 
     fn open_app(&self, app: usize) {
@@ -654,6 +758,23 @@ impl Open {
 
     fn key(&mut self, key: VIRTUAL_KEY) -> bool {
         self.caret.set(true);
+        if let Some(m) = self.menu.as_mut() {
+            let last = m.items.len() - 1;
+            match key {
+                VK_ESCAPE => self.menu = None,
+                VK_UP => m.hover = Some(m.hover.map_or(last, |h| h.saturating_sub(1))),
+                VK_DOWN => m.hover = Some(m.hover.map_or(0, |h| (h + 1).min(last))),
+                VK_RETURN => {
+                    if let Some(i) = m.hover {
+                        let (item, id) = (m.items[i], m.id.clone());
+                        self.menu = None;
+                        return menu::run(item, &id);
+                    }
+                }
+                _ => {}
+            }
+            return false;
+        }
         if self.folder.is_some() {
             let cols = self.folder_layout().cols();
             let per = self.folder_layout().per_page();
@@ -729,6 +850,9 @@ impl Open {
     }
 
     fn press_at(&mut self, x: f32, y: f32) -> bool {
+        if self.menu.is_some() {
+            return self.menu_click(x, y);
+        }
         let down = Some(Press {
             source: Source::Tile(0),
             down: (x, y),
@@ -1010,6 +1134,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let (x, y) = point(lp);
             unsafe { SetCapture(hwnd) };
             act(|s| s.press_at(x, y));
+            let hold = OPEN.with(|o| {
+                o.borrow().as_ref().is_some_and(|s| {
+                    s.cfg.hold == Hold::Menu
+                        && s.press
+                            .as_ref()
+                            .is_some_and(|p| matches!(p.source, Source::Tile(_)))
+                })
+            });
+            if hold {
+                unsafe { SetTimer(Some(hwnd), TIMER_HOLD, HOLD_MS, None) };
+            }
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {
@@ -1045,11 +1180,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return LRESULT(0);
         }
+        WM_RBUTTONUP => {
+            let (x, y) = point(lp);
+            act(|s| {
+                if s.menu.is_some() {
+                    s.menu = None;
+                } else if s.folder.is_none() && !s.searching() {
+                    let l = s.layout();
+                    let per = l.per_page();
+                    let first = s.focus.min(s.count().saturating_sub(1)) / per * per;
+                    if let Some(n) = l.tile_at(x, y).filter(|n| first + n < s.count()) {
+                        s.open_menu(first + n);
+                    }
+                }
+                false
+            });
+            return LRESULT(0);
+        }
+        WM_TIMER if wp.0 == TIMER_HOLD => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_HOLD);
+            }
+            act(|s| {
+                let held = s.press.as_ref().and_then(|p| match p.source {
+                    Source::Tile(i) if !p.dragging => Some(i),
+                    _ => None,
+                });
+                if let Some(i) = held
+                    && !s.searching()
+                    && s.folder.is_none()
+                {
+                    s.open_menu(i);
+                }
+                false
+            });
+            return LRESULT(0);
+        }
         WM_LBUTTONUP => {
             let (x, y) = point(lp);
             unsafe {
                 let _ = ReleaseCapture();
                 let _ = KillTimer(Some(hwnd), TIMER_FLIP);
+                let _ = KillTimer(Some(hwnd), TIMER_HOLD);
             }
             act(|s| s.released(x, y));
             return LRESULT(0);
