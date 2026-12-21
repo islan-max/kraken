@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/head", "crates/core", "crates/panel", "crates/watcher", "tentacles/dock", "tentacles/topbar", "tentacles/island", "tentacles/launchpad"]
 
 [workspace.package]
-version = "0.13.0-alpha"
+version = "0.18.0-alpha"
 edition = "2024"
 license = "MIT"
 
@@ -68,6 +68,7 @@ windows = { version = "0.101", features = [
     "Devices_Geolocation",
     "Devices_Radios",
     "Foundation",
+    "Devices_Power",
     "Foundation_Collections",
     "Foundation_Numerics",
     "Graphics_Effects",
@@ -79,6 +80,8 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_Imaging",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
+    "Win32_System_SecurityCenter",
+    "Win32_Networking_WinSock",
     "Win32_System_Performance",
     "Win32_UI_Input",
     "System",

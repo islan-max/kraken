@@ -1,0 +1,6 @@
+Material Symbols Rounded
+Copyright Google LLC. Licença Apache 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Origem: https://github.com/google/material-design-icons (variablefont/MaterialSymbolsRounded)
+
+Os arquivos kraken-icons.ttf e kraken-icons-fill.ttf são cortes dessa fonte: só os ícones que o
+Kraken usa, com espessura 450 e tamanho óptico 20 (contorno e preenchido). Nenhum desenho foi alterado.

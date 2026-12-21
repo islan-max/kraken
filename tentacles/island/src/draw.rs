@@ -8,6 +8,7 @@ use std::mem::ManuallyDrop;
 use kraken_core::win::WideStr;
 use kraken_dock::duo::{Duo, Glyphs};
 use kraken_dock::gpu::{self, Gpu, Sticks, WindowTarget, color, rect, solid};
+use kraken_topbar::alerts::Tone;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
@@ -85,9 +86,11 @@ pub fn shape(s: &Scene) -> Shape {
             Alert::Copied(_) | Alert::Saved(_) => pill(290.0, 54.0),
             Alert::Message(_) => pill(346.0, 54.0),
             Alert::Device { .. } => pill(250.0, 36.0),
-            Alert::Caps(_) | Alert::Mic(_) | Alert::Power { .. } | Alert::Low(_) => {
-                pill(210.0, 36.0)
-            }
+            Alert::Caps(_)
+            | Alert::Mic(_)
+            | Alert::Power { .. }
+            | Alert::Low(_)
+            | Alert::Notice { .. } => pill(210.0, 36.0),
         },
         // All the same, so that the mouse stays inside when the page changes.
         Scene::Open(_) => card(346.0, 176.0),
@@ -732,6 +735,16 @@ impl Canvas {
                     ('\u{F781}', RED, "Desligado")
                 };
                 self.line(glyph, ink, "Microfone", state, g)
+            }
+            Alert::Notice { kind, on } => {
+                let (name, state) = kind.words(*on);
+                let ink = match (on, kind.tone()) {
+                    (false, _) => GREY,
+                    (_, Tone::Problem) => RED,
+                    (_, Tone::Attention) => AMBER,
+                    (_, Tone::Plain) => WHITE,
+                };
+                self.line(kind.glyph(), ink, name, state, g)
             }
             Alert::Power { plugged, percent } => {
                 let (glyph, name) = if *plugged {
