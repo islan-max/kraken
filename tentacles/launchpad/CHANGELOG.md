@@ -2,6 +2,11 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.4.1 (2026-12-20)
+
+### Mudado
+- Visual mais perto do MyDockFinder: 7 colunas com mais espaço entre os apps, campo de pesquisa menor e mais discreto, e fundo menos escuro.
+
 ## 0.4.0 (2026-12-18)
 
 ### Novo

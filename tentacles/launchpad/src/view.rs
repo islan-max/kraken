@@ -41,14 +41,14 @@ pub struct Layout {
 impl Layout {
     pub fn new(w: f32, h: f32, scale: f32) -> Self {
         let s = scale;
-        let search_w = (380.0 * s).min(w * 0.8);
-        let search = rect((w - search_w) / 2.0, 52.0 * s, search_w, 38.0 * s);
-        let top = 140.0 * s;
+        let search_w = (260.0 * s).min(w * 0.8);
+        let search = rect((w - search_w) / 2.0, 26.0 * s, search_w, 30.0 * s);
+        let top = 104.0 * s;
         let bottom = h - 96.0 * s;
-        let cols = ((w * 0.8 / (150.0 * s)) as usize).clamp(3, 8);
-        let tile_w = (w * 0.8 / cols as f32).min(210.0 * s);
+        let cols = ((w * 0.8 / (150.0 * s)) as usize).clamp(3, 7);
+        let tile_w = (w * 0.8 / cols as f32).min(260.0 * s);
         let rows = (((bottom - top) / (148.0 * s)) as usize).clamp(1, 5);
-        let tile_h = ((bottom - top) / rows as f32).min(170.0 * s);
+        let tile_h = ((bottom - top) / rows as f32).min(200.0 * s);
         Layout {
             cols,
             rows,
@@ -397,12 +397,12 @@ impl Canvas {
         let s = self.scale;
         unsafe {
             // A light veil over the glass, so that white text reads on any wallpaper.
-            let veil = if v.glass { 0.28 } else { 0.82 };
+            let veil = if v.glass { 0.12 } else { 0.82 };
             self.ctx.Clear(Some(&color([0, 0, 0], veil)));
         }
         let field = l.search;
         let radius = (field.bottom - field.top) / 2.0;
-        self.round(field, radius, WHITE, 0.16)?;
+        self.round(field, radius, WHITE, 0.10)?;
         if v.query.is_empty() {
             self.text("Pesquisar", &self.field, field, WHITE, 0.6)?;
         } else {
