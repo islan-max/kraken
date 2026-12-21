@@ -85,6 +85,8 @@ const LIVE_MS: u32 = 33;
 const LINE_MS: u64 = 250;
 /// The mouse has to stay this long: passing by does not open it.
 const HOVER_MS: u32 = 160;
+/// The same notice is not announced again before this long (ten minutes).
+const NOTICE_AGAIN_MS: u64 = 600_000;
 const LEAVE_MS: u32 = 240;
 /// Programs copy in several steps.
 const COPIED_MS: u32 = 70;
@@ -139,6 +141,11 @@ pub enum Alert {
         percent: u8,
     },
     Low(u8),
+    /// One of the small notices of the bar lit up (or went out).
+    Notice {
+        kind: kraken_topbar::alerts::Kind,
+        on: bool,
+    },
     /// A notification of some app.
     Message(Note),
 }
@@ -148,6 +155,7 @@ impl Alert {
         match self {
             Alert::Volume { .. } | Alert::Brightness(_) => 1500,
             Alert::Caps(_) | Alert::Mic(_) => 1400,
+            Alert::Notice { .. } => 3500,
             Alert::Copied(Copied::Link(_) | Copied::Picture(_)) => 3200,
             Alert::Copied(_) => 1900,
             Alert::Device { .. } | Alert::Saved(_) => 4000,
@@ -258,6 +266,12 @@ struct State {
     brightness: Option<u32>,
     plugged_at: Instant,
     caps: bool,
+    /// The small notices at the last look, and when each one was last announced: the same one
+    /// coming and going is told once in a while, not every time.
+    notices: Option<kraken_topbar::alerts::Set>,
+    /// The forecast said rain at the last look.
+    rain: bool,
+    announced: [u64; kraken_topbar::alerts::ALL.len()],
     accent: [u8; 3],
 
     // The mouse.
@@ -368,6 +382,9 @@ impl Tentacle for Island {
             brightness: None,
             plugged_at: now,
             caps: caps_on(),
+            notices: None,
+            rain: false,
+            announced: [0; kraken_topbar::alerts::ALL.len()],
             accent: accent(),
             open: None,
             last_page: Page::Calendar,
@@ -1318,10 +1335,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_WEATHER => {
             let worked = wp.0 == 1;
-            with_state(|st| {
+            let tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+            let rain = with_state(|st| {
                 st.weather = weather::now();
                 wake(st);
+                // Only a look that worked says anything about the rain.
+                let now = match (&st.weather, worked) {
+                    (Some(w), true) => w.rain_soon,
+                    _ => st.rain,
+                };
+                let was = std::mem::replace(&mut st.rain, now);
+                let slot = kraken_topbar::alerts::Kind::Rain.number();
+                let first =
+                    was != now && now && tick.saturating_sub(st.announced[slot]) > NOTICE_AGAIN_MS;
+                if first {
+                    st.announced[slot] = tick;
+                }
+                (now, first)
             });
+            if let Some((now, first)) = rain {
+                status::tell_rain(now);
+                if first {
+                    show_alert(Alert::Notice {
+                        kind: kraken_topbar::alerts::Kind::Rain,
+                        on: true,
+                    });
+                }
+            }
             let next = if worked { WEATHER_MS } else { WEATHER_AGAIN_MS };
             unsafe { SetTimer(Some(hwnd), TIMER_WEATHER, next, None) };
             return LRESULT(0);
@@ -1332,6 +1372,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     Alert::Message(n) => show_note(n),
                     a => show_alert(a),
                 }
+            }
+            return LRESULT(0);
+        }
+        status::WM_ALERTS_READ => {
+            let now = kraken_topbar::alerts::Set::from_bits(wp.0);
+            let tick = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+            let news = with_state(|st| {
+                // The first look only learns what is already there.
+                let Some(old) = st.notices.replace(now) else {
+                    return Vec::new();
+                };
+                let mut out = Vec::new();
+                for k in kraken_topbar::alerts::ALL {
+                    // The microphone has its own notice, and the rain comes from here.
+                    let (was, is) = (old.has(k), now.has(k));
+                    if was == is || k == kraken_topbar::alerts::Kind::Mic {
+                        continue;
+                    }
+                    if is && tick.saturating_sub(st.announced[k.number()]) > NOTICE_AGAIN_MS
+                        || !is && k.tells_when_gone()
+                    {
+                        if is {
+                            st.announced[k.number()] = tick;
+                        }
+                        out.push(Alert::Notice { kind: k, on: is });
+                    }
+                }
+                out
+            });
+            for a in news.unwrap_or_default().into_iter().take(1) {
+                show_alert(a);
             }
             return LRESULT(0);
         }
@@ -1449,6 +1520,7 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
         wind: 13,
         code: 63,
         day: true,
+        rain_soon: true,
     };
     let lit = HashMap::new();
     let device = |on, battery| Alert::Device {
@@ -1500,6 +1572,13 @@ pub fn samples(scale: f32) -> windows::core::Result<Vec<Sample>> {
         ),
         (Scene::Alert(Alert::Copied(Copied::Hidden)), None),
         (Scene::Alert(Alert::Caps(true)), None),
+        (
+            Scene::Alert(Alert::Notice {
+                kind: kraken_topbar::alerts::Kind::Disk,
+                on: true,
+            }),
+            None,
+        ),
         (Scene::Alert(Alert::Mic(false)), None),
         (
             Scene::Alert(Alert::Power {
