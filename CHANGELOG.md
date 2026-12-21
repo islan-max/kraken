@@ -4,26 +4,50 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Ilha | 0.4.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
+| Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Launchpad | 0.4.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
-| Barra de cima | 0.4.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.4.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
-| Painel | 0.2.5 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+| Barra de cima | 0.9.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
+| Barra de tarefas | 1.6.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Painel | 0.3.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
 
-## 0.15.0-alpha (2026-12-18)
+## 0.20.0-alpha (2026-12-20)
 - Launchpad 0.4.0: a tela entra suavemente, esmaecendo e subindo um pouco.
 
-## 0.14.1-alpha (2026-12-18)
-- Launchpad 0.3.1: pasta com muitos apps ou em tela baixa passa a ter páginas, e o painel não sai mais da tela.
+## 0.19.0-alpha (2026-12-20)
+- Launchpad 0.3.1: dá para arrastar os apps para mudar a ordem, juntar dois apps numa pasta e virar a página arrastando até a borda; pasta grande ganha páginas e o painel cabe na tela. A organização fica guardada.
 
-## 0.14.0-alpha (2026-12-18)
-- Launchpad 0.3.0: dá para arrastar os apps para mudar a ordem, juntar dois apps numa pasta e virar a página arrastando até a borda. A organização fica guardada.
-
-## 0.13.0-alpha (2026-12-18)
+## 0.18.0-alpha (2026-12-20)
 - Launchpad 0.2.0: mostra também os apps da Loja, com os nomes em português, e guarda a lista num arquivo para abrir mais rápido.
 
-## 0.12.0-alpha (2026-12-18)
+## 0.17.0-alpha (2026-12-20)
+- Junta a `develop` (Launchpad 0.1.0) com a barra de cima nova: a barra de cima 0.9.0 e a ilha 0.6.0 passam a ir na versão instalada. A 0.19.0 da Central saiu de uma `develop` anterior a elas.
+
+## 0.16.0-alpha (2026-12-18)
+- Barra de tarefas 1.6.0: tela de energia (suspender, hibernar, reiniciar e desligar) com a tela borrada e um cartão no meio, aberta por Win+S.
+- Barra de cima 0.9.0: o menu do botão do Windows ganhou "Tela de energia".
+- Painel 0.3.0: atalho da tela de energia nas configurações de teclas.
+
+## 0.15.0-alpha (2026-12-18)
+- Barra de cima 0.8.0: ícones novos, mais arredondados (Material Symbols Rounded); Bluetooth conectado ganha a cor de destaque no lugar do pontinho; bateria em 7 níveis.
+- Barra de tarefas 1.5.0: o módulo de ícones compartilhado passou a ler também a fonte de ícones do Kraken, além da do Windows.
+
+## 0.14.1-alpha (2026-12-18)
+- Barra de cima 0.7.1: a dica ao parar o mouse passou a aparecer de verdade; o som mostra aparelho, volume e bateria do fone, e o número da bateria saiu da barra.
+
+## 0.14.0-alpha (2026-12-18)
+- Barra de cima 0.7.0: a bateria do fone Bluetooth aparece ao lado do som.
+
+## 0.13.0-alpha (2026-12-17)
+- Barra de cima 0.6.0: parando o mouse na bateria, aparece quanto falta para ela acabar ou para carregar; aviso de chuva.
+- Ilha 0.6.0: o clima olha a próxima hora e avisa quando vem chuva.
+
+## 0.12.0-alpha (2026-12-17)
+- Barra de cima 0.5.0: menor que na 0.11 e com ícones menores; o Wi-Fi mostra quando está sem internet; o som mostra a saída (fone ou TV); avisos novos que só aparecem enquanto valem (chuva, microfone mudo, atualização esperando reinício, disco quase cheio, localização em uso, VPN, economia de energia, pendrive, proteção desligada, transmissão e modo das telas).
+- Ilha 0.5.0: avisa quando um desses itens da barra acende.
+- Barra de tarefas 1.4.1: o tamanho da barra de cima em telas grandes diminuiu.
+
+## 0.12.0-alpha, entrada do Launchpad (2026-12-18)
 - Launchpad 0.1.0: tela cheia com desfoque e os apps do menu Iniciar. A tecla Windows abre, a pesquisa já vem pronta, o primeiro resultado fica em foco e o Enter abre.
 
 ## 0.11.1-alpha (2026-12-17)

@@ -35,6 +35,13 @@ fn main() -> windows::core::Result<()> {
     if std::env::args().any(|a| a == "--com-progresso") {
         kraken_dock::progress::start(|| {});
     }
+    // `--avisos 3`: shows those notices (bits of alerts::Set) instead of the real ones.
+    let mut args = std::env::args();
+    while let Some(a) = args.next() {
+        if a == "--avisos" {
+            kraken_topbar::pretend_alerts(args.next().and_then(|v| v.parse().ok()).unwrap_or(0));
+        }
+    }
     let mut bar = kraken_topbar::TopBar;
     bar.enable()?;
     let mut msg = MSG::default();

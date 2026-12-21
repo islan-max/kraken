@@ -3,10 +3,11 @@
 use kraken_core::win::WideStr;
 use kraken_dock::duo::{Duo, Glyphs, readable};
 use kraken_dock::gpu::{self, Gpu, WindowTarget, color, rect, solid};
+use kraken_dock::set;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext, ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -18,7 +19,8 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::status::{Battery, Bluetooth, Network, Volume};
+use crate::alerts::{self, Tone};
+use crate::status::{Battery, Bluetooth, Network, Output, Volume};
 
 /// Colour of the text on each side, 0 (white) to 1 (dark), and whether there are windows under
 /// the whole bar or the wallpaper shows.
@@ -31,7 +33,7 @@ pub struct Ground {
 /// Sizes at 100%.
 pub const HEIGHT: f32 = 32.0;
 const TEXT: f32 = 13.0;
-const ICON: f32 = 16.0;
+const ICON: f32 = 14.5;
 /// Space inside a piece, on each side, and between the icon and its text.
 const INSET: f32 = 8.0;
 const GAP: f32 = 5.0;
@@ -55,12 +57,14 @@ pub enum Part {
     Screen,
     Battery,
     Clock,
+    /// The small notices, which only show while they are true.
+    Alert,
 }
 
 impl Part {
     /// The ones that do something when clicked.
     pub fn clickable(self) -> bool {
-        !matches!(self, Part::App | Part::Clock)
+        !matches!(self, Part::App | Part::Clock | Part::Alert)
     }
 }
 
@@ -78,6 +82,7 @@ pub struct View<'a> {
     pub bluetooth: Bluetooth,
     pub network: Network,
     pub volume: Option<Volume>,
+    pub alerts: alerts::Set,
     pub battery: Option<Battery>,
     pub day: &'a str,
     pub time: &'a str,
@@ -99,40 +104,46 @@ pub struct Canvas {
 type Glyph = (Option<char>, char);
 
 fn network_icon(n: Network) -> Glyph {
-    const WHOLE: char = '\u{E701}';
     match n {
-        Network::Off => (None, '\u{F384}'),
-        Network::Cable => (None, '\u{E839}'),
-        Network::Wifi(4) => (None, WHOLE),
-        Network::Wifi(n) => (
-            Some(WHOLE),
-            ['\u{E872}', '\u{E872}', '\u{E873}', '\u{E874}'][n as usize % 4],
-        ),
+        Network::Off => (None, set::WIFI_OFF),
+        Network::NoInternet => (None, set::WIFI_BAD),
+        Network::Cable => (None, set::LAN),
+        Network::Wifi(3..) => (None, set::WIFI),
+        Network::Wifi(2) => (Some(set::WIFI), set::WIFI_2),
+        Network::Wifi(_) => (Some(set::WIFI), set::WIFI_1),
     }
 }
 
 fn volume_icon(v: Volume) -> Glyph {
-    const WHOLE: char = '\u{E995}';
+    const WHOLE: char = set::VOL_UP;
     match (v.level * 100.0).round() as u32 {
-        _ if v.muted => (None, '\u{E74F}'),
-        0 => (Some(WHOLE), '\u{E992}'),
-        1..=33 => (Some(WHOLE), '\u{E993}'),
-        34..=66 => (Some(WHOLE), '\u{E994}'),
+        _ if v.muted => (None, set::VOL_OFF),
+        _ if v.output == Output::Headphones => (None, set::HEADPHONES),
+        _ if v.output == Output::Screen => (None, set::TV),
+        0 => (Some(WHOLE), set::VOL_MUTE),
+        1..=50 => (Some(WHOLE), set::VOL_DOWN),
         _ => (None, WHOLE),
     }
 }
 
-/// Windows has one picture for each tenth.
+/// Seven levels, the bolt while it charges.
 fn battery_icon(b: Battery) -> char {
-    let tenth = (b.percent as u32 + 5) / 10;
-    let code = match (b.plugged, tenth.min(10)) {
-        (false, 10) => 0xE83F,
-        (false, n) => 0xE850 + n,
-        (true, 10) => 0xEA93,
-        (true, 9) => 0xE83E,
-        (true, n) => 0xE85A + n,
-    };
-    char::from_u32(code).unwrap_or('\u{E83F}')
+    const LEVELS: [char; 7] = [
+        set::BATT_0,
+        set::BATT_1,
+        set::BATT_2,
+        set::BATT_3,
+        set::BATT_4,
+        set::BATT_5,
+        set::BATT_6,
+    ];
+    let step = (b.percent as usize * 7 + 50) / 100;
+    match (b.plugged, step) {
+        (true, 7..) => set::BATT_FULL,
+        (true, _) => set::BATT_BOLT,
+        (false, 7..) => set::BATT_FULL,
+        (false, n) => LEVELS[n],
+    }
 }
 
 impl Canvas {
@@ -201,22 +212,35 @@ impl Canvas {
         if let Some(b) = v.battery {
             right.push((Part::Battery, Some((None, battery_icon(b))), None));
         }
-        right.push((Part::Screen, Some((None, '\u{E706}')), None));
+        right.push((Part::Screen, Some((None, set::SUN)), None));
         if let Some(vol) = v.volume {
             right.push((Part::Volume, Some(volume_icon(vol)), None));
         }
         right.push((Part::Network, Some(network_icon(v.network)), None));
-        const BLUETOOTH: char = '\u{E702}';
+        const BLUETOOTH: char = set::BLUETOOTH;
         match v.bluetooth {
             Bluetooth::Missing => {}
             // Off: only its faint shape.
             Bluetooth::Off => right.push((Part::Bluetooth, Some((Some(BLUETOOTH), ' ')), None)),
             _ => right.push((Part::Bluetooth, Some((None, BLUETOOTH)), None)),
         }
+        // Then the notices, one tone for each, in the same order.
+        let mut tones = Vec::new();
+        let (shown, hidden) = v.alerts.visible();
+        for k in shown {
+            right.push((Part::Alert, Some((None, k.glyph())), None));
+            tones.push(k.tone());
+        }
+        if hidden > 0 {
+            right.push((Part::Alert, None, Some(format!("+{hidden}"))));
+            tones.push(Tone::Plain);
+        }
+        let mut tones = tones.into_iter();
 
         struct Piece {
             icon: Option<(Option<Duo>, Duo)>,
             text: Option<IDWriteTextLayout>,
+            tone: Tone,
         }
         let (mut spots, mut pieces) = (Vec::new(), Vec::new());
         let mut x = w - EDGE * u;
@@ -240,7 +264,12 @@ impl Canvas {
                 lit: lit(part),
             });
             let cut = |c: char| self.glyphs.cut(c, ICON * u);
+            let tone = match part {
+                Part::Alert => tones.next().unwrap_or(Tone::Plain),
+                _ => Tone::Plain,
+            };
             pieces.push(Piece {
+                tone,
                 icon: match icon {
                     Some((behind, c)) => Some((behind.map(cut).transpose()?, cut(c)?)),
                     None => None,
@@ -298,6 +327,10 @@ impl Canvas {
             let faint = solid(&ctx, right, 0.3)?;
             let main_left = solid(&ctx, left, 0.95)?;
             let dot = solid(&ctx, readable(accent, ground.ink[1] > 0.5), 1.0)?;
+            // Orange for something to look at and red for something wrong (blue, green, red), readable on any bar.
+            let on_light = ground.ink[1] > 0.5;
+            let attention = solid(&ctx, readable([94, 181, 255], on_light), 0.95)?;
+            let problem = solid(&ctx, readable([118, 125, 255], on_light), 0.95)?;
             for s in spots.iter().chain([&symbol]).filter(|s| s.lit > 0.0) {
                 let r = D2D1_ROUNDED_RECT {
                     rect: rect(s.x, 2.0 * u, s.w, h - 4.0 * u),
@@ -318,20 +351,16 @@ impl Canvas {
                     if let Some(b) = behind {
                         b.draw(&ctx, &faint, &faint, 0.0);
                     }
-                    icon.draw(&ctx, &main, &main, 0.25 * u);
-                    if s.part == Part::Bluetooth && v.bluetooth == Bluetooth::Connected {
-                        let at = Vector2 {
-                            x: ICON * u * 0.42,
-                            y: ICON * u * 0.36,
-                        };
-                        let r = 1.7 * u;
-                        let e = D2D1_ELLIPSE {
-                            point: at,
-                            radiusX: r,
-                            radiusY: r,
-                        };
-                        ctx.FillEllipse(&e, &dot);
-                    }
+                    let brush = match p.tone {
+                        // Connected to something: the whole symbol takes the accent colour.
+                        _ if s.part == Part::Bluetooth && v.bluetooth == Bluetooth::Connected => {
+                            &dot
+                        }
+                        Tone::Plain => &main,
+                        Tone::Attention => &attention,
+                        Tone::Problem => &problem,
+                    };
+                    icon.draw(&ctx, brush, brush, 0.0);
                     ctx.SetTransform(&Matrix3x2::identity());
                     x += (ICON + GAP) * u;
                 }
@@ -379,19 +408,29 @@ mod tests {
     #[test]
     fn every_level_has_its_picture() {
         let b = |percent, plugged| battery_icon(Battery { percent, plugged }) as u32;
+        let (empty, five, full, bolt) = (
+            set::BATT_0 as u32,
+            set::BATT_5 as u32,
+            set::BATT_FULL as u32,
+            set::BATT_BOLT as u32,
+        );
         assert_eq!(
             (b(0, false), b(75, false), b(100, false)),
-            (0xE850, 0xE858, 0xE83F)
+            (empty, five, full)
         );
-        assert_eq!(
-            (b(0, true), b(90, true), b(100, true)),
-            (0xE85A, 0xE83E, 0xEA93)
-        );
-        let v = |level, muted| volume_icon(Volume { level, muted }).1;
+        assert_eq!((b(0, true), b(90, true), b(100, true)), (bolt, bolt, full));
+        let v = |level, muted| {
+            volume_icon(Volume {
+                level,
+                muted,
+                output: Output::Speakers,
+            })
+            .1
+        };
         assert_eq!(
             (v(0.0, false), v(0.5, false), v(1.0, false)),
-            ('\u{E992}', '\u{E994}', '\u{E995}')
+            (set::VOL_MUTE, set::VOL_DOWN, set::VOL_UP)
         );
-        assert_eq!(v(1.0, true), '\u{E74F}');
+        assert_eq!(v(1.0, true), set::VOL_OFF);
     }
 }
