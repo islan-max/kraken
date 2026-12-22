@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.8 (2026-12-22)
+
+### Interno
+- O relógio das animações (`pace`) aceita um intervalo mínimo entre os passos. A barra de tarefas continua no mesmo ritmo.
+
 ## 1.6.7 (2026-12-22)
 
 ### Interno

@@ -2,6 +2,11 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.12.2 (2026-12-22)
+
+### Mudou
+- No modo editar os ícones tremem a uns 30 passos por segundo, em vez de 72, em qualquer monitor. Medido: o processador cai de uns 2,1% para 1% do PC enquanto o modo está aberto.
+
 ## 0.12.1 (2026-12-22)
 
 ### Mudou

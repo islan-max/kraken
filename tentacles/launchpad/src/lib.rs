@@ -166,7 +166,7 @@ struct Menu {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Frame {
     More,
-    /// Only the apps shake (the edit mode): small and slow, half of the steps are enough.
+    /// Only the apps shake (the edit mode): small and slow, 30 steps a second are enough.
     Shake,
     Still,
     /// The Launchpad finished going out.
@@ -221,6 +221,9 @@ const BLUR: f32 = 14.0;
 const TIMER_CARET: usize = 4;
 const CARET_MS: u32 = 530;
 const GLOW_SECS: f32 = 0.09;
+/// The steps of the apps that shake: 30 a second. A little less than 1/30 s, because the wait ends
+/// at a refresh of the screen and the next one may come just before it.
+const SHAKE_APART: std::time::Duration = std::time::Duration::from_millis(30);
 const PAGE_MS: f32 = 280.0;
 
 thread_local! {
@@ -1947,7 +1950,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             pace::taken(hwnd);
             match OPEN.with(|o| o.borrow().as_ref().map(Open::next_frame)) {
                 Some(Frame::More) => pace::calm(hwnd, false),
-                Some(Frame::Shake) => pace::calm(hwnd, true),
+                Some(Frame::Shake) => pace::apart(hwnd, SHAKE_APART),
                 Some(Frame::Still) | None => pace::rest(hwnd),
                 Some(Frame::Gone) => close(),
             }

@@ -20,13 +20,14 @@ struct Client {
     msg: u32,
     /// A frame is on its way: the next one waits for it to be taken.
     pending: bool,
-    calm: bool,
+    /// Its frames are at least this far apart (zero: one at each refresh).
+    apart: Duration,
     sent: Instant,
 }
 
 impl Client {
     fn wants(&self, now: Instant) -> bool {
-        !self.pending && !(self.calm && now.duration_since(self.sent) < CALM)
+        !self.pending && now.duration_since(self.sent) >= self.apart
     }
 }
 
@@ -55,7 +56,7 @@ pub fn run(hwnd: HWND, msg: u32) {
             hwnd,
             msg,
             pending: false,
-            calm: false,
+            apart: Duration::ZERO,
             sent: Instant::now(),
         });
     }
@@ -77,7 +78,12 @@ pub fn taken(hwnd: HWND) {
 
 /// Only small and slow things move now.
 pub fn calm(hwnd: HWND, on: bool) {
-    with(hwnd, |c| c.calm = on);
+    apart(hwnd, if on { CALM } else { Duration::ZERO });
+}
+
+/// From now on the frames are at least this far apart.
+pub fn apart(hwnd: HWND, time: Duration) {
+    with(hwnd, |c| c.apart = time);
 }
 
 pub fn rest(hwnd: HWND) {
@@ -118,11 +124,11 @@ mod tests {
             hwnd: 0,
             msg: 0,
             pending: false,
-            calm: false,
+            apart: Duration::ZERO,
             sent: start,
         };
         assert!(c.wants(at(7)));
-        c.calm = true;
+        c.apart = CALM;
         assert!(!c.wants(at(7)) && c.wants(at(14)));
         c.pending = true;
         assert!(!c.wants(at(100)));
