@@ -593,9 +593,9 @@ mod tests {
         }
         let out = finish(img);
         assert_eq!(alpha(&out, 0, 0), 0);
-        // The plate is glass: it shows through, and it is dark even though the icon is white.
+        // The plate is not see-through, and it is dark even though the icon is white.
         let a = alpha(&out, 10, 48);
-        assert!((80..230).contains(&a), "{a}");
+        assert!(a >= 230, "{a}");
         assert!(out.px[(48 * s + 10) * 4] < 130);
     }
 }
