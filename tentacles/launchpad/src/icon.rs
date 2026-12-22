@@ -236,11 +236,21 @@ fn body_of(mut img: Image, p: usize) -> Image {
     let s = img.w;
     // Windows leaves a faint frame at the very edge of some icons (the square outline that
     // showed around the plate): the edge goes.
+    // Only the frame: an icon that really reaches the edge (the circle of Chrome) keeps its shape.
     let ring = s / 40 + 1;
-    for y in 0..s {
-        for x in 0..s {
-            if x < ring || y < ring || x >= s - ring || y >= s - ring {
-                img.px[(y * s + x) * 4 + 3] = 0;
+    let at_edge = |i: usize| {
+        let (x, y) = (i % s, i / s);
+        x < ring || y < ring || x >= s - ring || y >= s - ring
+    };
+    let pixels = img.px.as_chunks_mut::<4>().0;
+    if !pixels
+        .iter()
+        .enumerate()
+        .any(|(i, p)| p[3] > SEEN && at_edge(i))
+    {
+        for (i, p) in pixels.iter_mut().enumerate() {
+            if at_edge(i) {
+                p[3] = 0;
             }
         }
     }
@@ -270,13 +280,16 @@ fn body_of(mut img: Image, p: usize) -> Image {
     plated(&square, p)
 }
 
+/// More solid than this is the icon; the faint frame of Windows is below 70.
+const SEEN: u8 = 100;
+
 /// Where the solid part of the icon is: left, top, width and height.
 fn opaque_box(img: &Image) -> Option<(usize, usize, usize, usize)> {
     let s = img.w;
     let (mut x0, mut y0, mut x1, mut y1) = (s, s, 0, 0);
     for y in 0..s {
         for x in 0..s {
-            if img.px[(y * s + x) * 4 + 3] > 200 {
+            if img.px[(y * s + x) * 4 + 3] > SEEN {
                 (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
             }
         }
@@ -494,38 +507,89 @@ fn blur(a: &mut [f32], s: usize, r: usize) {
     }
 }
 
-/// An icon that does not fill a square goes on a plate of glass: a rounded square that is
-/// dark and shows what is behind it, tinted with what is colourful in the icon, lighter at the
-/// top, with a thin light edge inside. The icon is big on it and has a soft shadow of its own.
-/// `p` is the side of the plate; `img` is square.
+/// How much of the plate the icon takes: 10% free on each side (MyDockFinder leaves 9.7%).
+const ON_PLATE: f32 = 0.80;
+
+/// The colour of the light that the icon throws on its plate, on a small grid over the plate, and
+/// how strong it is. The plate of MyDockFinder is the icon itself, blurred until only its colours
+/// are left, over dark grey: the plate of Chrome is red at the top and green at the bottom, and
+/// the one of a grey icon stays grey. Measured on 16 of its icons: the strength is 0.53 times the
+/// part of the plate that the icon covers, and the blur (sigma) is about a quarter of the plate.
+struct Glow {
+    colours: Vec<[f32; 3]>,
+    strength: f32,
+}
+
+impl Glow {
+    const N: usize = 16;
+
+    /// `img` is square and is drawn in the middle `ON_PLATE` of the plate.
+    fn of(img: &Image) -> Self {
+        const N: usize = Glow::N;
+        // Colour times opacity, and opacity, in each cell.
+        let mut cells = [[0f32; 4]; N * N];
+        let margin = (1.0 - ON_PLATE) / 2.0;
+        let cell = |v: usize| {
+            let at = margin + (v as f32 + 0.5) / img.w as f32 * ON_PLATE;
+            ((at * N as f32) as usize).min(N - 1)
+        };
+        for y in 0..img.h {
+            let row = cell(y) * N;
+            for x in 0..img.w {
+                let px = &img.px[(y * img.w + x) * 4..][..4];
+                let a = px[3] as f32 / 255.0;
+                let c = &mut cells[row + cell(x)];
+                for k in 0..3 {
+                    c[k] += px[k] as f32 * a;
+                }
+                c[3] += a;
+            }
+        }
+        let solid: f32 = cells.iter().map(|c| c[3]).sum();
+        let covered = solid / (img.w * img.h) as f32 * ON_PLATE * ON_PLATE;
+        let sigma = 0.27 * N as f32;
+        let weight: [f32; N] =
+            std::array::from_fn(|d| (-((d * d) as f32) / (2.0 * sigma * sigma)).exp());
+        let mut colours = vec![[0f32; 3]; N * N];
+        for (i, out) in colours.iter_mut().enumerate() {
+            let mut sum = [0f32; 4];
+            for (j, c) in cells.iter().enumerate() {
+                let w = weight[(i / N).abs_diff(j / N)] * weight[(i % N).abs_diff(j % N)];
+                for k in 0..4 {
+                    sum[k] += c[k] * w;
+                }
+            }
+            if sum[3] > 0.0 {
+                *out = [sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3]];
+            }
+        }
+        Glow {
+            colours,
+            strength: (0.53 * covered).min(0.30),
+        }
+    }
+
+    /// The colour at a point of the plate (0 to 1).
+    fn at(&self, x: f32, y: f32) -> [f32; 3] {
+        let spot = |v: f32| {
+            let v = (v * Self::N as f32 - 0.5).clamp(0.0, Self::N as f32 - 1.001);
+            (v as usize, v.fract())
+        };
+        let ((x, fx), (y, fy)) = (spot(x), spot(y));
+        let c = |x: usize, y: usize| self.colours[y * Self::N + x];
+        std::array::from_fn(|k| {
+            let top = c(x, y)[k] * (1.0 - fx) + c(x + 1, y)[k] * fx;
+            let low = c(x, y + 1)[k] * (1.0 - fx) + c(x + 1, y + 1)[k] * fx;
+            top * (1.0 - fy) + low * fy
+        })
+    }
+}
+
+/// An icon that does not fill a square goes on a plate: a rounded square of dark grey, lighter at
+/// the top, with the colours of the icon on it (see `Glow`) and a thin light edge inside. The icon
+/// is on it with a soft shadow of its own. `p` is the side of the plate; `img` is square.
 fn plated(img: &Image, p: usize) -> Image {
-    let (mut acc, mut total) = ([0f32; 3], 0f32);
-    for px in img.px.as_chunks::<4>().0 {
-        let a = px[3] as f32 / 255.0;
-        if a < 0.1 {
-            continue;
-        }
-        let c = [px[0] as f32, px[1] as f32, px[2] as f32];
-        let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
-        let sat = (hi - lo) / hi.max(1.0);
-        let weight = a * (0.04 + sat * sat);
-        for k in 0..3 {
-            acc[k] += c[k] * weight;
-        }
-        total += weight;
-    }
-    let mut base = if total > 0.0 {
-        [acc[0] / total, acc[1] / total, acc[2] / total]
-    } else {
-        [120.0; 3]
-    };
-    // Pixels are blue, green, red. The tint is as bright as the icon is, within limits, so that
-    // a dark icon still tints and a loud one does not shout.
-    let luma = 0.114 * base[0] + 0.587 * base[1] + 0.299 * base[2];
-    let scale = luma.clamp(110.0, 200.0) / luma.max(1.0);
-    for c in &mut base {
-        *c = (*c * scale).min(255.0);
-    }
+    let glow = Glow::of(img);
     let mut out = vec![0u8; p * p * 4];
     let edge = (p as f32 / 110.0).max(1.0).round() as usize;
     for y in 0..p {
@@ -536,11 +600,13 @@ fn plated(img: &Image, p: usize) -> Image {
                 continue;
             }
             let px = &mut out[(y * p + x) * 4..][..4];
-            // Not see-through: a gradient of the icon colour, lighter at the top and darker at the
-            // bottom, as in the MyDockFinder.
-            let k = 0.82 - 0.42 * t;
-            over(px, [base[0] * k, base[1] * k, base[2] * k], 0.97 * m);
-            over(px, [255.0; 3], 0.05 * (1.0 - t) * m);
+            // The grey of MyDockFinder, from top to bottom.
+            over(px, [37.0 - 16.0 * t; 3], m);
+            let c = glow.at((x as f32 + 0.5) / p as f32, (y as f32 + 0.5) / p as f32);
+            // Only the colour changes where the plate already is.
+            let a = px[3];
+            over(px, c, glow.strength);
+            px[3] = a;
             // The edge inside: where the shape is solid but a little in, it is not.
             let inner = if x >= edge && y >= edge && p > 2 * edge {
                 corner(p - 2 * edge, x - edge, y - edge) as f32 / 255.0
@@ -552,7 +618,7 @@ fn plated(img: &Image, p: usize) -> Image {
         }
     }
     // The icon, big, in the middle, with its shadow.
-    let side = (p as f32 * 0.84).round() as usize;
+    let side = (p as f32 * ON_PLATE).round() as usize;
     let inner = if side <= img.w {
         resize(img, side)
     } else {
@@ -736,6 +802,60 @@ mod tests {
     #[test]
     fn a_plain_tile_has_no_frame() {
         assert_eq!(frame_margin(&flat(120, [30, 30, 160, 255])), 0);
+    }
+
+    #[test]
+    fn a_circle_that_reaches_the_edge_is_not_cut() {
+        let s = 200;
+        let r = s as f32 / 2.0;
+        let mut img = Image {
+            w: s,
+            h: s,
+            px: vec![0; s * s * 4],
+        };
+        for y in 0..s {
+            for x in 0..s {
+                if (x as f32 + 0.5 - r).hypot(y as f32 + 0.5 - r) <= r {
+                    img.px[(y * s + x) * 4..][..4].copy_from_slice(&[40, 40, 220, 255]);
+                }
+            }
+        }
+        // On the plate the red is as wide as the circle only in the middle rows: cut at the edge,
+        // a flat side would be many rows high.
+        let p = 200;
+        let out = body_of(img, p);
+        let left = (p as f32 * (1.0 - ON_PLATE) / 2.0).round() as usize;
+        let flat = (0..p)
+            .filter(|y| out.px[(y * p + left + 1) * 4 + 2] > 180)
+            .count();
+        assert!(flat < 32, "{flat}");
+    }
+
+    #[test]
+    fn the_plate_of_a_grey_icon_is_grey() {
+        let s = 100;
+        let mut img = Image {
+            w: s,
+            h: s,
+            px: vec![0; s * s * 4],
+        };
+        // Grey, with a loud blue spot in the middle: the settings of Windows.
+        for y in 20..80 {
+            for x in 0..s {
+                let blue = (40..60).contains(&x) && (40..60).contains(&y);
+                let c = if blue {
+                    [200, 90, 0, 255]
+                } else {
+                    [150, 150, 150, 255]
+                };
+                img.px[(y * s + x) * 4..][..4].copy_from_slice(&c);
+            }
+        }
+        let out = plated(&img, 100);
+        let px = &out.px[(50 * 100 + 4) * 4..][..4];
+        assert_eq!(px[3], 255);
+        assert!(px[0].abs_diff(px[2]) < 14, "{px:?}");
+        assert!(px[1] < 80, "{px:?}");
     }
 
     #[test]

@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.3 (2026-12-21)
+
+### Interno
+- O painel, os quadrados, o destaque e os símbolos do menu viraram peças que o Launchpad também usa, e os símbolos que só ele tem ganharam a segunda cor.
+
 ## 1.6.2 (2026-12-21)
 
 ### Interno

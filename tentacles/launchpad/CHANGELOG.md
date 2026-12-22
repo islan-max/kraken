@@ -2,6 +2,17 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.11.0 (2026-12-21)
+
+### Mudou
+- Placa dos ícones: cinza-escura, mais clara no topo, com as cores do próprio ícone bem desfocadas por cima. Um ícone cinza (Calculadora, Configurações) fica numa placa cinza, em vez de azul, e as cores fortes (Attack Shark, Blender) ficam escuras.
+- O ícone fica 25% mais longe da borda da placa.
+- Os menus do botão direito usam o mesmo código do menu da barra de tarefas: tamanho, letra, traço, sombra e destaque iguais, vermelho em "Remover". O brilho em forma de pílula saiu, e todos os símbolos têm duas cores.
+- O vidro do menu mostra o que estava atrás antes de a tela escurecer.
+
+### Corrigido
+- Ícones que chegam até a borda (Chrome, Calculadora, Bloco de Notas) não têm mais as laterais e os cantos cortados.
+
 ## 0.10.0 (2026-12-21)
 
 ### Novo

@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use kraken_core::win::WideStr;
-use kraken_dock::duo::{Duo, Glyphs, readable};
-use kraken_dock::gpu::{Gpu, WindowTarget, color, context, rect, solid, upload};
+use kraken_dock::gpu::{Gpu, WindowTarget, color, context, rect, shadow_pixels, solid, upload};
+use kraken_dock::menu::{self, Tiles};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
     CLSID_D2D1GaussianBlur, D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
@@ -338,13 +338,12 @@ pub struct Canvas {
     label: IDWriteTextFormat,
     field: IDWriteTextFormat,
     hint: IDWriteTextFormat,
-    /// The Windows icon font cut in two colours, as in the menu of the taskbar.
-    duo_font: Option<Glyphs>,
-    duos: HashMap<(char, u32), Duo>,
+    /// The squares of the menu of the taskbar.
+    tiles: Option<Tiles>,
+    /// The shadow of the menu, for the size it has.
+    shadow: Option<((usize, usize), ID2D1Bitmap1)>,
     /// A copy of the picture, to blur what is under the menu.
     behind: Option<ID2D1Bitmap1>,
-    accent: [u8; 3],
-    tiny: IDWriteTextFormat,
     title: IDWriteTextFormat,
     bitmaps: HashMap<(String, usize), ID2D1Bitmap1>,
     /// Asked of the thread of the icons and not here yet.
@@ -364,7 +363,9 @@ impl Canvas {
     ) -> Result<Self> {
         unsafe {
             let ctx = context(gpu)?;
-            let duo_font = Glyphs::new(&ctx).ok();
+            // The Launchpad is dark on both themes; the unit is the one of the taskbar.
+            let look = menu::Look::new(false, kraken_dock::read_theme().accent);
+            let tiles = Tiles::new(&ctx, look, (scale / 1.25).max(1.0)).ok();
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let format = |size: f32| -> Result<IDWriteTextFormat> {
                 dw.CreateTextFormat(
@@ -390,10 +391,6 @@ impl Canvas {
             hint.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             hint.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             hint.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let tiny = format(11.5)?;
-            tiny.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            tiny.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
-            tiny.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let title = format(22.0)?;
             title.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             title.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -405,11 +402,9 @@ impl Canvas {
                 label,
                 field,
                 hint,
-                duo_font,
-                duos: HashMap::new(),
+                tiles,
+                shadow: None,
                 behind: None,
-                accent: accent_colour(),
-                tiny,
                 title,
                 bitmaps: HashMap::new(),
                 pending: HashSet::new(),
@@ -752,111 +747,83 @@ impl Canvas {
         Ok(())
     }
 
-    /// A symbol of the Windows icon font in two colours (the text's and the Windows accent), as in
-    /// the menu of the taskbar, centred on `at`.
-    fn duo(&mut self, c: char, size: f32, at: (f32, f32), base: [u8; 3], accent: [u8; 3]) {
-        let Some(font) = &self.duo_font else { return };
-        let key = (c, size.round() as u32);
-        if let std::collections::hash_map::Entry::Vacant(v) = self.duos.entry(key) {
-            match font.cut(c, size) {
-                Ok(d) => {
-                    v.insert(d);
-                }
-                Err(_) => return,
-            }
-        }
-        let Some(duo) = self.duos.get(&key) else {
-            return;
-        };
-        let (Ok(b), Ok(a)) = (solid(&self.ctx, base, 1.0), solid(&self.ctx, accent, 1.0)) else {
-            return;
-        };
-        let (b, a): (
-            windows::Win32::Graphics::Direct2D::ID2D1Brush,
-            windows::Win32::Graphics::Direct2D::ID2D1Brush,
-        ) = (b.into(), a.into());
-        unsafe {
-            self.ctx.SetTransform(&Matrix3x2::translation(at.0, at.1));
-            duo.draw(&self.ctx, &b, &a, 0.68 * self.scale);
-            self.ctx.SetTransform(&Matrix3x2::identity());
-        }
+    /// How wide each square of the menu is for these names.
+    pub fn menu_cell(&self, names: &[&str], columns: usize) -> f32 {
+        self.tiles.as_ref().map_or(0.0, |t| t.width(names, columns))
     }
 
-    /// Everything but the app that was chosen goes dark, and the options open next to it. The
-    /// look is the one of the menu of the taskbar: dark glass, a thin line, quick actions as
-    /// squares on top, the rest as a list, symbols in two colours.
+    /// Everything but the app that was chosen goes dark, and the options open next to it: the
+    /// panel and the squares are the ones of the menu of the taskbar, drawn by its own code.
     fn menu(&mut self, m: &MenuView, w: f32, h: f32) -> Result<()> {
-        let s = self.scale;
-        // Everything goes dark; the app that was chosen is drawn again over it, sharp.
+        let Some(mut tiles) = self.tiles.take() else {
+            return Ok(());
+        };
+        let drawn = self.menu_with(&mut tiles, m, w, h);
+        self.tiles = Some(tiles);
+        drawn
+    }
+
+    fn menu_with(&mut self, tiles: &mut Tiles, m: &MenuView, w: f32, h: f32) -> Result<()> {
+        let u = tiles.unit();
+        let radius = menu::RADIUS * u;
+        // The glass shows what was there before everything went dark.
+        self.snapshot()?;
         self.round(rect(0.0, 0.0, w, h), 0.0, [0, 0, 0], 0.55)?;
-        // A soft shadow under the panel, then the panel.
-        for (grow, a) in [(26.0, 0.05), (18.0, 0.06), (10.0, 0.07), (4.0, 0.08)] {
-            let g = grow * s;
-            let r = rect(
-                m.panel.left - g,
-                m.panel.top - g + 8.0 * s,
-                m.panel.right - m.panel.left + 2.0 * g,
-                m.panel.bottom - m.panel.top + 2.0 * g,
-            );
-            self.round(r, 18.0 * s + g, [0, 0, 0], a)?;
-        }
-        // Glass: what is under the panel, blurred, and a dark veil over it.
-        let radius = 20.0 * s;
+        self.menu_shadow(m.panel, u)?;
         self.frost(m.panel, radius)?;
-        self.round(m.panel, radius, [16, 16, 16], 0.62)?;
-        self.rim(m.panel, radius, 0.16)?;
+        let ctx = self.ctx.clone();
+        tiles.panel(&ctx, m.panel)?;
         if let Some(name) = &m.naming {
+            let pad = menu::PAD * u;
             let field = rect(
-                m.panel.left + 10.0 * s,
-                m.panel.top + 22.0 * s,
-                m.panel.right - m.panel.left - 20.0 * s,
-                m.panel.bottom - m.panel.top - 44.0 * s,
+                m.panel.left + pad,
+                m.panel.top + pad,
+                m.panel.right - m.panel.left - 2.0 * pad,
+                m.panel.bottom - m.panel.top - 2.0 * pad,
             );
-            self.round(field, 12.0 * s, WHITE, 0.08)?;
-            self.rim(field, 12.0 * s, 0.30)?;
-            let shown = format!("{name}|");
-            let text = rect(
-                field.left + 6.0 * s,
-                (field.top + field.bottom) / 2.0 - 10.0 * s,
-                field.right - field.left - 12.0 * s,
-                20.0 * s,
-            );
-            self.text(&shown, &self.tiny, text, WHITE, 1.0)?;
+            self.round(field, radius - pad, WHITE, 0.08)?;
+            tiles.line(&ctx, field, &format!("{name}|"))?;
             return Ok(());
         }
-        // What can lose the user's work is red (the colours are blue, green, red).
-        let danger = readable([112, 112, 255], false);
-        let accent = readable(self.accent, false);
         for (i, e) in m.entries.iter().enumerate() {
-            let hot = m.hover == Some(i);
-            let ink = if e.danger { danger } else { WHITE };
-            let tint = if e.danger { danger } else { accent };
-            // A square, a little lighter at the top than at the bottom.
-            let base = if hot { 0.17 } else { 0.07 };
-            self.round(e.at, 14.0 * s, WHITE, base)?;
-            let top = rect(
-                e.at.left,
-                e.at.top,
-                e.at.right - e.at.left,
-                (e.at.bottom - e.at.top) / 2.0,
-            );
-            self.round(top, 14.0 * s, WHITE, 0.03)?;
-            let c = ((e.at.left + e.at.right) / 2.0, e.at.top + 25.0 * s);
-            self.duo(e.glyph, 23.0 * s, c, ink, tint);
-            let label = rect(
-                e.at.left + 2.0 * s,
-                e.at.top + 43.0 * s,
-                e.at.right - e.at.left - 4.0 * s,
-                18.0 * s,
-            );
-            self.text(e.label, &self.tiny, label, ink, 0.94)?;
+            let lit = if m.hover == Some(i) { 1.0 } else { 0.0 };
+            tiles.tile(&ctx, e.at, e.glyph, e.label, e.danger, lit)?;
         }
         Ok(())
     }
 
-    /// Blurs what is already drawn inside the rounded rectangle: the graphics card copies the
-    /// picture and draws the blurred copy back, in place.
-    fn frost(&mut self, panel: D2D_RECT_F, radius: f32) -> Result<()> {
+    /// The soft shadow of the menu of the taskbar, made once for each size of panel.
+    fn menu_shadow(&mut self, panel: D2D_RECT_F, u: f32) -> Result<()> {
+        // It is blurred anyway: made smaller and stretched.
+        const SHRINK: f32 = 4.0;
+        let margin = menu::SHADOW * u;
+        let (w, h) = (
+            panel.right - panel.left + 2.0 * margin,
+            panel.bottom - panel.top + 2.0 * margin,
+        );
+        let small = |v: f32| (v / SHRINK).round().max(1.0) as usize;
+        let size = (small(w), small(h));
+        if self.shadow.as_ref().is_none_or(|(s, _)| *s != size) {
+            let px = shadow_pixels(size.0, size.1, small(margin), menu::RADIUS * u / SHRINK);
+            self.shadow = Some((size, upload(&self.ctx, size.0, size.1, &px)?));
+        }
+        if let Some((_, bmp)) = &self.shadow {
+            unsafe {
+                self.ctx.DrawBitmap(
+                    bmp,
+                    Some(&rect(panel.left - margin, panel.top - margin, w, h)),
+                    1.0,
+                    D2D1_INTERPOLATION_MODE_LINEAR,
+                    None,
+                    None,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Keeps a copy of the picture as it is now, for `frost`.
+    fn snapshot(&mut self) -> Result<()> {
         unsafe {
             let size = self.ctx.GetPixelSize();
             if self
@@ -872,10 +839,20 @@ impl Canvas {
                 };
                 self.behind = Some(self.ctx.CreateBitmap(size, None, 0, &props)?);
             }
-            let Some(behind) = self.behind.clone() else {
-                return Ok(());
-            };
-            behind.CopyFromRenderTarget(None, &self.ctx, None)?;
+            if let Some(behind) = &self.behind {
+                behind.CopyFromRenderTarget(None, &self.ctx, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the copy of the picture, blurred by the graphics card, inside the rounded rectangle.
+    fn frost(&mut self, panel: D2D_RECT_F, radius: f32) -> Result<()> {
+        let Some(behind) = self.behind.clone() else {
+            return Ok(());
+        };
+        unsafe {
+            let size = behind.GetPixelSize();
             let blur = self.ctx.CreateEffect(&CLSID_D2D1GaussianBlur)?;
             blur.SetInput(0, &behind, true);
             blur.SetValue(
@@ -1201,18 +1178,6 @@ impl Canvas {
             }
         }
         Ok(())
-    }
-}
-
-/// The accent colour of Windows (blue, green, red).
-fn accent_colour() -> [u8; 3] {
-    let (mut c, mut opaque) = (0u32, Default::default());
-    if unsafe { windows::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut c, &mut opaque) }
-        .is_ok()
-    {
-        [c as u8, (c >> 8) as u8, (c >> 16) as u8]
-    } else {
-        [255, 160, 60]
     }
 }
 

@@ -5,11 +5,15 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Launchpad | 0.10.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
+| Launchpad | 0.11.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.9.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.6.2 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Barra de tarefas | 1.6.3 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.5.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.27.0-alpha (2026-12-21)
+- Launchpad 0.11.0: a placa dos ícones é cinza-escura com as cores do próprio ícone desfocadas, os ícones ficam mais longe da borda, e os menus do botão direito são desenhados pelo mesmo código do menu da barra de tarefas.
+- Barra de tarefas 1.6.3: o desenho do menu virou peças que o Launchpad também usa, sem mudança para quem usa.
 
 ## 0.26.0-alpha (2026-12-21)
 - Launchpad 0.10.0: menu do botão direito em quadrados sobre vidro desfocado, com "Editar" (trocar ícone, renomear, original); menu no espaço vazio (adicionar atalho, ordenar por nome, achar apps novos); ícones grandes tirados do próprio programa quando o Windows entrega um de 48 px.

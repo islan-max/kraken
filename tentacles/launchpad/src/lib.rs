@@ -145,6 +145,8 @@ struct Menu {
     hover: Option<usize>,
     /// The new name being typed.
     naming: Option<String>,
+    /// How wide each square is: enough for the longest name.
+    cell: f32,
 }
 
 /// The menu has this many squares in a row.
@@ -830,15 +832,22 @@ impl Open {
         };
         let id = self.apps[a].id.clone();
         self.focus = slot;
+        let items = menu::items_for(&id);
         self.menu = Some(Menu {
             slot: Some(slot),
             at: (0.0, 0.0),
-            items: menu::items_for(&id),
+            cell: self.menu_cell(&items),
+            items,
             id,
             hover: None,
             naming: None,
         });
         self.press = None;
+    }
+
+    fn menu_cell(&self, items: &[menu::Item]) -> f32 {
+        let names: Vec<&str> = items.iter().map(|i| i.label()).collect();
+        self.canvas.borrow().menu_cell(&names, COLUMNS)
     }
 
     /// The options of the empty part of the screen, where the click was.
@@ -847,6 +856,7 @@ impl Open {
             slot: None,
             at,
             id: String::new(),
+            cell: self.menu_cell(&menu::EMPTY),
             items: menu::EMPTY.to_vec(),
             hover: None,
             naming: None,
@@ -859,8 +869,11 @@ impl Open {
     /// squares, only the field.
     fn menu_places(&self, m: &Menu) -> (D2D_RECT_F, Vec<D2D_RECT_F>) {
         let rect = kraken_dock::gpu::rect;
+        use kraken_dock::menu::{PAD, TILE, TILE_GAP};
         let s = self.scale;
-        let (pad, gap, cell_w, cell_h) = (10.0 * s, 6.0 * s, 92.0 * s, 66.0 * s);
+        // The sizes of the menu of the taskbar, in its unit.
+        let u = (s / 1.25).max(1.0);
+        let (pad, gap, cell_w, cell_h) = (PAD * u, TILE_GAP * u, m.cell, TILE * u);
         let n = if m.naming.is_some() { 0 } else { m.items.len() };
         let rows = n.div_ceil(COLUMNS).max(1) as f32;
         let w = 2.0 * pad + COLUMNS as f32 * cell_w + (COLUMNS - 1) as f32 * gap;
@@ -958,6 +971,7 @@ impl Open {
             // More squares in the same place.
             menu::Item::Edit => {
                 m.items = menu::EDIT.to_vec();
+                m.cell = self.menu_cell(&m.items);
                 m.hover = None;
                 self.menu = Some(m);
                 false

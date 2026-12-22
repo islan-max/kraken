@@ -45,7 +45,7 @@ fn work() -> &'static Work {
     })
 }
 
-const STYLE: &str = "v4";
+const STYLE: &str = "v5";
 
 fn folder() -> PathBuf {
     // The files carry `STYLE` in the name: when the way icons are finished changes the number goes
