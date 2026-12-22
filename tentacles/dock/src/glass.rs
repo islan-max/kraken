@@ -11,12 +11,14 @@ use windows::Graphics::Effects::{
 use windows::System::DispatcherQueueController;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionBrush, CompositionEffectSourceParameter, Compositor, RectangleClip, SpriteVisual,
+    CompositionBrush, CompositionEffectSourceParameter, CompositionStretch, Compositor,
+    RectangleClip, SpriteVisual,
 };
 use windows::Win32::Foundation::{E_BOUNDS, E_NOTIMPL, HWND};
 use windows::Win32::Graphics::Direct2D::{CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
-use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+use windows::Win32::Graphics::Dxgi::IDXGISwapChain1;
+use windows::Win32::System::WinRT::Composition::{ICompositorDesktopInterop, ICompositorInterop};
 use windows::Win32::System::WinRT::Graphics::Direct2D::{
     GRAPHICS_EFFECT_PROPERTY_MAPPING, IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl,
 };
@@ -240,6 +242,25 @@ impl Glass {
             return Ok(());
         }
         place(&self.panel, &self.clip, (x, y, w, h), r)
+    }
+
+    /// Shows `picture` (stretched to all of it) in place of what is behind the window. The live
+    /// glass is over: what moves behind costs nothing more.
+    pub fn freeze(&self, c: &Composer, hwnd: HWND, picture: &IDXGISwapChain1) -> Result<()> {
+        unsafe {
+            let interop: ICompositorInterop = c.compositor.cast()?;
+            let surface = interop.CreateCompositionSurfaceForSwapChain(picture)?;
+            let brush = c.compositor.CreateSurfaceBrushWithSurface(&surface)?;
+            brush.SetStretch(CompositionStretch::Fill)?;
+            self.panel.SetBrush(&brush)?;
+            let off = 0i32;
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_HOSTBACKDROPBRUSH,
+                &off as *const _ as *const _,
+                4,
+            )
+        }
     }
 
     /// Glass over this glass, for a whole window.

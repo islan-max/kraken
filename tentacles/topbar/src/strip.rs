@@ -368,10 +368,12 @@ pub struct Spot {
     pub alive: bool,
 }
 
-/// The measures after a change (the window may still be moving), then now and then: a page can
-/// change its colours without any window changing.
-const AFTER: [u64; 3] = [15, 80, 250];
-const EVERY: Duration = Duration::from_millis(700);
+/// The measures after a change: the window may still be moving, or the page of the new tab still
+/// taking its colours.
+const AFTER: [u64; 4] = [15, 80, 250, 700];
+/// Windows does not tell when a window paints itself in another colour, so once in a while the
+/// one against the bar is looked at even if nothing was told.
+const EVERY: Duration = Duration::from_secs(5);
 
 /// Measures how light each bar is and posts `WM_INK` to it: wParam is the left side, lParam the
 /// right one, 0–255.
@@ -399,6 +401,10 @@ pub fn measure(spots: Vec<Spot>) {
                     spots = hear.try_iter().last().unwrap_or(s);
                     for ms in AFTER {
                         std::thread::sleep(Duration::from_millis(ms));
+                        // Something else changed meanwhile: it is that one that counts now.
+                        if let Some(s) = hear.try_iter().last() {
+                            spots = s;
+                        }
                         spots.iter().for_each(tell);
                     }
                 }
@@ -497,6 +503,26 @@ mod tests {
     }
     fn parts(v: Vec<Cover>) -> Vec<(isize, i32, i32)> {
         v.iter().map(|c| (c.hwnd, c.from, c.to)).collect()
+    }
+
+    /// What it costs to read the line of the screen under the bar.
+    #[test]
+    #[ignore = "mede o tempo de verdade"]
+    fn what_a_look_costs() {
+        let (hwnd, x, y, alive) = (0, 0, 0, true);
+        let w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let spot = Spot {
+            hwnd,
+            x,
+            y,
+            w,
+            alive,
+        };
+        let t = std::time::Instant::now();
+        for _ in 0..100 {
+            light(&spot);
+        }
+        println!("{w} pixels: {:?} cada", t.elapsed() / 100);
     }
 
     #[test]

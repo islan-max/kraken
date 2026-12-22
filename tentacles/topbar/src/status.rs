@@ -1,7 +1,7 @@
-//! What the right side of the bar shows. Windows tells when the sound and the network change, so
+//! What the right side of the bar shows. Windows tells when something changes (see watch.rs), so
 //! nothing here keeps asking.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::DeviceInformation;
@@ -19,14 +19,14 @@ use windows::Win32::Media::Audio::{
     eRender,
 };
 use windows::Win32::System::Com::STGM_READ;
-use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt32;
+use windows::Win32::System::Com::StructuredStorage::{PropVariantToGUID, PropVariantToUInt32};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
-use windows::core::{PCWSTR, Result};
+use windows::core::{GUID, PCWSTR, Result};
 use windows_core::implement;
 
 /// The sound level or the mute changed.
@@ -49,6 +49,11 @@ pub const WM_ALERTS_READ: u32 = WM_APP + 7;
 /// The charge of the headset that sounds now was read; wParam is 0..=100, or [`NO_CHARGE`].
 pub const WM_HEADSET_READ: u32 = WM_APP + 9;
 pub const NO_CHARGE: usize = 255;
+// 10 is the strip of explorer, in lib.rs.
+/// Something one of the notices comes from changed: read them again.
+pub const WM_NOTICE_NEWS: u32 = WM_APP + 11;
+/// The Bluetooth changed: read it again.
+pub const WM_BLUETOOTH_NEWS: u32 = WM_APP + 12;
 
 /// Who hears about changes.
 #[derive(Clone, Copy)]
@@ -66,12 +71,25 @@ pub fn listen(who: Ear, hwnd: HWND) {
 }
 
 fn tell(msg: u32, w: usize) {
-    for l in &LISTENERS {
-        let h = l.load(Ordering::Relaxed);
-        if h != 0 {
-            unsafe {
-                let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(w), LPARAM(0));
-            }
+    LISTENERS.iter().for_each(|l| post(l, msg, w));
+}
+
+/// What the island has no use for.
+pub(crate) fn tell_bar(msg: u32, w: usize) {
+    #[cfg(test)]
+    TOLD.lock().unwrap().push((msg - WM_APP, w));
+    post(&LISTENERS[Ear::Bar as usize], msg, w);
+}
+
+/// What the bar would have been told, for the tests.
+#[cfg(test)]
+pub static TOLD: std::sync::Mutex<Vec<(u32, usize)>> = std::sync::Mutex::new(Vec::new());
+
+fn post(to: &AtomicIsize, msg: u32, w: usize) {
+    let h = to.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(w), LPARAM(0));
         }
     }
 }
@@ -149,12 +167,18 @@ pub fn tell_rain(on: bool) {
 
 /// Reads the small notices away from the bar's thread, like [`read_network`].
 pub fn read_alerts() {
+    std::thread::spawn(|| tell(WM_ALERTS_READ, crate::alerts::read().bits()));
+}
+
+/// Windows does not tell when a disk fills up. Looking costs 0.02 ms, so it goes along with the
+/// clock, which wakes up at each minute anyway.
+pub fn look_at_disks() {
+    static LOW: AtomicBool = AtomicBool::new(false);
     std::thread::spawn(|| {
-        tell(WM_ALERTS_READ, crate::alerts::read().bits());
-        tell(
-            WM_HEADSET_READ,
-            headset_charge().map_or(NO_CHARGE, |c| c as usize),
-        );
+        let now = crate::alerts::disk_low();
+        if LOW.swap(now, Ordering::Relaxed) != now {
+            tell_bar(WM_NOTICE_NEWS, 0);
+        }
     });
 }
 
@@ -181,59 +205,23 @@ pub fn output_name() -> Option<String> {
     }
 }
 
-/// The charge of the Bluetooth device that sounds now, if it tells Windows.
-/// It is kept by one of the device's own parts, so it is found by the container they share.
-fn headset_charge() -> Option<u8> {
-    use windows::Devices::Enumeration::DeviceInformationKind;
-    use windows::Foundation::Collections::IIterable;
-    use windows::Foundation::IPropertyValue;
-    use windows::Win32::System::Com::StructuredStorage::PropVariantToGUID;
-    use windows::core::{HSTRING, Interface};
+/// What the device the sound comes out of has in common with its other parts.
+pub(crate) fn output_container() -> Option<GUID> {
     const CONTAINER: PROPERTYKEY = PROPERTYKEY {
-        fmtid: windows::core::GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c),
+        fmtid: GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c),
         pid: 2,
     };
-    const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
-    let container = unsafe {
-        let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        let id = (|| {
-            let devices: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-            let device = devices.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
-            let value = device
-                .OpenPropertyStore(STGM_READ)
-                .ok()?
-                .GetValue(&CONTAINER)
-                .ok()?;
-            PropVariantToGUID(&value).ok()
-        })();
-        if started {
-            CoUninitialize();
-        }
-        id?
-    };
-    let filter = HSTRING::from(format!("System.Devices.ContainerId:=\"{{{container:?}}}\""));
-    let wanted: IIterable<HSTRING> = vec![HSTRING::from(BATTERY)].into();
-    let found = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
-        &filter,
-        &wanted,
-        DeviceInformationKind::Device,
-    )
-    .ok()?
-    .join()
-    .ok()?;
-    found.into_iter().find_map(|d| {
-        // Only what comes by Bluetooth: the PC's own sound has no charge to tell.
-        if !d.Id().ok()?.to_string_lossy().starts_with("BTH") {
-            return None;
-        }
-        let v = d.Properties().ok()?.Lookup(&HSTRING::from(BATTERY)).ok()?;
-        v.cast::<IPropertyValue>()
+    unsafe {
+        let devices: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let value = device
+            .OpenPropertyStore(STGM_READ)
             .ok()?
-            .GetUInt8()
-            .ok()
-            .map(|c| c.min(100))
-    })
+            .GetValue(&CONTAINER)
+            .ok()?;
+        PropVariantToGUID(&value).ok()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -570,9 +558,43 @@ mod tests {
         assert_eq!(Output::of(10), Output::Speakers);
     }
 
-    /// Not a check: shows what the headset says now (`-- --nocapture`).
+    /// Processor time of this program, in milliseconds.
+    fn spent() -> f64 {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let [mut made, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+        let me = unsafe { GetCurrentProcess() };
+        unsafe { GetProcessTimes(me, &mut made, &mut ended, &mut kernel, &mut user) }.unwrap();
+        let ms = |t: FILETIME| (((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64) as f64;
+        (ms(kernel) + ms(user)) / 1e4
+    }
+
+    /// What each read of the bar costs, in processor time.
     #[test]
-    fn the_headset_now() {
-        println!("fone: {:?}", headset_charge());
+    #[ignore = "mede o tempo de verdade"]
+    fn what_each_read_costs() {
+        // As in kraken, where the island keeps one open: closing the last one drops everything.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let time = |name: &str, f: &dyn Fn()| {
+            f();
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let (before, t) = (spent(), std::time::Instant::now());
+            for _ in 0..10 {
+                f();
+            }
+            let took = t.elapsed().as_secs_f64() * 100.0;
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let cpu = (spent() - before) / 10.0;
+            println!("{name}: {cpu:.1} ms de processador, {took:.1} ms de espera");
+        };
+        let wait = |f: fn()| {
+            f();
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        };
+        time("rede", &|| wait(read_network));
+        time("bluetooth", &|| wait(read_bluetooth));
+        time("avisos", &|| {
+            crate::alerts::read();
+        });
     }
 }

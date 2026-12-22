@@ -53,6 +53,17 @@ fn parse(line: &str) -> Option<Saved> {
     }
 }
 
+/// The slots with every folder opened: its apps take its place. For when folders are off.
+pub fn flatten(slots: Vec<Slot>) -> Vec<Slot> {
+    slots
+        .into_iter()
+        .flat_map(|s| match s {
+            Slot::App(a) => vec![Slot::App(a)],
+            Slot::Folder(f) => f.apps.into_iter().map(Slot::App).collect(),
+        })
+        .collect()
+}
+
 /// The slots to show: what was arranged first, then the apps nobody placed yet.
 pub fn load(apps: &[App]) -> Vec<Slot> {
     build(apps, &read())

@@ -12,7 +12,9 @@ thread_local! {
 }
 
 pub fn reload() {
-    NOW.with(|n| *n.borrow_mut() = Rc::new(Config::load()));
+    let now = Rc::new(Config::load());
+    crate::keys::set(&now.keys);
+    NOW.with(|n| *n.borrow_mut() = now);
     check_power();
 }
 
