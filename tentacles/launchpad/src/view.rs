@@ -4,7 +4,9 @@
 use std::collections::{HashMap, HashSet};
 
 use kraken_core::win::WideStr;
-use kraken_dock::gpu::{Gpu, WindowTarget, color, context, rect, shadow_pixels, solid, upload};
+use kraken_dock::gpu::{
+    Gpu, Slider, WindowTarget, color, context, rect, shadow_pixels, solid, upload,
+};
 use kraken_dock::menu::{self, Tiles};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
@@ -28,6 +30,10 @@ use crate::loader::Ready;
 use kraken_core::config::{Launchpad as Prefs, Names};
 
 const WHITE: [u8; 3] = [255, 255, 255];
+/// How far the line around the app in focus is from its icon.
+const HALO: f32 = 7.0;
+/// Empty pixels around that line in its picture, for its soft edge.
+const HALO_SPARE: f32 = 1.0;
 
 /// Where everything goes, in pixels of the window.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -141,6 +147,17 @@ impl Layout {
             right: t.right + spare,
             bottom: t.bottom.max(y + self.icon + 46.0 * self.scale) + spare,
         }
+    }
+
+    /// Where the picture of the line around the icon of the tile `n` goes: whole pixels, so that
+    /// the line stays sharp.
+    pub fn halo_at(&self, n: usize) -> (f32, f32) {
+        let (x, y) = self.icon_at(n);
+        let out = HALO * self.scale;
+        (
+            (x - out).round() - HALO_SPARE,
+            (y - out).round() - HALO_SPARE,
+        )
     }
 
     /// Which tile of the page is under the point, if any.
@@ -286,14 +303,6 @@ impl FolderLayout {
     }
 }
 
-/// What one frame shows.
-/// The highlight of the tile in focus: it leaves `from` and arrives (`t` from 0 to 1) at the focus.
-#[derive(Clone, Copy)]
-pub struct Glow {
-    pub from: Option<usize>,
-    pub t: f32,
-}
-
 /// A page is being turned: the one the screen leaves, and how far (0 to 1, eased) it has gone.
 #[derive(Clone, Copy)]
 pub struct Slide {
@@ -334,7 +343,6 @@ pub struct View<'a> {
     /// What the empty search field says instead of "Pesquisar".
     pub notice: Option<&'a str>,
     pub focus: usize,
-    pub glow: Glow,
     pub slide: Option<Slide>,
     /// The arrow the mouse is over (-1 left, 1 right).
     pub arrow: Option<i8>,
@@ -367,6 +375,8 @@ fn touch(a: &D2D_RECT_F, b: &D2D_RECT_F) -> bool {
 
 pub struct Canvas {
     win: Option<WindowTarget>,
+    /// The line around the app in focus.
+    halo: Option<Slider>,
     ctx: ID2D1DeviceContext,
     dw: IDWriteFactory,
     label: IDWriteTextFormat,
@@ -432,6 +442,7 @@ impl Canvas {
             title.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             title.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             Ok(Canvas {
+                halo: None,
                 win: Some(WindowTarget::new(gpu, hwnd, w, h)?),
                 ctx,
                 dw,
@@ -752,49 +763,40 @@ impl Canvas {
         Ok(())
     }
 
-    /// The line around the app in focus, close to its icon. It slides from the app it leaves
-    /// to the one it reaches.
-    fn highlight(&mut self, l: &Layout, v: &View, page: usize) -> Result<()> {
-        // Nothing found: nothing is in focus.
-        if v.tiles.is_empty()
-            || v.folder.is_some()
-            || v.jiggle.is_some()
-            || v.menu.is_some()
-            || v.drag.is_some()
-        {
-            return Ok(());
+    /// Draws, once, the line around the app in focus. It is a picture of its own over the grid:
+    /// Windows slides it, and the grid is not drawn again on the way.
+    ///
+    /// Only with the window already on the screen: two pictures shown in a hidden window wait for
+    /// each other, and the Launchpad takes 10 to 30 ms more to open.
+    fn make_halo(&self, icon: f32) -> Option<Slider> {
+        let win = self.win.as_ref()?;
+        let gpu = Gpu::shared().ok()?;
+        let side = icon + 2.0 * HALO * self.scale;
+        let radius = icon * 0.225 + HALO * self.scale;
+        let size = side.ceil() as u32 + 2 * HALO_SPARE as u32;
+        Slider::new(&gpu, win, &self.ctx, (size, size), || {
+            let r = rect(HALO_SPARE, HALO_SPARE, side, side);
+            self.round(r, radius, WHITE, 0.035)?;
+            self.rim(r, radius, 0.24)
+        })
+        .ok()
+    }
+
+    /// Puts the line around the tile `n` of the page, sliding for `secs` from the one it leaves,
+    /// or takes it away.
+    pub fn light(&mut self, l: &Layout, n: Option<usize>, secs: f32) {
+        if n.is_some() && self.halo.is_none() {
+            self.halo = self.make_halo(l.icon);
         }
-        let per = l.per_page();
-        let grow = 7.0 * self.scale;
-        let around = |slot: usize| {
-            (slot / per == page).then(|| {
-                let (x, y) = l.icon_at(slot % per);
-                rect(x - grow, y - grow, l.icon + 2.0 * grow, l.icon + 2.0 * grow)
-            })
+        let Some(halo) = &mut self.halo else {
+            return;
         };
-        let to = around(v.focus);
-        let from = v.glow.from.and_then(around);
-        let (r, a) = match (from, to) {
-            (Some(a), Some(b)) => {
-                let k = v.glow.t;
-                let mix = |p: f32, q: f32| p + (q - p) * k;
-                (
-                    D2D_RECT_F {
-                        left: mix(a.left, b.left),
-                        top: mix(a.top, b.top),
-                        right: mix(a.right, b.right),
-                        bottom: mix(a.bottom, b.bottom),
-                    },
-                    1.0,
-                )
+        match n {
+            Some(n) => {
+                let _ = halo.go(l.halo_at(n), secs);
             }
-            (None, Some(b)) => (b, v.glow.t),
-            _ => return Ok(()),
-        };
-        let radius = l.icon * 0.225 + grow;
-        self.round(r, radius, WHITE, 0.035 * a)?;
-        self.rim(r, radius, 0.24 * a)?;
-        Ok(())
+            None => halo.hide(),
+        }
     }
 
     /// Is any of this inside the part that is being drawn?
@@ -1118,10 +1120,7 @@ impl Canvas {
                 self.page_at(&l, v, sl.from, -dir * sl.t * w)?;
                 self.page_at(&l, v, page, dir * (1.0 - sl.t) * w)?;
             }
-            _ => {
-                self.page_at(&l, v, page, 0.0)?;
-                self.highlight(&l, v, page)?;
-            }
+            _ => self.page_at(&l, v, page, 0.0)?,
         }
         self.arrows(&l, v, w, page, v.tiles.len().div_ceil(per))?;
         if let Some(m) = &v.menu {
@@ -1262,6 +1261,22 @@ mod tests {
                 assert!(part.left <= x - grow && part.top <= y - grow);
                 assert!(part.right >= x + l.icon + grow);
                 assert!(part.bottom >= y + l.icon + 46.0 * scale);
+            }
+        }
+    }
+
+    /// The picture of the line rests on whole pixels, around the icon and inside the part that is
+    /// drawn again.
+    #[test]
+    fn the_line_around_the_app_stays_sharp_and_close() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let l = Layout::new(2560.0, 1440.0, scale, &Prefs::default());
+            for n in 0..l.per_page() {
+                let ((hx, hy), (x, y)) = (l.halo_at(n), l.icon_at(n));
+                assert_eq!((hx.fract(), hy.fract()), (0.0, 0.0));
+                for d in [x - hx, y - hy] {
+                    assert!((d - HALO * scale - HALO_SPARE).abs() <= 0.5);
+                }
             }
         }
     }

@@ -2,6 +2,13 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.12.1 (2026-12-22)
+
+### Mudou
+- O destaque em volta do app é uma camada própria, desenhada uma vez, que o Windows desliza na velocidade do monitor. Antes, cada passo do caminho redesenhava um pedaço da tela. Mesmo visual e mesma duração. Medido em 144 Hz, com o mouse trocando de app sem parar: o processador cai de uns 0,85% para 0,09% do PC (na 0.11.3 eram de 0,2 a 0,4%), e a placa de vídeo, no Launchpad, de uns 530 para 125 ms em 9,5 s.
+- Trocar de app no meio do caminho continua de onde o destaque está, em vez de pular.
+- No modo editar os ícones tremem com metade dos passos em monitor rápido (72 por segundo em 144 Hz): o processador cai de 3,4% para 2% do PC.
+
 ## 0.12.0 (2026-12-22)
 
 ### Mudou

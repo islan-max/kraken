@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.7 (2026-12-22)
+
+### Interno
+- A parte que desenha ganhou uma camada pequena que o Windows desliza sozinho (`Slider`), usada no destaque do Launchpad. Sem mudança para quem usa.
+
 ## 1.6.6 (2026-12-22)
 
 ### Corrigido

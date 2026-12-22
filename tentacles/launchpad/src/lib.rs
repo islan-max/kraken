@@ -18,15 +18,14 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use apps::App;
 use arrange::Slot;
-use kraken_core::config::{Config, Hold, Launchpad as Prefs};
+use kraken_core::config::{Config, Hold, Launchpad as Prefs, Names};
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
 use kraken_dock::glass::{Composer, Glass};
 use kraken_dock::gpu::Gpu;
 use kraken_dock::{actions, pace};
 use view::{
-    Canvas, Drag, Drop, FolderLayout, FolderView, Glow, Layout, MenuEntry, MenuView, Slide, Tile,
-    View,
+    Canvas, Drag, Drop, FolderLayout, FolderView, Layout, MenuEntry, MenuView, Slide, Tile, View,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -107,10 +106,12 @@ struct Open {
     shown: Cell<Option<std::time::Instant>>,
     /// Icons came: they are drawn together in the next step, not one picture for each.
     fresh: Cell<bool>,
-    /// The highlight: the tile it leaves, the one it goes to, and since when.
-    glow: Cell<(Option<usize>, usize, std::time::Instant)>,
     caret: Cell<bool>,
-    /// Where the highlight was in the last picture. `None` when that picture had something moving
+    /// The tile of the page with the line around it, if any.
+    halo: Cell<Option<usize>>,
+    /// The first step came: the window is on the screen.
+    on_screen: Cell<bool>,
+    /// Where the app in focus was in the last picture. `None` when that picture had something moving
     /// or on top of the grid: the next one is drawn whole.
     lit: Cell<Option<D2D_RECT_F>>,
     /// The page the screen left, the one it shows, and since when.
@@ -165,6 +166,8 @@ struct Menu {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Frame {
     More,
+    /// Only the apps shake (the edit mode): small and slow, half of the steps are enough.
+    Shake,
     Still,
     /// The Launchpad finished going out.
     Gone,
@@ -176,7 +179,7 @@ enum Change {
     All,
     /// The caret of the search field blinked.
     Caret,
-    /// The highlight is on its way, or left for another app.
+    /// Another app has the focus, or something is still moving.
     Glow,
 }
 
@@ -217,7 +220,7 @@ const BLUR: f32 = 14.0;
 /// The caret of the search field blinks while the Launchpad is on the screen.
 const TIMER_CARET: usize = 4;
 const CARET_MS: u32 = 530;
-const GLOW_MS: f32 = 90.0;
+const GLOW_SECS: f32 = 0.09;
 const PAGE_MS: f32 = 280.0;
 
 thread_local! {
@@ -584,8 +587,9 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         press: None,
         shown: Cell::new(None),
         fresh: Cell::new(false),
-        glow: Cell::new((None, 0, std::time::Instant::now())),
         caret: Cell::new(true),
+        halo: Cell::new(None),
+        on_screen: Cell::new(false),
         lit: Cell::new(None),
         turn: Cell::new((0, 0, std::time::Instant::now())),
         arrow: None,
@@ -613,9 +617,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
     IS_OPEN.store(true, Ordering::SeqCst);
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
-        if OPEN.with(|o| o.borrow().as_ref().is_some_and(|s| s.cfg.animation)) {
-            pace::run(hwnd, WM_FRAME);
-        }
+        pace::run(hwnd, WM_FRAME);
         SetTimer(Some(hwnd), TIMER_CARET, CARET_MS, None);
         take_front(hwnd);
         let _ = SetFocus(Some(hwnd));
@@ -701,6 +703,9 @@ impl Open {
             self.fade_out(t);
             return if t >= 1.0 { Frame::Gone } else { Frame::More };
         }
+        if !self.on_screen.replace(true) {
+            self.light();
+        }
         let mut more = false;
         if self.entering.get() {
             // Counted from the first step: showing the window takes its time.
@@ -714,19 +719,22 @@ impl Open {
         let fresh = self.fresh.replace(false);
         if fresh || self.sliding.get() || self.edit.is_some() {
             // Asked before drawing: the picture that finds it stopped is the last one, whole.
-            let moving = self.glowing();
+            let moving = self.turning();
             self.sliding.set(moving);
             let _ = self.draw(if fresh { Change::All } else { Change::Glow });
             more |= moving || self.edit.is_some();
         }
-        if more { Frame::More } else { Frame::Still }
+        match (more, self.edit) {
+            (true, Some(_)) if !self.entering.get() && !self.sliding.get() => Frame::Shake,
+            (true, _) => Frame::More,
+            (false, _) => Frame::Still,
+        }
     }
 
-    /// The highlight is still sliding from one tile to the other.
-    fn glowing(&self) -> bool {
-        self.cfg.animation
-            && (self.glow.get().2.elapsed().as_secs_f32() * 1000.0 < GLOW_MS
-                || self.turn.get().2.elapsed().as_secs_f32() * 1000.0 < PAGE_MS)
+    /// A page is still being turned.
+    fn turning(&self) -> bool {
+        let (left, now, began) = self.turn.get();
+        self.cfg.animation && left != now && began.elapsed().as_secs_f32() * 1000.0 < PAGE_MS
     }
 
     /// The mouse over a tile puts it in focus. Says what has to be drawn again, if anything.
@@ -801,15 +809,18 @@ impl Open {
         arrange::save(&self.apps, &self.slots);
     }
 
+    /// The line around the app in focus goes to where the last picture says.
+    fn light(&self) {
+        let secs = if self.cfg.animation { GLOW_SECS } else { 0.0 };
+        self.canvas
+            .borrow_mut()
+            .light(&self.layout(), self.halo.get(), secs);
+    }
+
     /// Draws again only the part that `change` touches, if the rest of the picture is still.
     fn draw(&self, change: Change) -> windows::core::Result<()> {
         let (w, h) = self.size;
         let focus = self.focus.min(self.count().saturating_sub(1));
-        let (mut from, mut to, mut since) = self.glow.get();
-        if to != focus {
-            (from, to, since) = (Some(to), focus, std::time::Instant::now());
-            self.glow.set((from, to, since));
-        }
         let per = self.layout().per_page();
         let at = focus / per;
         let (mut left, mut now, mut began) = self.turn.get();
@@ -818,19 +829,10 @@ impl Open {
             self.turn.set((left, now, began));
         }
         let slid = (began.elapsed().as_secs_f32() * 1000.0 / PAGE_MS).min(1.0);
-        let slide = (self.cfg.animation && slid < 1.0).then(|| Slide {
+        let slide = (self.cfg.animation && left != now && slid < 1.0).then(|| Slide {
             from: left,
             t: 1.0 - (1.0 - slid).powi(3),
         });
-        let t = if self.cfg.animation {
-            (since.elapsed().as_secs_f32() * 1000.0 / GLOW_MS).min(1.0)
-        } else {
-            1.0
-        };
-        let glow = Glow {
-            from: from.filter(|_| t < 1.0),
-            t: 1.0 - (1.0 - t).powi(3),
-        };
         let found;
         let tiles: Vec<Tile> = if self.searching() {
             found = apps::filter(&self.apps, &self.query);
@@ -877,7 +879,6 @@ impl Open {
             query: &self.query,
             notice: self.notice,
             focus,
-            glow,
             slide,
             arrow: self.arrow,
             edge: self.edge,
@@ -895,14 +896,10 @@ impl Open {
             && v.drag.is_none()
             && v.folder.is_none();
         let l = self.layout();
-        let lit = still.then(|| {
-            let here = l.lit(focus % per);
-            match v.glow.from.filter(|f| f / per == at) {
-                Some(from) => view::both(here, l.lit(from % per)),
-                None => here,
-            }
-        });
-        // The part is what the highlight touches now and what it touched before.
+        let lit = still.then(|| l.lit(focus % per));
+        self.halo
+            .set((still && !tiles.is_empty()).then_some(focus % per));
+        // What changes is the name of the app that had the focus and of the one that has it.
         let part = match (change, self.lit.get(), lit) {
             (Change::Caret, Some(_), Some(_)) => Some(l.search),
             (Change::Glow, Some(before), Some(now)) => Some(view::both(before, now)),
@@ -911,9 +908,21 @@ impl Open {
         if change != Change::Caret || part.is_none() {
             self.lit.set(lit);
         }
-        let drawn = self.canvas.borrow_mut().draw(w, h, &v, part);
+        let mut canvas = self.canvas.borrow_mut();
+        // The line around the app is not part of this picture: if the names do not follow the
+        // focus, there is nothing to draw again.
+        let same = change == Change::Glow && part.is_some() && self.cfg.names != Names::Focus;
+        let drawn = if same {
+            Ok(())
+        } else {
+            canvas.draw(w, h, &v, part)
+        };
         if drawn.is_err() {
             self.lit.set(None);
+        }
+        drop(canvas);
+        if self.on_screen.get() {
+            self.light();
         }
         // What was missing is asked of the thread of the icons, the page on the screen first.
         let wish = self.canvas.borrow_mut().take_wish();
@@ -1669,9 +1678,9 @@ fn act_on(change: Change, f: impl FnOnce(&mut Open) -> bool) {
             if let Err(e) = state.draw(change) {
                 info!("launchpad: não desenhou ({e})");
             }
-            // Frames only come while the highlight is moving.
+            // Frames only come while a page is being turned.
             let hwnd = WINDOW.load(Ordering::SeqCst);
-            if state.glowing() && hwnd != 0 {
+            if state.turning() && hwnd != 0 {
                 state.sliding.set(true);
                 pace::run(HWND(hwnd as *mut _), WM_FRAME);
             }
@@ -1937,7 +1946,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_FRAME => {
             pace::taken(hwnd);
             match OPEN.with(|o| o.borrow().as_ref().map(Open::next_frame)) {
-                Some(Frame::More) => {}
+                Some(Frame::More) => pace::calm(hwnd, false),
+                Some(Frame::Shake) => pace::calm(hwnd, true),
                 Some(Frame::Still) | None => pace::rest(hwnd),
                 Some(Frame::Gone) => close(),
             }
