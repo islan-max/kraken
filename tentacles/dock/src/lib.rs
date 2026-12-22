@@ -9,26 +9,29 @@ pub mod glass;
 pub mod gpu;
 pub mod icons;
 mod jumplist;
+mod keys;
 pub mod marks;
 pub mod menu;
 mod minimize;
 pub mod monitors;
 mod order;
+pub mod pace;
 pub mod pins;
+pub mod power;
 mod preview;
 pub mod progress;
 pub mod render;
+pub mod set;
 pub mod settings;
 mod taskbar;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
-use kraken_core::config::{self, Hide, Motion, Shortcut};
+use kraken_core::config::{self, Hide, Motion};
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -41,9 +44,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_KEYUP, ReleaseCapture, SendInput, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
-    TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -84,19 +85,14 @@ const PEEK: Duration = Duration::from_millis(2300);
 /// The icon under the mouse lights up for a moment and fades (measured on MyDockFinder).
 const GLOW_HOLD: Duration = Duration::from_millis(380);
 const GLOW_SECS: f32 = 0.045;
-/// Posted by the keyboard hook: wParam = position (1–9), lParam = 1 when Shift is held.
+/// Posted by the keyboard hook (keys.rs): wParam = position (1–9) or one of its commands,
+/// lParam = 1 when Shift is held.
 const WM_APP_HOTKEY: u32 = WM_APP + 1;
-/// Posted by the pacer thread once per screen refresh while something moves.
+/// Posted once per screen refresh while something moves (pace.rs).
 const WM_APP_FRAME: u32 = WM_APP + 2;
-/// Positions of the keyboard hook that are not an app.
-const KEY_PANEL: usize = 100;
-const KEY_SHOW: usize = 101;
 
-static ANIMATING: AtomicBool = AtomicBool::new(false);
-static CALM: AtomicBool = AtomicBool::new(false);
-static FRAME_PENDING: AtomicBool = AtomicBool::new(false);
+/// The dock that gets the frames of all.
 static FRAME_HWND: AtomicIsize = AtomicIsize::new(0);
-static PACER: OnceLock<std::thread::Thread> = OnceLock::new();
 
 // Menu command ids.
 const CMD_CLOSE: usize = 10;
@@ -243,7 +239,7 @@ struct State {
     /// The beats of the marks count from here.
     born: Instant,
     menu_open: bool,
-    kb_hook: Option<HHOOK>,
+    kb_hook: Option<keys::Hook>,
     /// Tells the dock when a window starts to minimize.
     min_hook: Option<windows::Win32::UI::Accessibility::HWINEVENTHOOK>,
     theme: render::Theme,
@@ -289,8 +285,6 @@ impl Tentacle for Dock {
         let shell_hook = unsafe { RegisterWindowMessageW(WideStr::new("SHELLHOOK").pcwstr()) };
         let config_changed =
             unsafe { RegisterWindowMessageW(WideStr::new(config::CHANGED).pcwstr()) };
-        let kb_hook =
-            unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) }.ok();
         STATE.with(|s| {
             *s.borrow_mut() = Some(State {
                 docks: Vec::new(),
@@ -304,7 +298,7 @@ impl Tentacle for Dock {
                 focused: root_of(unsafe { GetForegroundWindow() }),
                 born: Instant::now(),
                 menu_open: false,
-                kb_hook,
+                kb_hook: keys::Hook::new(),
                 min_hook: unsafe {
                     let h = windows::Win32::UI::Accessibility::SetWinEventHook(
                         EVENT_SYSTEM_MINIMIZESTART,
@@ -341,11 +335,7 @@ impl Tentacle for Dock {
         progress::stop();
         let docks: Vec<HWND> = with_state(|st| {
             st.taskbar.restore();
-            if let Some(h) = st.kb_hook.take() {
-                unsafe {
-                    let _ = UnhookWindowsHookEx(h);
-                }
-            }
+            st.kb_hook = None;
             if let Some(h) = st.min_hook.take() {
                 unsafe {
                     let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(h);
@@ -667,12 +657,13 @@ fn rebuild(quiet: bool) {
         });
     }
     if let Some(h) = first {
+        keys::tell(h);
         unsafe {
             let _ = RegisterShellHookWindow(h);
         }
     }
-    // A frame on its way to a window that is gone never arrives, and nothing would move again.
-    FRAME_PENDING.store(false, Ordering::Release);
+    // The frames went to a window that is gone.
+    pace::rest(frame_window());
     refresh_all(true);
     start_anim();
 }
@@ -1431,44 +1422,11 @@ fn start_anim() {
     ears::wake();
     let Some(h) = first_dock() else { return };
     FRAME_HWND.store(h.0 as isize, Ordering::Relaxed);
-    ANIMATING.store(true, Ordering::Release);
-    PACER
-        .get_or_init(|| {
-            std::thread::Builder::new()
-                .name("kraken-quadros".into())
-                .spawn(pacer)
-                .map(|j| j.thread().clone())
-                .unwrap_or_else(|_| std::thread::current())
-        })
-        .unpark();
+    pace::run(h, WM_APP_FRAME);
 }
 
-/// Waits for each screen refresh (DwmFlush) and tells the dock to draw the next frame.
-/// Sleeps while nothing is moving.
-fn pacer() {
-    let mut sent = Instant::now();
-    loop {
-        if !ANIMATING.load(Ordering::Acquire) {
-            std::thread::park();
-            continue;
-        }
-        if unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_err() {
-            std::thread::sleep(Duration::from_millis(16));
-        }
-        // Hops and marks are small and slow: on fast screens they get one frame in two.
-        if CALM.load(Ordering::Relaxed) && sent.elapsed() < Duration::from_millis(11) {
-            continue;
-        }
-        sent = Instant::now();
-        if !FRAME_PENDING.swap(true, Ordering::AcqRel) {
-            let h = HWND(FRAME_HWND.load(Ordering::Relaxed) as *mut _);
-            unsafe {
-                if PostMessageW(Some(h), WM_APP_FRAME, WPARAM(0), LPARAM(0)).is_err() {
-                    FRAME_PENDING.store(false, Ordering::Release);
-                }
-            }
-        }
-    }
+fn frame_window() -> HWND {
+    HWND(FRAME_HWND.load(Ordering::Relaxed) as *mut _)
 }
 
 /// Marks dock `i` to be drawn again at the next screen refresh.
@@ -1542,7 +1500,7 @@ pub fn theme_for(c: &config::Config) -> Theme {
 /// One frame: moves the zoom and the slide by the time that really passed, and draws what
 /// changed.
 fn animate() {
-    FRAME_PENDING.store(false, Ordering::Release);
+    pace::taken(frame_window());
     let now = Instant::now();
     let dt = LAST_FRAME
         .replace(Some(now))
@@ -1657,10 +1615,10 @@ fn animate() {
     }
     let others = minimize::step() | preview::step(dt);
     busy |= others;
-    CALM.store(!(quick || others), Ordering::Relaxed);
+    pace::calm(frame_window(), !(quick || others));
     let dirty = with_state(|st| st.docks.iter().any(|d| d.dirty)).unwrap_or(false);
     if !busy && !dirty {
-        ANIMATING.store(false, Ordering::Release);
+        pace::rest(frame_window());
         LAST_FRAME.set(None);
     }
 }
@@ -1984,9 +1942,39 @@ fn on_wheel(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
     }
 }
 
+/// The power screen, over the monitor where the mouse is.
+fn open_power_screen() {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    let mon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    let place = with_state(|st| {
+        let d = st
+            .docks
+            .iter()
+            .find(|d| d.monitor == mon)
+            .or(st.docks.first())?;
+        Some((
+            d.mon_rect,
+            (d.scale / 1.25).max(1.0),
+            st.theme.light,
+            st.gpu.clone()?,
+            st.composer.clone().filter(|_| settings::blur()),
+        ))
+    })
+    .flatten();
+    let Some((rect, u, light, gpu, composer)) = place else {
+        return;
+    };
+    if let Some(choice) = power::show(&gpu, composer.as_ref(), light, u, rect) {
+        power::run(choice);
+    }
+}
+
 /// Win + 1…9 (from the keyboard hook): the app in that position on the dock under the mouse.
 fn on_hotkey(n: usize, new_instance: bool) {
-    if n == KEY_PANEL {
+    if n == keys::PANEL {
         actions::open_settings();
         return;
     }
@@ -1995,7 +1983,11 @@ fn on_hotkey(n: usize, new_instance: bool) {
         let _ = GetCursorPos(&mut pt);
     }
     let mon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
-    if n == KEY_SHOW {
+    if n == keys::POWER {
+        open_power_screen();
+        return;
+    }
+    if n == keys::SHOW {
         with_state(|st| {
             let at = st.docks.iter().position(|d| d.monitor == mon);
             if let Some(d) = st.docks.get_mut(at.unwrap_or(0)) {
@@ -2105,79 +2097,6 @@ fn apply_settings() {
         actions::start_with_windows(start);
     }
     info!("barra de tarefas: configurações novas aplicadas");
-}
-
-/// Low-level keyboard hook: catches our shortcuts before Windows does.
-unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    thread_local! {
-        static SWALLOWED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
-    if code == HC_ACTION as i32 {
-        let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
-        let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
-        let is_digit = (0x31..=0x39).contains(&k.vkCode);
-        let pressed =
-            |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0;
-        if down && SWALLOWED.with(|s| s.get()) == k.vkCode {
-            // Still held from the last time.
-            return LRESULT(1);
-        }
-        let held = Shortcut {
-            win: pressed(VK_LWIN) || pressed(VK_RWIN),
-            ctrl: pressed(VK_CONTROL),
-            alt: pressed(VK_MENU),
-            shift: pressed(VK_SHIFT),
-            key: k.vkCode,
-        };
-        let keys = &settings::get().keys;
-        let command = if keys.panel == Some(held) {
-            Some(KEY_PANEL)
-        } else if keys.show_dock == Some(held) {
-            Some(KEY_SHOW)
-        } else if is_digit && keys.numbers && held.win && !held.ctrl && !held.alt {
-            Some((k.vkCode - 0x30) as usize)
-        } else {
-            None
-        };
-        if let Some(command) = command.filter(|_| down) {
-            if let Some(h) = first_dock() {
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(h),
-                        WM_APP_HOTKEY,
-                        WPARAM(command),
-                        LPARAM(held.shift as isize),
-                    );
-                }
-            }
-            // A dummy key so releasing Win alone does not open the Start menu.
-            send_dummy_key();
-            SWALLOWED.with(|s| s.set(k.vkCode));
-            return LRESULT(1);
-        }
-        if !down && SWALLOWED.with(|s| s.get()) == k.vkCode {
-            SWALLOWED.with(|s| s.set(0));
-            return LRESULT(1);
-        }
-    }
-    unsafe { CallNextHookEx(None, code, wp, lp) }
-}
-
-fn send_dummy_key() {
-    let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0xE8),
-                dwFlags: flags,
-                ..Default::default()
-            },
-        },
-    };
-    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
-    unsafe {
-        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-    }
 }
 
 fn group_at(hwnd: HWND, x: i32) -> Option<AppGroup> {

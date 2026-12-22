@@ -2,6 +2,26 @@
 
 O painel de configurações tem versão própria, separada da do Kraken.
 
+## 0.5.0 (2026-12-21)
+
+### Novo
+- Página "Launchpad": "Segurar o botão esquerdo" ganha "Modo editar" (os apps tremem e dá para tirar da lista), que passa a ser o padrão.
+
+## 0.4.0 (2026-12-20)
+
+### Novo
+- Página "Launchpad" com as opções: tamanho dos ícones, apps por linha e por página, nome dos apps, fundo, animações, setas, pastas e as listas (mostrar escondidos, desfazer organização, atualizar lista).
+
+## 0.3.0 (2026-12-18)
+
+### Novo
+- Em Teclas, o atalho "Tela de energia" (padrão Win+S).
+
+## 0.2.5 (2026-12-17)
+
+### Mudado
+- A folha de dentro tem o canto na mesma curva da janela.
+
 ## 0.2.4 (2026-12-16)
 
 ### Mudado

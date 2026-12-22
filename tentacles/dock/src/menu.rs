@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use kraken_core::win::WideStr;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_GRADIENT_STOP};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
     D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
@@ -85,7 +85,7 @@ pub enum Entry {
 
 /// Colours (BGR) for the Windows theme. The veil is the dock's, only stronger so that the text
 /// stays readable over anything.
-struct Look {
+pub struct Look {
     veil: [u8; 3],
     veil_alpha: f32,
     rim_alpha: f32,
@@ -100,7 +100,7 @@ struct Look {
 }
 
 impl Look {
-    fn new(light: bool, accent: [u8; 3]) -> Self {
+    pub fn new(light: bool, accent: [u8; 3]) -> Self {
         let (accent, danger) = (readable(accent, light), readable(RED, light));
         if light {
             Look {
@@ -134,28 +134,28 @@ impl Look {
 
 // Sizes in pixels, all times `u` (1 at 100% and 125%, like the dock).
 const ROW: f32 = 36.0;
-const TILE: f32 = 64.0;
-const TILE_GAP: f32 = 5.0;
+pub const TILE: f32 = 64.0;
+pub const TILE_GAP: f32 = 5.0;
 const SEP: f32 = 13.0;
 /// Space between the quick actions and the list.
 const AFTER_TILES: f32 = 4.0;
-const PAD: f32 = 7.0;
+pub const PAD: f32 = 7.0;
 /// Space from the edge of a line to its icon, and from the icon to the text.
 const INSET: f32 = 11.0;
 const ICON: f32 = 20.0;
 const APP: f32 = 21.0;
 const ICON_GAP: f32 = 12.0;
-const RADIUS: f32 = 18.0;
+pub const RADIUS: f32 = 18.0;
 const FONT: f32 = 15.0;
 /// Text 10% thicker than normal, and what is added to the lines of the icons to match it.
 const WEIGHT: f32 = 440.0;
 const THICKEN: f32 = 0.68;
-const MIN_WIDTH: f32 = 248.0;
+pub const MIN_WIDTH: f32 = 248.0;
 /// Space between the menu and the dock.
 const ABOVE: f32 = 12.0;
 /// The same under the bar at the top.
 const BELOW: f32 = 6.0;
-const SHADOW: f32 = 30.0;
+pub const SHADOW: f32 = 30.0;
 /// The shadow is blurred anyway: it is made this many times smaller.
 const SHADOW_SHRINK: f32 = 4.0;
 /// Seconds to appear, to go away, and for the highlight to follow the mouse.
@@ -357,7 +357,7 @@ fn arrange(
                         w: tw,
                         h,
                         icon: fonts.picture(a.icon, u)?,
-                        text: fonts.layout(&a.text, &fonts.tile, tw, h * 0.34)?,
+                        text: fonts.layout(&a.text, &fonts.tile, tw, h * TILE_TEXT_H)?,
                         lit: 0.0,
                     });
                 }
@@ -586,6 +586,202 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> D2D1_ROUNDED_RECT {
     }
 }
 
+/// The body of the panel, over the glass: the veil (`veil` is its opacity) and the thin line.
+pub fn draw_panel(
+    ctx: &ID2D1DeviceContext,
+    look: &Look,
+    at: D2D_RECT_F,
+    u: f32,
+    veil: f32,
+) -> Result<()> {
+    let (x, y, w, h) = (at.left, at.top, at.right - at.left, at.bottom - at.top);
+    let panel = rounded(x, y, w, h, RADIUS * u);
+    let line = rounded(x + 0.5, y + 0.5, w - 1.0, h - 1.0, RADIUS * u - 0.5);
+    unsafe {
+        ctx.FillRoundedRectangle(&panel, &solid(ctx, look.veil, veil)?);
+        let rim = solid(ctx, [255, 255, 255], look.rim_alpha)?;
+        ctx.DrawRoundedRectangle(&line, &rim, 1.7 * u.floor(), None);
+    }
+    Ok(())
+}
+
+/// The square of a quick action. Shaded inside, from the top down, and with a lighter edge: it
+/// reads as a button.
+fn draw_square(
+    ctx: &ID2D1DeviceContext,
+    look: &Look,
+    at: D2D_RECT_F,
+    u: f32,
+    here: f32,
+) -> Result<()> {
+    let (x, y, w, h) = (at.left, at.top, at.right - at.left, at.bottom - at.top);
+    let corner = (RADIUS - PAD) * u;
+    let shape = rounded(x, y, w, h, corner);
+    let a = look.tile_alpha * here;
+    let shade = |by: f32| color(look.text, a * by);
+    let (top, bottom) = look.tile_shade;
+    let stops = [(0.0, shade(top)), (1.0, shade(bottom))]
+        .map(|(position, color)| D2D1_GRADIENT_STOP { position, color });
+    unsafe {
+        let stops = ctx
+            .cast::<ID2D1RenderTarget>()?
+            .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let down = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 { x: 0.0, y },
+            endPoint: Vector2 { x: 0.0, y: y + h },
+        };
+        let body = ctx.CreateLinearGradientBrush(&down, None, &stops)?;
+        ctx.FillRoundedRectangle(&shape, &body);
+        let edge = rounded(x + 0.5, y + 0.5, w - 1.0, h - 1.0, corner);
+        let light = solid(ctx, [255, 255, 255], a * 0.35)?;
+        ctx.DrawRoundedRectangle(&edge, &light, 1.0, None);
+    }
+    Ok(())
+}
+
+/// The highlight of what is under the mouse: red for what can lose work.
+fn draw_lit(
+    ctx: &ID2D1DeviceContext,
+    look: &Look,
+    at: D2D_RECT_F,
+    u: f32,
+    danger: bool,
+    lit: f32,
+) -> Result<()> {
+    let c = if danger { look.danger } else { look.text };
+    let (w, h) = (at.right - at.left, at.bottom - at.top);
+    let shape = rounded(at.left, at.top, w, h, (RADIUS - PAD) * u);
+    unsafe { ctx.FillRoundedRectangle(&shape, &solid(ctx, c, look.hover_alpha * lit)?) };
+    Ok(())
+}
+
+/// An icon in its two colours, centred on (`cx`, `cy`); all red for what can lose work.
+#[allow(clippy::too_many_arguments)]
+fn draw_glyph(
+    ctx: &ID2D1DeviceContext,
+    look: &Look,
+    duo: &Duo,
+    (cx, cy): (f32, f32),
+    u: f32,
+    danger: bool,
+    lit: f32,
+    here: f32,
+) -> Result<()> {
+    let (base, accent) = if danger {
+        (look.danger, look.danger)
+    } else {
+        (look.text, look.accent)
+    };
+    let base = solid(ctx, base, here)?.into();
+    let accent = solid(ctx, accent, here)?.into();
+    let grow = 1.0 + GROW * lit;
+    unsafe {
+        ctx.SetTransform(&Matrix3x2 {
+            m11: grow,
+            m12: 0.0,
+            m21: 0.0,
+            m22: grow,
+            m31: cx,
+            m32: cy,
+        });
+        duo.draw(ctx, &base, &accent, THICKEN * u);
+        ctx.SetTransform(&Matrix3x2::identity());
+    }
+    Ok(())
+}
+
+/// Where the icon and the name go inside a square, in parts of its height.
+const TILE_ICON: f32 = 0.35;
+const TILE_TEXT: f32 = 0.58;
+const TILE_TEXT_H: f32 = 0.34;
+
+/// The quick actions of this menu for another part of Kraken that draws them on its own screen
+/// (the Launchpad): the same squares, letters, icons and colours, from the same code.
+pub struct Tiles {
+    fonts: Fonts,
+    look: Look,
+    u: f32,
+    icons: std::collections::HashMap<char, Duo>,
+}
+
+impl Tiles {
+    pub fn new(ctx: &ID2D1DeviceContext, look: Look, u: f32) -> Result<Self> {
+        Ok(Tiles {
+            fonts: Fonts::new(ctx, u)?,
+            look,
+            u,
+            icons: std::collections::HashMap::new(),
+        })
+    }
+
+    pub fn unit(&self) -> f32 {
+        self.u
+    }
+
+    /// How wide each square has to be for these names, `columns` in a row.
+    pub fn width(&self, names: &[&str], columns: usize) -> f32 {
+        let n = columns.max(1) as f32;
+        let least = (MIN_WIDTH - 2.0 * PAD - (n - 1.0) * TILE_GAP) / n * self.u;
+        names
+            .iter()
+            .filter_map(|t| self.fonts.width(t, &self.fonts.tile).ok())
+            .fold(least, |w, t| w.max(t + 14.0 * self.u))
+            .ceil()
+    }
+
+    /// The panel over what is already blurred there.
+    pub fn panel(&self, ctx: &ID2D1DeviceContext, at: D2D_RECT_F) -> Result<()> {
+        draw_panel(ctx, &self.look, at, self.u, self.look.veil_alpha)
+    }
+
+    pub fn tile(
+        &mut self,
+        ctx: &ID2D1DeviceContext,
+        at: D2D_RECT_F,
+        icon: char,
+        name: &str,
+        danger: bool,
+        lit: f32,
+    ) -> Result<()> {
+        let (look, u) = (&self.look, self.u);
+        let (w, h) = (at.right - at.left, at.bottom - at.top);
+        draw_square(ctx, look, at, u, 1.0)?;
+        if lit > 0.0 {
+            draw_lit(ctx, look, at, u, danger, lit)?;
+        }
+        if let std::collections::hash_map::Entry::Vacant(v) = self.icons.entry(icon) {
+            v.insert(self.fonts.glyphs.cut(icon, ICON * u)?);
+        }
+        let middle = (at.left + w / 2.0, at.top + h * TILE_ICON);
+        draw_glyph(ctx, look, &self.icons[&icon], middle, u, danger, lit, 1.0)?;
+        let text = self
+            .fonts
+            .layout(name, &self.fonts.tile, w, h * TILE_TEXT_H)?;
+        let ink = if danger { look.danger } else { look.text };
+        self.write(ctx, at.left, at.top + h * TILE_TEXT, &text, ink)
+    }
+
+    /// A line of text in the middle of `at`, in the letters of the menu.
+    pub fn line(&self, ctx: &ID2D1DeviceContext, at: D2D_RECT_F, text: &str) -> Result<()> {
+        let (w, h) = (at.right - at.left, at.bottom - at.top);
+        let text = self.fonts.layout(text, &self.fonts.tile, w, h)?;
+        self.write(ctx, at.left, at.top, &text, self.look.text)
+    }
+
+    fn write(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        x: f32,
+        y: f32,
+        text: &IDWriteTextLayout,
+        ink: [u8; 3],
+    ) -> Result<()> {
+        let brush = solid(ctx, ink, 1.0)?;
+        unsafe { ctx.DrawTextLayout(Vector2 { x, y }, text, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE) };
+        Ok(())
+    }
+}
+
 fn redraw() {
     OPEN.with(|o| {
         let mut o = o.borrow_mut();
@@ -626,10 +822,7 @@ fn redraw() {
             } else {
                 1.0
             };
-            ctx.FillRoundedRectangle(&panel, &solid(&ctx, look.veil, veil)?);
-            let line = rounded(o + 0.5, o + 0.5, w - 1.0, h - 1.0, RADIUS * u - 0.5);
-            let rim = solid(&ctx, [255, 255, 255], look.rim_alpha)?;
-            ctx.DrawRoundedRectangle(&line, &rim, 1.7 * u.floor(), None);
+            draw_panel(&ctx, look, panel.rect, u, veil)?;
 
             // The line between groups fades out at both ends.
             let (from, to) = (o + PAD * u, o + w - PAD * u);
@@ -658,40 +851,14 @@ fn redraw() {
                 ctx.DrawTextLayout(Vector2 { x, y }, l, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 Ok(())
             };
-            let corner = (RADIUS - PAD) * u;
             for s in spots.iter().filter(|s| s.tile) {
-                let shape = rounded(o + s.x, o + s.y, s.w, s.h, corner);
-                let a = look.tile_alpha * ease(*shown / LINE_TAKES);
-                // Shaded inside, from the top down, and with a lighter edge: it reads as a button.
-                let shade = |by: f32| color(look.text, a * by);
-                let (top, bottom) = look.tile_shade;
-                let stops = [(0.0, shade(top)), (1.0, shade(bottom))]
-                    .map(|(position, color)| D2D1_GRADIENT_STOP { position, color });
-                let stops = ctx
-                    .cast::<ID2D1RenderTarget>()?
-                    .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-                let down = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: Vector2 { x: 0.0, y: o + s.y },
-                    endPoint: Vector2 {
-                        x: 0.0,
-                        y: o + s.y + s.h,
-                    },
-                };
-                let body = ctx.CreateLinearGradientBrush(&down, None, &stops)?;
-                ctx.FillRoundedRectangle(&shape, &body);
-                let edge = rounded(o + s.x + 0.5, o + s.y + 0.5, s.w - 1.0, s.h - 1.0, corner);
-                ctx.DrawRoundedRectangle(
-                    &edge,
-                    &solid(&ctx, [255, 255, 255], a * 0.35)?,
-                    1.0,
-                    None,
-                );
+                let at = rect(o + s.x, o + s.y, s.w, s.h);
+                draw_square(&ctx, look, at, u, ease(*shown / LINE_TAKES))?;
             }
             // The highlight stays in its place: one line lights up while the other goes out.
             for s in spots.iter().filter(|s| s.lit > 0.0) {
-                let c = if s.danger { look.danger } else { look.text };
-                let shape = rounded(o + s.x, o + s.y, s.w, s.h, corner);
-                ctx.FillRoundedRectangle(&shape, &solid(&ctx, c, look.hover_alpha * s.lit)?);
+                let at = rect(o + s.x, o + s.y, s.w, s.h);
+                draw_lit(&ctx, look, at, u, s.danger, s.lit)?;
             }
             let (mut row, mut last) = (0.0, f32::MIN);
             for s in spots.iter() {
@@ -708,30 +875,14 @@ fn redraw() {
                 let (x, y) = (o + s.x, o + s.y + (1.0 - here) * 8.0 * u);
                 // Centre of the icon.
                 let (cx, cy) = if s.tile {
-                    (x + s.w / 2.0, y + s.h * 0.35)
+                    (x + s.w / 2.0, y + s.h * TILE_ICON)
                 } else {
                     (x + (INSET + ICON / 2.0) * u, y + s.h / 2.0)
                 };
                 let grow = 1.0 + GROW * s.lit;
                 match &s.icon {
                     Picture::Glyph(duo) => {
-                        let (base, accent) = if s.danger {
-                            (look.danger, look.danger)
-                        } else {
-                            (look.text, look.accent)
-                        };
-                        let base = solid(&ctx, base, here)?.into();
-                        let accent = solid(&ctx, accent, here)?.into();
-                        ctx.SetTransform(&Matrix3x2 {
-                            m11: grow,
-                            m12: 0.0,
-                            m21: 0.0,
-                            m22: grow,
-                            m31: cx,
-                            m32: cy,
-                        });
-                        duo.draw(&ctx, &base, &accent, THICKEN * u);
-                        ctx.SetTransform(&Matrix3x2::identity());
+                        draw_glyph(&ctx, look, duo, (cx, cy), u, s.danger, s.lit, here)?;
                     }
                     Picture::App => {
                         if let Some(bmp) = app.as_ref() {
@@ -750,7 +901,7 @@ fn redraw() {
                 }
                 let words = if s.danger { look.danger } else { look.text };
                 if s.tile {
-                    draw(x, y + s.h * 0.58, &s.text, words, here)?;
+                    draw(x, y + s.h * TILE_TEXT, &s.text, words, here)?;
                 } else {
                     draw(x + (INSET + ICON + ICON_GAP) * u, y, &s.text, words, here)?;
                 }

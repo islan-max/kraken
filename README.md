@@ -10,9 +10,10 @@ Cada peça é um **tentáculo**: quando liga, desliga a peça nativa do Windows;
 
 | Parte | O que faz |
 | --- | --- |
-| [Barra de tarefas](tentacles/dock/CHANGELOG.md) | Apps abertos e fixados com onda no mouse, miniaturas e menu próprio. Uma em cada monitor, e some quando uma janela precisa do espaço |
-| [Barra de cima](tentacles/topbar/CHANGELOG.md) | App em foco, Bluetooth, rede, som, tela, bateria e hora. Acompanha a cor da janela encostada nela |
+| [Barra de tarefas](tentacles/dock/CHANGELOG.md) | Apps abertos e fixados com onda no mouse, miniaturas e menu próprio, que também reinicia o app. Também traz a tela de energia (Win+S): suspender, hibernar, reiniciar e desligar com a tela borrada. Uma em cada monitor, e some quando uma janela precisa do espaço |
+| [Barra de cima](tentacles/topbar/CHANGELOG.md) | App em foco, Bluetooth, rede, som (parando o mouse: aparelho, volume e bateria do fone), tela, bateria e hora, mais avisos que só aparecem quando importam (microfone mudo, VPN, disco cheio, transmissão de tela e outros). Acompanha a cor da janela encostada nela |
 | [Ilha](tentacles/island/CHANGELOG.md) | Hora e clima, música, chamadas, notificações dos apps e avisos de volume, brilho, Bluetooth e bateria. Abre em páginas de música, calendário, clima e hardware |
+| [Launchpad](tentacles/launchpad/CHANGELOG.md) | Tela cheia com o fundo desfocado (uma foto da tela de quando ele abre) e todos os apps instalados (programas e Loja) em páginas. A tecla **Windows** abre: já dá para digitar, o primeiro resultado fica em foco e o Enter abre. Os apps se arrastam para reordenar; botão direito abre as opções do app em quadrados (abrir, admin, fixar, local, copiar, editar, mover, esconder, remover); no espaço vazio, adiciona um atalho, ordena por nome ou procura apps novos; e segurar o botão esquerdo faz os apps tremerem (modo editar); pastas e outras opções ficam na página "Launchpad" do painel |
 | [Painel](crates/panel/CHANGELOG.md) | Configurações, aplicadas na hora |
 | [Vigia](crates/watcher/CHANGELOG.md) | Reabre o Kraken se ele cair ou travar. Na terceira queda seguida, devolve a barra do Windows |
 
@@ -32,7 +33,9 @@ Ele abre como administrador em todo logon. Para remover: `.\scripts\desinstalar.
 
 | Atalho | O que faz |
 | --- | --- |
+| **Windows** (sozinha) | Abre e fecha o Launchpad, no lugar do menu Iniciar. Digite para pesquisar, setas mudam o foco, **Enter** abre e **Esc** fecha. Arraste um app para reordenar (com as pastas ligadas no painel, solte sobre outro para criar uma pasta). Botão direito abre as opções do app (em **Editar** se troca o ícone e o nome); no espaço vazio, adiciona um atalho, ordena por nome ou acha apps novos. Setas nas laterais, a roda do mouse ou arrastar o fundo trocam de página. Se o Kraken fechar, a tecla volta ao menu Iniciar |
 | **Win + Shift + I** | Abre as configurações. O botão direito num espaço vazio da barra de tarefas também abre |
+| **Win + S** | Abre a tela de energia: suspender, hibernar, reiniciar e desligar. O botão do Windows na barra de cima também abre |
 | **Ctrl + Alt + Shift + Esc** | Emergência: fecha o Kraken e devolve a barra do Windows |
 
 Com o Kraken aberto, o **Não perturbe** do Windows fica ligado: é assim que o balão some e a notificação aparece só na ilha. Ele volta ao normal quando o Kraken fecha.
@@ -46,7 +49,7 @@ Com o Kraken aberto, o **Não perturbe** do Windows fica ligado: é assim que o 
 
 ## Desenvolvimento
 
-Para testar só a barra de cima, sem mexer no Kraken instalado: `cargo run -p kraken-topbar --example barra` (com `-- --sair` ela fecha). Para a ilha junto: `cargo run -p kraken-island --example ilha`.
+Para testar só a barra de cima, sem mexer no Kraken instalado: `cargo run -p kraken-topbar --example barra` (com `-- --sair` ela fecha). Para a ilha junto: `cargo run -p kraken-island --example ilha`. Para o Launchpad sozinho: `cargo run -p kraken-launchpad --example launchpad`.
 
 Cada mudança começa em uma issue, é feita em uma branch a partir de `develop` e entra por pull request.
 A `main` recebe apenas versões. As regras completas estão no [`CLAUDE.md`](CLAUDE.md).
@@ -55,4 +58,4 @@ O Kraken tem uma versão e cada tentáculo tem a sua. Toda mudança sobe a vers�
 
 ## Licença
 
-[MIT](LICENSE)
+[MIT](LICENSE). Os ícones da barra de cima são do [Material Symbols Rounded](https://github.com/google/material-design-icons) (Google, Apache 2.0).

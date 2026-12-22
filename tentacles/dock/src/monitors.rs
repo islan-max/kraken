@@ -15,7 +15,7 @@ use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI, MDT_RAW_DPI};
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 use windows::core::BOOL;
 
@@ -137,6 +137,36 @@ pub fn with_dock(c: &Dock) -> Vec<Monitor> {
     chosen
 }
 
+/// The scale of what stays at the top (bar and island): the one of Windows, and some more on big
+/// screens. Those are seen from farther away, and Windows gives both a notebook and a 27 inch
+/// monitor the same 125%.
+pub fn top_scale(m: HMONITOR) -> f32 {
+    let dpi = |kind| {
+        let (mut x, mut y) = (0, 0);
+        let got = unsafe { GetDpiForMonitor(m, kind, &mut x, &mut y) };
+        if got.is_ok() { x as f32 } else { 0.0 }
+    };
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let _ = unsafe { GetMonitorInfoW(m, &mut mi) };
+    let r = mi.rcMonitor;
+    let pixels = ((r.right - r.left) as f32).hypot((r.bottom - r.top) as f32);
+    // The real size comes from the screen itself; some (projectors, for example) do not say it.
+    let real = dpi(MDT_RAW_DPI);
+    let inches = if real > 0.0 { pixels / real } else { 0.0 };
+    dpi(MDT_EFFECTIVE_DPI).max(96.0) / 96.0 * farther(inches)
+}
+
+/// From the diagonal of the screen to how much bigger things are drawn.
+fn farther(inches: f32) -> f32 {
+    const NEAR: (f32, f32) = (17.0, 1.125);
+    const FAR: (f32, f32) = (27.0, 1.17);
+    let t = ((inches - NEAR.0) / (FAR.0 - NEAR.0)).clamp(0.0, 1.0);
+    NEAR.1 + (FAR.1 - NEAR.1) * t
+}
+
 /// Every screen there is: which, where and at what scale.
 type Setup = Vec<(isize, [i32; 4], u32)>;
 
@@ -209,6 +239,15 @@ mod tests {
 
     const A: (isize, [i32; 4], u32) = (1, [0, 0, 1920, 1080], 120);
     const B: (isize, [i32; 4], u32) = (2, [1920, 0, 3520, 900], 96);
+
+    #[test]
+    fn big_screens_get_a_bigger_bar() {
+        assert_eq!(farther(0.0), 1.125);
+        assert_eq!(farther(15.3), 1.125);
+        assert!(farther(24.0) > 1.14 && farther(24.0) < 1.17);
+        assert!((farther(27.1) - 1.17).abs() < 1e-5);
+        assert!((farther(65.0) - 1.17).abs() < 1e-5);
+    }
 
     #[test]
     fn waits_for_the_screens_to_settle() {

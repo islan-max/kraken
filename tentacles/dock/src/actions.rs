@@ -173,10 +173,12 @@ pub fn ask_explorer(args: &str) {
 /// How long a restart waits for the windows: the app may be asking about unsaved work. Past
 /// that the user chose to stay, and opening it later would come out of nowhere.
 const CLOSING: Duration = Duration::from_secs(60);
-/// And for the program itself to end after its last window. Some stay in the background.
+/// And for the app to end by itself after its last window. What is left after that (helper
+/// processes, the part near the clock) is ended, so that it really starts again.
 const ENDING: Duration = Duration::from_secs(2);
 
-/// Closes the app, on every monitor, and opens it again. It is asked to close, never killed.
+/// Closes the app, on every monitor, and opens it again. The windows are asked to close: the
+/// app can still ask about unsaved work.
 pub fn restart(group: &AppGroup) {
     /// Apps on their way: choosing it twice does not open two.
     static BUSY: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -193,15 +195,16 @@ pub fn restart(group: &AppGroup) {
         }
         busy.push(exe.clone());
     }
-    let pids = apps::pids_of(&exe);
     close(&windows);
     let name = exe.clone();
     let waiting = std::thread::Builder::new()
         .name("reiniciar".into())
         .spawn(move || {
             if wait(CLOSING, || apps::windows_of(&exe).is_empty()) {
-                let running = |p: &u32| apps::process_path(*p).is_some_and(|e| e == exe);
-                wait(ENDING, || !pids.iter().any(running));
+                if !wait(ENDING, || leftovers(&exe).is_empty()) {
+                    terminate(&leftovers(&exe));
+                    wait(ENDING, || leftovers(&exe).is_empty());
+                }
                 unsafe {
                     let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                     launch(&exe, id.as_deref());
@@ -264,8 +267,56 @@ pub fn kill_tree(group: &AppGroup) {
             break;
         }
     }
+    terminate(&victims.into_iter().collect::<Vec<_>>());
+    info!("tarefa finalizada: {}", group.exe);
+}
+
+/// What is still running of the app after its windows closed: processes of its own program, and
+/// the ones they started from its folder that have no window of their own. Other apps, even
+/// opened by it, stay. Explorer is the Windows shell and is never ended.
+fn leftovers(exe: &str) -> Vec<u32> {
+    if exe.to_ascii_lowercase().ends_with(r"\explorer.exe") {
+        return Vec::new();
+    }
+    let all: Vec<(u32, u32, String)> = process_list()
+        .into_iter()
+        .filter_map(|(pid, parent)| Some((pid, parent, apps::process_path(pid)?)))
+        .collect();
+    part_of(exe, &all, &apps::windowed_pids())
+}
+
+/// The processes of `all` (process, parent, program) that belong to the app of `exe`.
+fn part_of(exe: &str, all: &[(u32, u32, String)], windowed: &HashSet<u32>) -> Vec<u32> {
+    let folder = Path::new(&exe.to_ascii_lowercase())
+        .parent()
+        .map(|p| p.to_path_buf());
+    let mut mine: HashSet<u32> = all
+        .iter()
+        .filter(|(_, _, path)| path.eq_ignore_ascii_case(exe))
+        .map(|(pid, ..)| *pid)
+        .collect();
+    // Children can be listed before their parents, so repeat until nothing new shows up.
+    loop {
+        let before = mine.len();
+        for (pid, parent, path) in all {
+            let inside = folder
+                .as_ref()
+                .is_some_and(|f| Path::new(&path.to_ascii_lowercase()).starts_with(f));
+            if mine.contains(parent) && inside && !windowed.contains(pid) {
+                mine.insert(*pid);
+            }
+        }
+        if mine.len() == before {
+            break;
+        }
+    }
     let me = std::process::id();
-    for pid in victims {
+    mine.into_iter().filter(|&p| p != me && p != 0).collect()
+}
+
+fn terminate(pids: &[u32]) {
+    let me = std::process::id();
+    for &pid in pids {
         if pid == me {
             continue;
         }
@@ -281,7 +332,6 @@ pub fn kill_tree(group: &AppGroup) {
             }
         }
     }
-    info!("tarefa finalizada: {}", group.exe);
 }
 
 fn process_list() -> Vec<(u32, u32)> {
@@ -428,5 +478,24 @@ mod tests {
         close(&apps::windows_of(exe));
         let _ = first.wait();
         assert!(wait(Duration::from_secs(5), || !open()));
+    }
+
+    #[test]
+    fn restart_ends_only_what_is_the_app() {
+        let app = r"C:\Apps\Chat\chat.exe";
+        let all = [
+            (1, 0, r"C:\Windows\explorer.exe".to_string()),
+            (10, 1, app.to_string()),
+            (11, 10, app.to_string()),
+            (12, 10, r"C:\Apps\Chat\helper\update.exe".to_string()),
+            // Opened by the app, but another program.
+            (13, 10, r"C:\Windows\System32\notepad.exe".to_string()),
+            // From its folder, but a window of its own: a game of a launcher.
+            (14, 10, r"C:\Apps\Chat\games\game.exe".to_string()),
+            (15, 1, r"C:\Apps\Other\other.exe".to_string()),
+        ];
+        let mut found = part_of(app, &all, &HashSet::from([14]));
+        found.sort();
+        assert_eq!(found, [10, 11, 12]);
     }
 }

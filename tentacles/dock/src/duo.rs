@@ -10,11 +10,11 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1Factory, ID2D1PathGeometry,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_OFFSET, DWriteCreateFactory, IDWriteFactory,
-    IDWriteFontFace,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FACE_TYPE_TRUETYPE, DWRITE_FONT_SIMULATIONS_NONE,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_GLYPH_OFFSET, DWriteCreateFactory, IDWriteFactory, IDWriteFontFace,
 };
-use windows::core::{Result, w};
+use windows::core::{HSTRING, Result, w};
 use windows_numerics::Vector2;
 
 /// The part of each glyph that gets the accent colour: a polygon in parts of its square, from
@@ -96,6 +96,71 @@ fn accent_part(c: char) -> &'static [(f32, f32)] {
         '\u{E72C}' => &[(0.6, 0.0), (1.0, 0.0), (1.0, 0.42), (0.6, 0.42)],
         // Close.
         '\u{E711}' => &ALL,
+        // Copy: the sheet in front.
+        '\u{E8C8}' => &[(0.36, 0.0), (1.0, 0.0), (1.0, 0.78), (0.36, 0.78)],
+        // Pencil: the end.
+        '\u{E70F}' => &[(0.535, 0.0), (1.0, 0.0), (1.0, 0.465)],
+        // Move: the arrows to the sides.
+        '\u{E7C2}' => &[
+            (0.0, 0.27),
+            (0.38, 0.27),
+            (0.38, 0.46),
+            (0.56, 0.46),
+            (0.56, 0.27),
+            (1.0, 0.27),
+            (1.0, 0.67),
+            (0.56, 0.67),
+            (0.56, 0.47),
+            (0.38, 0.47),
+            (0.38, 0.67),
+            (0.0, 0.67),
+        ],
+        // Hide: the stroke across.
+        '\u{ED1A}' => &[
+            (0.0, 0.0),
+            (0.05, 0.0),
+            (1.0, 0.95),
+            (1.0, 1.0),
+            (0.95, 1.0),
+            (0.0, 0.05),
+        ],
+        // Picture: the sun and the hill.
+        '\u{E91B}' => &[
+            (0.2, 0.2),
+            (0.8, 0.2),
+            (0.86, 0.8),
+            (0.82, 0.87),
+            (0.18, 0.87),
+            (0.14, 0.8),
+        ],
+        // Rename: the caret.
+        '\u{E8AC}' => &[
+            (0.48, 0.0),
+            (0.84, 0.0),
+            (0.84, 0.08),
+            (0.72, 0.08),
+            (0.72, 0.92),
+            (0.84, 0.92),
+            (0.84, 1.0),
+            (0.48, 1.0),
+            (0.48, 0.92),
+            (0.59, 0.92),
+            (0.59, 0.08),
+            (0.48, 0.08),
+        ],
+        // Add: the bar that stands.
+        '\u{E710}' => &[(0.42, 0.0), (0.52, 0.0), (0.52, 1.0), (0.42, 1.0)],
+        // Sort: the arrow down.
+        '\u{E8CB}' => &[
+            (0.60, 0.0),
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.42, 1.0),
+            (0.42, 0.5),
+            (0.60, 0.5),
+        ],
+        // Search: the handle.
+        '\u{E721}' => &[(0.30, 1.0), (1.0, 0.30), (1.0, 1.0)],
         _ => &[],
     }
 }
@@ -128,9 +193,39 @@ impl Duo {
     }
 }
 
-/// The icon font of Windows 11, as shapes.
+/// The fonts of Kraken's own icons (see [`crate::set`]): outline, and filled.
+const OUTLINE: &[u8] = include_bytes!("../assets/kraken-icons.ttf");
+const FILLED: &[u8] = include_bytes!("../assets/kraken-icons-fill.ttf");
+
+/// A font that lives inside the program, opened from a copy kept next to the settings.
+fn own_face(dw: &IDWriteFactory, bytes: &[u8], name: &str) -> Option<IDWriteFontFace> {
+    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+        .join("Kraken")
+        .join("fonts");
+    let path = dir.join(name);
+    if std::fs::read(&path).ok().as_deref() != Some(bytes) {
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&path, bytes).ok()?;
+    }
+    unsafe {
+        let file = dw
+            .CreateFontFileReference(&HSTRING::from(path.as_os_str()), None)
+            .ok()?;
+        dw.CreateFontFace(
+            DWRITE_FONT_FACE_TYPE_TRUETYPE,
+            &[Some(file)],
+            0,
+            DWRITE_FONT_SIMULATIONS_NONE,
+        )
+        .ok()
+    }
+}
+
+/// The icon font of Windows 11, as shapes, and the icons of Kraken.
 pub struct Glyphs {
     face: IDWriteFontFace,
+    /// Outline and filled; without them everything falls back to the Windows font.
+    own: Option<(IDWriteFontFace, IDWriteFontFace)>,
     factory: ID2D1Factory,
 }
 
@@ -151,8 +246,14 @@ impl Glyphs {
                     DWRITE_FONT_STYLE_NORMAL,
                 )?
                 .CreateFontFace()?;
+            let own = own_face(&dw, OUTLINE, "kraken-icons.ttf").zip(own_face(
+                &dw,
+                FILLED,
+                "kraken-icons-fill.ttf",
+            ));
             Ok(Glyphs {
                 face,
+                own,
                 factory: ctx.GetFactory()?,
             })
         }
@@ -160,8 +261,19 @@ impl Glyphs {
 
     pub fn cut(&self, c: char, size: f32) -> Result<Duo> {
         unsafe {
-            let (code, mut index) = (c as u32, 0u16);
-            self.face.GetGlyphIndices(&code, 1, &mut index)?;
+            // The characters of Kraken's icons name the font and the icon inside it.
+            let (face, code) = match (&self.own, (c as u32).checked_sub(crate::set::FIRST)) {
+                (Some((outline, filled)), Some(n)) if n < 2 * crate::set::FILL_AT => {
+                    let (face, n) = match n.checked_sub(crate::set::FILL_AT) {
+                        Some(n) => (filled, n),
+                        None => (outline, n),
+                    };
+                    (face, 0xE000 + n)
+                }
+                _ => (&self.face, c as u32),
+            };
+            let mut index = 0u16;
+            face.GetGlyphIndices(&code, 1, &mut index)?;
             let whole = self.factory.CreatePathGeometry()?;
             let sink = whole.Open()?;
             // The icons fill their square, standing on the base line.
@@ -169,16 +281,7 @@ impl Glyphs {
                 advanceOffset: -size / 2.0,
                 ascenderOffset: -size / 2.0,
             };
-            self.face.GetGlyphRunOutline(
-                size,
-                &index,
-                None,
-                Some(&centre),
-                1,
-                false,
-                false,
-                &sink,
-            )?;
+            face.GetGlyphRunOutline(size, &index, None, Some(&centre), 1, false, false, &sink)?;
             sink.Close()?;
 
             let part = accent_part(c);

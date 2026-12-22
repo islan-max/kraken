@@ -2,6 +2,79 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.9 (2026-12-22)
+
+### Interno
+- O vidro aceita uma imagem parada no lugar do que está atrás da janela (`Glass::freeze`), usada pelo Launchpad. Sem mudança para quem usa.
+
+## 1.6.8 (2026-12-22)
+
+### Interno
+- O relógio das animações (`pace`) aceita um intervalo mínimo entre os passos. A barra de tarefas continua no mesmo ritmo.
+
+## 1.6.7 (2026-12-22)
+
+### Interno
+- A parte que desenha ganhou uma camada pequena que o Windows desliza sozinho (`Slider`), usada no destaque do Launchpad. Sem mudança para quem usa.
+
+## 1.6.6 (2026-12-22)
+
+### Corrigido
+- Os atalhos do teclado são ouvidos numa thread própria. Antes, cada tecla apertada em qualquer programa esperava a thread que desenha as barras, e uma barra ocupada podia atrasar a digitação. Os atalhos continuam os mesmos.
+- O relógio das animações, que segue a velocidade do monitor, virou uma peça que as outras partes também usam (`pace`).
+- Com um jogo ou vídeo em tela cheia, o mouse em movimento acorda o Kraken 4 vezes por segundo, em vez de 25.
+
+## 1.6.5 (2026-12-22)
+
+### Interno
+- `WindowTarget::frame_part` desenha e mostra só o pedaço da janela que mudou; o Launchpad usa no cursor e no destaque.
+
+## 1.6.4 (2026-12-21)
+
+### Interno
+- `Gpu::rest` devolve à placa de vídeo o que já foi solto; o Launchpad usa ao fechar.
+
+## 1.6.3 (2026-12-21)
+
+### Interno
+- O painel, os quadrados, o destaque e os símbolos do menu viraram peças que o Launchpad também usa, e os símbolos que só ele tem ganharam a segunda cor.
+
+## 1.6.2 (2026-12-21)
+
+### Interno
+- A leitura dos pixels de um ícone ficou disponível para o Launchpad.
+
+## 1.6.1 (2026-12-21)
+
+### Corrigido
+- A janela ganhou `zoom` (zoom e fade feitos pela placa de vídeo), usado pelo Launchpad ao abrir e fechar.
+
+## 1.6.0 (2026-12-18)
+
+### Novo
+- Tela de energia: a tela inteira fica borrada e um cartão no meio oferece suspender, hibernar, reiniciar e desligar, um botão redondo para cada. Abre com Win+S (muda nas configurações) e pelo menu do botão do Windows. Esc, clique fora ou outra janela fecham; setas e Enter também funcionam. Reiniciar e desligar perguntam antes, porque um app pode ter trabalho sem salvar. Hibernar só aparece se o PC tem hibernação.
+- Exemplo `energia`, para ver a tela sem mexer no Kraken instalado.
+
+## 1.5.0 (2026-12-18)
+
+### Novo
+- O módulo de ícones em duas cores (`duo`) lê também a fonte de ícones do Kraken (Material Symbols Rounded, Apache 2.0, só os ícones usados: cerca de 20 KB). Os caracteres do Kraken ficam numa faixa própria, e o resto continua vindo do Segoe Fluent. As cópias da fonte ficam em `%LOCALAPPDATA%\Kraken\fonts`.
+
+## 1.4.1 (2026-12-17)
+
+### Mudado
+- A barra de cima e a ilha crescem menos em telas grandes (no máximo 17% acima da escala do Windows).
+
+## 1.4.0 (2026-12-17)
+
+### Mudado
+- Reiniciar agora reinicia o app de verdade: depois que as janelas fecham, encerra o que sobrou dele (subprocessos, a parte perto do relógio) e abre de novo. Outros apps, mesmo os abertos por ele, continuam. O Explorer nunca é encerrado.
+
+## 1.3.8 (2026-12-17)
+
+### Mudado
+- Mede o tamanho real de cada tela, para a barra de cima e a ilha. Nada muda na aparência.
+
 ## 1.3.7 (2026-12-17)
 
 ### Corrigido

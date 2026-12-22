@@ -4,11 +4,125 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Ilha | 0.3.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Barra de cima | 0.3.6 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.3.7 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
-| Painel | 0.2.4 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+| Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
+| Launchpad | 1.0.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
+| Barra de cima | 0.9.1 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
+| Barra de tarefas | 1.6.9 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Painel | 0.5.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.30.0-alpha (2026-12-22)
+- Launchpad 1.0.0: primeira versão completa, aprovada no uso.
+
+## 0.29.0-alpha (2026-12-22)
+- Launchpad 0.13.0: o fundo desfocado é uma foto da tela de quando ele abre. Um vídeo ou uma animação atrás não gasta mais a placa de vídeo.
+- Barra de tarefas 1.6.9: o vidro aceita uma imagem parada no lugar do que está atrás, sem mudança para quem usa a barra.
+
+## 0.28.2-alpha (2026-12-22)
+- Launchpad 0.12.2: no modo editar os ícones tremem a uns 30 passos por segundo, com metade do processador.
+- Barra de tarefas 1.6.8: o relógio das animações aceita um ritmo escolhido por quem usa, sem mudança para quem usa a barra.
+
+## 0.28.1-alpha (2026-12-22)
+- Launchpad 0.12.1: o destaque do app é deslizado pelo próprio Windows, e o mouse trocando de app gasta uns 90% menos processador.
+- Barra de tarefas 1.6.7: a parte que desenha ganhou essa camada que desliza, sem mudança para quem usa.
+
+## 0.28.0-alpha (2026-12-22)
+- Launchpad 0.12.0: as animações seguem a velocidade do monitor, a de abrir aparece inteira, e sobra menos memória depois de fechar.
+- Barra de cima 0.9.1: espera os avisos do Windows em vez de conferir a cada 30 s.
+- Barra de tarefas 1.6.6: ouve o teclado numa thread própria e trabalha menos durante jogos.
+
+## 0.27.3-alpha (2026-12-22)
+- Launchpad 0.11.3: "Admin" no menu não derruba mais o Kraken; o cursor e o destaque redesenham só o pedaço deles.
+- Barra de tarefas 1.6.5: a parte que desenha sabe mostrar só um pedaço da janela.
+
+## 0.27.2-alpha (2026-12-21)
+- Launchpad 0.11.2: ao fechar, a memória da placa de vídeo é devolvida na hora.
+- Barra de tarefas 1.6.4: a parte que desenha ganhou a função que devolve essa memória.
+
+## 0.27.1-alpha (2026-12-21)
+- Launchpad 0.11.1: menus do botão direito 35% maiores.
+
+## 0.27.0-alpha (2026-12-21)
+- Launchpad 0.11.0: a placa dos ícones é cinza-escura com as cores do próprio ícone desfocadas, os ícones ficam mais longe da borda, e os menus do botão direito são desenhados pelo mesmo código do menu da barra de tarefas.
+- Barra de tarefas 1.6.3: o desenho do menu virou peças que o Launchpad também usa, sem mudança para quem usa.
+
+## 0.26.0-alpha (2026-12-21)
+- Launchpad 0.10.0: menu do botão direito em quadrados sobre vidro desfocado, com "Editar" (trocar ícone, renomear, original); menu no espaço vazio (adicionar atalho, ordenar por nome, achar apps novos); ícones grandes tirados do próprio programa quando o Windows entrega um de 48 px.
+- Barra de tarefas 1.6.2: a leitura de ícones fica disponível para o Launchpad, sem mudança para quem usa.
+
+## 0.25.1-alpha (2026-12-21)
+- Launchpad 0.9.1: placa dos ícones opaca com degradê da cor do ícone (como no MyDockFinder), brilho da borda da placa pela metade, abrir e fechar com o mesmo tempo, botão de remover vermelho com "−" (como no iPhone), a lupa some junto com o texto ao digitar, sem bolha de seleção quando a pesquisa não acha nada, pasta de ícones volta a se chamar `icones`.
+
+## 0.25.0-alpha (2026-12-21)
+- Launchpad 0.9.0: placas de vidro translúcidas e sombras nos ícones (estilo MyDockFinder), abrir e fechar com zoom e fade no centro da tela, botão de remover redondo com ×, menu do botão direito com o visual da barra de tarefas e símbolos em duas cores, caminho do app encontrado também para programas fora da Loja, campo de pesquisa mais escuro.
+- Barra de tarefas 1.6.1: nova função de zoom e fade da janela (usada pelo Launchpad).
+
+## 0.24.0-alpha (2026-12-21)
+- Launchpad 0.8.0: os ícones são feitos fora da tela e guardados em arquivos, então o Launchpad abre na hora e a troca de página não trava; ícones pequenos da Loja (Forza, Cloudflare, Blood Strike) e a moldura branca do contorno saem; destaque e pesquisa mais suaves; setas novas; a tecla Windows apertada de novo enquanto o Launchpad ainda abre não chega mais ao menu Iniciar.
+
+## 0.23.0-alpha (2026-12-21)
+- Launchpad 0.7.0: ícones 18% maiores e todos com a mesma forma (sem moldura quadrada por dentro); destaque fino e transparente junto do ícone que desliza entre os apps; pesquisa mais transparente com o texto no meio; setas só perto da borda; troca de página sem travar; fundo mais escuro; menu do botão direito com símbolos (inclui fixar na barra de tarefas, copiar caminho e reorganizar); esconder some na hora; segurar o botão esquerdo faz os apps tremerem como no iPhone, com botão para tirar da lista; a tecla Windows fecha o Launchpad sem abrir o menu Iniciar; uma barra só ao arrastar.
+- Painel 0.5.0: "Segurar o botão esquerdo" ganha "Modo editar".
+
+## 0.22.0-alpha (2026-12-20)
+- Launchpad 0.6.0: menu de opções do app (botão direito ou segurar), nome do app só no foco, setas e animação para trocar de página, arrastar o fundo para o lado vira a página, pastas viram opção (desligadas por padrão) e tudo isso tem página própria no painel.
+- Painel 0.4.0: página "Launchpad" com todas as opções.
+
+## 0.21.1-alpha (2026-12-20)
+- Launchpad 0.5.1: o campo de pesquisa mostra que está ativo (borda e fundo mais claros) e tem cursor piscando.
+
+## 0.21.0-alpha (2026-12-20)
+- Launchpad 0.5.0: a tecla Windows não deixa mais o menu Iniciar abrir junto; ícones menores que acompanham o tamanho do monitor, com a placa colorida da barra de tarefas; pesquisa com lupa e borda; destaque suave que acompanha o mouse.
+
+## 0.20.1-alpha (2026-12-20)
+- Launchpad 0.4.1: visual mais perto do MyDockFinder (7 colunas, campo de pesquisa menor, fundo mais claro).
+
+## 0.20.0-alpha (2026-12-20)
+- Launchpad 0.4.0: a tela entra suavemente, esmaecendo e subindo um pouco.
+
+## 0.19.0-alpha (2026-12-20)
+- Launchpad 0.3.1: dá para arrastar os apps para mudar a ordem, juntar dois apps numa pasta e virar a página arrastando até a borda; pasta grande ganha páginas e o painel cabe na tela. A organização fica guardada.
+
+## 0.18.0-alpha (2026-12-20)
+- Launchpad 0.2.0: mostra também os apps da Loja, com os nomes em português, e guarda a lista num arquivo para abrir mais rápido.
+
+## 0.17.0-alpha (2026-12-20)
+- Junta a `develop` (Launchpad 0.1.0) com a barra de cima nova: a barra de cima 0.9.0 e a ilha 0.6.0 passam a ir na versão instalada. A 0.19.0 da Central saiu de uma `develop` anterior a elas.
+
+## 0.16.0-alpha (2026-12-18)
+- Barra de tarefas 1.6.0: tela de energia (suspender, hibernar, reiniciar e desligar) com a tela borrada e um cartão no meio, aberta por Win+S.
+- Barra de cima 0.9.0: o menu do botão do Windows ganhou "Tela de energia".
+- Painel 0.3.0: atalho da tela de energia nas configurações de teclas.
+
+## 0.15.0-alpha (2026-12-18)
+- Barra de cima 0.8.0: ícones novos, mais arredondados (Material Symbols Rounded); Bluetooth conectado ganha a cor de destaque no lugar do pontinho; bateria em 7 níveis.
+- Barra de tarefas 1.5.0: o módulo de ícones compartilhado passou a ler também a fonte de ícones do Kraken, além da do Windows.
+
+## 0.14.1-alpha (2026-12-18)
+- Barra de cima 0.7.1: a dica ao parar o mouse passou a aparecer de verdade; o som mostra aparelho, volume e bateria do fone, e o número da bateria saiu da barra.
+
+## 0.14.0-alpha (2026-12-18)
+- Barra de cima 0.7.0: a bateria do fone Bluetooth aparece ao lado do som.
+
+## 0.13.0-alpha (2026-12-17)
+- Barra de cima 0.6.0: parando o mouse na bateria, aparece quanto falta para ela acabar ou para carregar; aviso de chuva.
+- Ilha 0.6.0: o clima olha a próxima hora e avisa quando vem chuva.
+
+## 0.12.0-alpha (2026-12-17)
+- Barra de cima 0.5.0: menor que na 0.11 e com ícones menores; o Wi-Fi mostra quando está sem internet; o som mostra a saída (fone ou TV); avisos novos que só aparecem enquanto valem (chuva, microfone mudo, atualização esperando reinício, disco quase cheio, localização em uso, VPN, economia de energia, pendrive, proteção desligada, transmissão e modo das telas).
+- Ilha 0.5.0: avisa quando um desses itens da barra acende.
+- Barra de tarefas 1.4.1: o tamanho da barra de cima em telas grandes diminuiu.
+
+## 0.12.0-alpha, entrada do Launchpad (2026-12-18)
+- Launchpad 0.1.0: tela cheia com desfoque e os apps do menu Iniciar. A tecla Windows abre, a pesquisa já vem pronta, o primeiro resultado fica em foco e o Enter abre.
+
+## 0.11.1-alpha (2026-12-17)
+- Barra de tarefas 1.4.0: Reiniciar encerra também o que sobra do app antes de abrir de novo.
+- Painel 0.2.5: a folha de dentro acompanha o canto da janela.
+
+## 0.11.0-alpha (2026-12-17)
+- Barra de cima 0.4.0 e ilha 0.4.0: maiores, e mais ainda em monitores grandes.
+- Barra de tarefas 1.3.8: mede o tamanho real de cada tela para as outras peças. Nada muda nela.
 
 ## 0.10.0-alpha (2026-12-17)
 - Ilha 0.3.0: as notificações dos apps aparecem na ilha, no lugar do balão do Windows.
