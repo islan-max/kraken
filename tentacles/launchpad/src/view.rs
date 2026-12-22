@@ -1,11 +1,10 @@
 //! What the Launchpad shows: a search field, a grid of apps in pages and the dots of the pages.
 //! The window is drawn only when a key or the mouse changes something.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use kraken_core::win::WideStr;
-use kraken_dock::gpu::{Gpu, WindowTarget, color, context, premultiply, rect, solid, upload};
-use kraken_dock::icons::Image;
+use kraken_dock::gpu::{Gpu, WindowTarget, color, context, rect, solid, upload};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
@@ -21,7 +20,7 @@ use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::apps::App;
-use crate::icon;
+use crate::loader::Ready;
 use kraken_core::config::{Launchpad as Prefs, Names};
 
 const WHITE: [u8; 3] = [255, 255, 255];
@@ -333,6 +332,10 @@ pub struct Canvas {
     tiny: IDWriteTextFormat,
     title: IDWriteTextFormat,
     bitmaps: HashMap<(String, usize), ID2D1Bitmap1>,
+    /// Asked of the thread of the icons and not here yet.
+    pending: HashSet<(String, usize)>,
+    /// What was asked since the last time it was sent, the first drawn first.
+    wish: Vec<(String, usize)>,
     scale: f32,
 }
 
@@ -408,6 +411,8 @@ impl Canvas {
                 tiny,
                 title,
                 bitmaps: HashMap::new(),
+                pending: HashSet::new(),
+                wish: Vec::new(),
                 scale,
             })
         }
@@ -431,30 +436,50 @@ impl Canvas {
         drawn
     }
 
-    fn bitmap(&mut self, id: &str, size: usize) -> Result<ID2D1Bitmap1> {
+    /// The icon if it is here; if not, it is asked of the thread of the icons (the screen does
+    /// not wait) and the app shows an empty plate until it comes.
+    fn bitmap(&mut self, id: &str, size: usize) -> Option<ID2D1Bitmap1> {
         let key = (id.to_string(), size);
         if let Some(b) = self.bitmaps.get(&key) {
-            return Ok(b.clone());
+            return Some(b.clone());
         }
-        let mut img = Image {
-            w: size,
-            h: size,
-            px: icon::load(id, size as u32)?,
+        if self.pending.insert(key.clone()) {
+            self.wish.push(key);
+        }
+        None
+    }
+
+    /// An icon the thread made. False if there was nothing to show with it.
+    pub fn receive(&mut self, r: Ready) -> bool {
+        let key = (r.id, r.size);
+        let Some(img) = r.img else {
+            return false;
         };
-        // Windows gives premultiplied pixels; the plate (the one of the taskbar) wants them straight.
-        for p in img.px.as_chunks_mut::<4>().0 {
-            let a = p[3] as u32;
-            if a > 0 && a < 255 {
-                for c in &mut p[..3] {
-                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
-                }
+        match upload(&self.ctx, img.w, img.h, &img.px) {
+            Ok(bmp) => {
+                self.pending.remove(&key);
+                self.bitmaps.insert(key, bmp);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// What was asked while drawing, to be sent to the thread of the icons.
+    pub fn take_wish(&mut self) -> Vec<(String, usize)> {
+        std::mem::take(&mut self.wish)
+    }
+
+    /// Asks for icons that are not on the screen yet, if they are not here nor asked.
+    pub fn ask_more(&mut self, ids: &[&str], size: usize) -> Vec<(String, usize)> {
+        let mut out = Vec::new();
+        for id in ids {
+            let key = (id.to_string(), size);
+            if !self.bitmaps.contains_key(&key) && self.pending.insert(key.clone()) {
+                out.push(key);
             }
         }
-        let mut img = icon::finish(img);
-        premultiply(&mut img);
-        let bmp = upload(&self.ctx, img.w, img.h, &img.px)?;
-        self.bitmaps.insert(key, bmp.clone());
-        Ok(bmp)
+        out
     }
 
     fn text(
@@ -517,7 +542,8 @@ impl Canvas {
 
     fn picture(&mut self, app: &App, x: f32, y: f32, size: f32, alpha: f32) -> Result<()> {
         // An app whose icon Windows cannot give is shown by its name alone.
-        if let Ok(bmp) = self.bitmap(&app.id, size.round() as usize) {
+        let px = size.round() as usize;
+        if let Some(bmp) = self.bitmap(&app.id, px) {
             unsafe {
                 self.ctx.DrawBitmap(
                     &bmp,
@@ -528,6 +554,9 @@ impl Canvas {
                     None,
                 );
             }
+        } else if self.pending.contains(&(app.id.clone(), px)) {
+            // Not here yet: an empty plate where it will be.
+            self.round(rect(x, y, size, size), size * 0.225, WHITE, 0.05 * alpha)?;
         }
         Ok(())
     }
@@ -703,26 +732,9 @@ impl Canvas {
             _ => return Ok(()),
         };
         let radius = l.icon * 0.225 + grow;
-        self.round(r, radius, WHITE, 0.06 * a)?;
-        self.rim(r, radius, 0.42 * a)?;
+        self.round(r, radius, WHITE, 0.035 * a)?;
+        self.rim(r, radius, 0.24 * a)?;
         Ok(())
-    }
-
-    /// Loads, a few at a time, the icons of the pages next to the one on the screen, so that
-    /// turning the page does not wait for Windows. True while there is more to load.
-    pub fn preload(&mut self, ids: &[&str], size: usize, at_most: usize) -> bool {
-        let mut loaded = 0;
-        for id in ids {
-            if self.bitmaps.contains_key(&(id.to_string(), size)) {
-                continue;
-            }
-            if loaded == at_most {
-                return true;
-            }
-            let _ = self.bitmap(id, size);
-            loaded += 1;
-        }
-        false
     }
 
     /// Everything but the app that was chosen goes dark, and the options open next to it.
@@ -786,29 +798,46 @@ impl Canvas {
                 continue;
             }
             let c = l.arrow_center(side, w);
-            let r = 22.0 * s;
             let lit = if v.arrow == Some(side) { 1.0 } else { 0.0 };
+            let r = (25.0 + 2.0 * lit) * s;
+            // A soft dark halo, then a glass disc: it reads on a light or a dark wallpaper.
+            let halo = rect(
+                c.0 - r - 4.0 * s,
+                c.1 - r - 4.0 * s,
+                2.0 * (r + 4.0 * s),
+                2.0 * (r + 4.0 * s),
+            );
+            self.round(halo, r + 4.0 * s, [0, 0, 0], 0.16)?;
             let disc = rect(c.0 - r, c.1 - r, 2.0 * r, 2.0 * r);
-            self.round(disc, r, WHITE, 0.10 + 0.10 * lit)?;
-            self.rim(disc, r, 0.3 + 0.3 * lit)?;
-            let brush = solid(&self.ctx, WHITE, 0.9)?;
-            let (dx, dy) = (5.0 * s * side as f32, 9.0 * s);
+            self.round(disc, r, WHITE, 0.14 + 0.14 * lit)?;
+            self.rim(disc, r, 0.16 + 0.18 * lit)?;
+            // The chevron has round ends: its two tips and its corner are dots.
+            let thick = 3.0 * s;
+            let (dx, dy) = (4.5 * s * side as f32, 8.5 * s);
+            let corner = (c.0 + dx, c.1);
+            let ends = [(c.0 - dx, c.1 - dy), (c.0 - dx, c.1 + dy)];
+            let brush = solid(&self.ctx, WHITE, 0.92)?;
             unsafe {
-                for sign in [-1.0f32, 1.0] {
+                for e in ends {
                     self.ctx.DrawLine(
                         Vector2 {
-                            x: c.0 + dx,
-                            y: c.1,
+                            x: corner.0,
+                            y: corner.1,
                         },
-                        Vector2 {
-                            x: c.0 - dx,
-                            y: c.1 + sign * dy,
-                        },
+                        Vector2 { x: e.0, y: e.1 },
                         &brush,
-                        2.2 * s,
+                        thick,
                         None,
                     );
                 }
+            }
+            for p in [corner, ends[0], ends[1]] {
+                self.round(
+                    rect(p.0 - thick / 2.0, p.1 - thick / 2.0, thick, thick),
+                    thick / 2.0,
+                    WHITE,
+                    0.92,
+                )?;
             }
         }
         Ok(())
@@ -829,10 +858,36 @@ impl Canvas {
         self.round(field, radius, [0, 0, 0], 0.08)?;
         self.round(field, radius, WHITE, 0.07)?;
         self.rim(field, radius, LINE)?;
-        // The magnifier stays at the left; it is as clear as the line, and a little more.
+        // The magnifier and the text are one group, in the middle of the field; it is as clear as
+        // the line (the magnifier a little more) and the text goes away when typing begins.
         let mid = (field.top + field.bottom) / 2.0;
         let lens = 7.0 * s;
-        let (cx, cy) = (field.left + 22.0 * s, mid - 1.5 * s);
+        let shown = if v.query.is_empty() {
+            "Pesquisar"
+        } else {
+            v.query
+        };
+        let format = if v.query.is_empty() {
+            &self.hint
+        } else {
+            &self.field
+        };
+        let wide: Vec<u16> = shown.encode_utf16().collect();
+        let mut text_w = 0.0f32;
+        unsafe {
+            if let Ok(layout) = self.dw.CreateTextLayout(&wide, format, 4000.0, 100.0) {
+                let mut m = Default::default();
+                if layout.GetMetrics(&mut m).is_ok() {
+                    text_w = m.widthIncludingTrailingWhitespace;
+                }
+            }
+        }
+        let (pad, icon_w, gap) = (18.0 * s, 2.0 * lens + 4.5 * s, 10.0 * s);
+        let room = field.right - field.left - 2.0 * pad - icon_w - gap;
+        let text_w = text_w.min(room);
+        let group = icon_w + gap + text_w;
+        let start = (field.left + (field.right - field.left - group) / 2.0).max(field.left + pad);
+        let (cx, cy) = (start + lens, mid - 1.5 * s);
         unsafe {
             let brush = solid(&self.ctx, WHITE, LINE + 0.18)?;
             let ring = D2D1_ELLIPSE {
@@ -857,31 +912,23 @@ impl Canvas {
             );
         }
         let text = rect(
-            field.left + 44.0 * s,
+            start + icon_w + gap,
             field.top,
-            field.right - field.left - 56.0 * s,
+            text_w + 4.0 * s,
             field.bottom - field.top,
         );
-        let mut caret_x = text.left;
         if v.query.is_empty() {
-            // In the middle of the whole field, as clear as the line; it goes away when typing.
-            self.text("Pesquisar", &self.hint, field, WHITE, LINE + 0.05)?;
+            self.text(shown, &self.hint, text, WHITE, LINE + 0.05)?;
         } else {
-            self.text(v.query, &self.field, text, WHITE, 1.0)?;
-            let wide: Vec<u16> = v.query.encode_utf16().collect();
-            unsafe {
-                if let Ok(layout) = self.dw.CreateTextLayout(&wide, &self.field, 4000.0, 100.0) {
-                    let mut m = Default::default();
-                    if layout.GetMetrics(&mut m).is_ok() {
-                        caret_x += m
-                            .widthIncludingTrailingWhitespace
-                            .min(text.right - text.left - 2.0);
-                    }
-                }
-            }
+            self.text(shown, &self.field, text, WHITE, 1.0)?;
         }
         if v.caret {
             let half = 10.0 * s;
+            let caret_x = if v.query.is_empty() {
+                text.left - 4.0 * s
+            } else {
+                text.left + text_w
+            };
             self.round(
                 rect(caret_x + 1.0 * s, mid - half, 1.6 * s, 2.0 * half),
                 0.8 * s,

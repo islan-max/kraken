@@ -2,6 +2,18 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.8.0 (2026-12-21)
+
+### Novo
+- Os ícones são feitos por uma thread própria e guardados já prontos em `%LOCALAPPDATA%\kraken\icones`. A tela abre na hora com uma placa vazia no lugar de cada ícone, e eles aparecem conforme ficam prontos; da segunda abertura em diante só se leem arquivos. Medido: o Windows leva cerca de 50 ms por ícone (107 apps em 5 s), e isso travava a abertura e a troca de página. Uns 25 s depois de o Kraken ligar, uma thread de baixa prioridade já deixa todos prontos. Arquivos com mais de 30 dias são refeitos.
+- Setas novas: disco de vidro com sombra suave e seta de pontas redondas.
+- A pesquisa mostra a lupa e o texto juntos, no meio do campo.
+
+### Corrigido
+- Ícones pequenos da Loja (48 px, como Forza, Blood Strike e Cloudflare) eram desenhados minúsculos com um contorno branco: o contorno some, o quadrado maior vira ícone cheio e a forma solta vai numa placa.
+- Destaque do app em foco mais leve (borda e fundo mais fracos) e o deslize entre apps mais curto.
+- A tecla Windows apertada uma segunda vez enquanto o Launchpad ainda estava abrindo chegava ao menu Iniciar; agora, desde a primeira vez, ela já conta como Launchpad aberto.
+
 ## 0.7.0 (2026-12-21)
 
 ### Novo

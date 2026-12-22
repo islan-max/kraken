@@ -7,6 +7,7 @@ mod apps;
 mod arrange;
 mod ears;
 mod icon;
+mod loader;
 mod menu;
 mod view;
 
@@ -35,7 +36,7 @@ use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThread, GetCurrentThreadId, SetThreadPriority,
     THREAD_PRIORITY_HIGHEST,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, ReleaseCapture, SendInput, SetCapture, SetFocus,
@@ -49,6 +50,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CLASS: &str = "KrakenLaunchpad";
 /// The hook tells the window that the Windows key was pressed alone.
 const WM_TOGGLE: u32 = WM_APP + 1;
+/// An icon made by the thread of the icons (the message carries a `loader::Ready`).
+const WM_ICON: u32 = WM_APP + 2;
 /// A key that no program uses: pressed between the Windows key going down and up, it keeps
 /// the Start menu from opening.
 const MASK: u16 = 0xE8;
@@ -135,7 +138,6 @@ struct Menu {
     hover: Option<usize>,
 }
 
-const TIMER_PRELOAD: usize = 6;
 const TIMER_JIGGLE: usize = 7;
 const JIGGLE_MS: u32 = 18;
 
@@ -164,7 +166,7 @@ const TIMER_GLOW: usize = 3;
 /// The caret of the search field blinks while the Launchpad is on the screen.
 const TIMER_CARET: usize = 4;
 const CARET_MS: u32 = 530;
-const GLOW_MS: f32 = 150.0;
+const GLOW_MS: f32 = 90.0;
 const PAGE_MS: f32 = 280.0;
 const FADE_STEP_MS: u32 = 16;
 
@@ -185,6 +187,15 @@ impl Tentacle for Launchpad {
         WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
         // Without the hook the Windows key keeps opening the Start menu: nothing is lost.
         self.key = hear_key();
+        // The icons are made a little after Kraken starts, so the first opening finds them.
+        let prefs = Config::load().launchpad;
+        let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let dpi = unsafe { GetDpiForSystem() } as f32 / 96.0;
+        loader::warm(
+            view::Layout::new(sw as f32, sh as f32, dpi, &prefs)
+                .icon
+                .round() as usize,
+        );
         Ok(())
     }
 
@@ -320,6 +331,9 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 // key is still down.
                 if !WIN_WITH_KEY.load(Ordering::SeqCst) && release_masked(key.vkCode as u16) {
                     let hwnd = WINDOW.load(Ordering::SeqCst);
+                    // Counted as open from now: opening takes a moment, and a second press of the
+                    // key in that moment must not reach Windows.
+                    IS_OPEN.store(true, Ordering::SeqCst);
                     if hwnd != 0 {
                         unsafe {
                             let _ = PostMessageW(
@@ -423,7 +437,9 @@ fn toggle(hwnd: HWND) {
         // A game in full screen keeps its keys.
         let busy = unsafe { SHQueryUserNotificationState() }
             .is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN);
-        if !busy && let Err(e) = open(hwnd) {
+        if busy {
+            IS_OPEN.store(false, Ordering::SeqCst);
+        } else if let Err(e) = open(hwnd) {
             info!("launchpad: não abriu ({e})");
             close();
         }
@@ -511,11 +527,14 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
             SetTimer(Some(hwnd), TIMER_FADE, FADE_STEP_MS, None);
         }
         SetTimer(Some(hwnd), TIMER_CARET, CARET_MS, None);
-        // The icons of the next pages load while the first one is being looked at.
-        SetTimer(Some(hwnd), TIMER_PRELOAD, 40, None);
         take_front(hwnd);
         let _ = SetFocus(Some(hwnd));
     }
+    OPEN.with(|o| {
+        if let Some(s) = o.borrow().as_ref() {
+            s.ask_neighbours();
+        }
+    });
     Ok(())
 }
 
@@ -523,6 +542,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
 fn close() {
     let hwnd = WINDOW.load(Ordering::SeqCst);
     IS_OPEN.store(false, Ordering::SeqCst);
+    loader::forget();
     // Out of the cell first: hiding the window sends messages that look at it.
     let was = OPEN.with(|o| o.borrow_mut().take());
     if hwnd != 0 {
@@ -719,7 +739,11 @@ impl Open {
             drag,
             folder,
         };
-        self.canvas.borrow_mut().draw(w, h, &v)
+        let drawn = self.canvas.borrow_mut().draw(w, h, &v);
+        // What was missing is asked of the thread of the icons, the page on the screen first.
+        let wish = self.canvas.borrow_mut().take_wish();
+        loader::want(WINDOW.load(Ordering::SeqCst), wish, true);
+        drawn
     }
 
     /// Where a drop at (x, y) would land: the slot under it and what would happen.
@@ -912,8 +936,8 @@ impl Open {
         }
     }
 
-    /// Loads a few of the icons of the pages next to this one. True while there are more.
-    fn preload_step(&self) -> bool {
+    /// Asks for the icons of the pages next to this one, after the ones that are needed now.
+    fn ask_neighbours(&self) {
         let l = self.layout();
         let per = l.per_page();
         let page = self.focus.min(self.slots.len().saturating_sub(1)) / per;
@@ -933,7 +957,8 @@ impl Open {
         // The size of the icons of the grid; the ones of a folder are drawn smaller and load on
         // their own.
         let size = l.icon.round() as usize;
-        self.canvas.borrow_mut().preload(&ids, size, 6)
+        let more = self.canvas.borrow_mut().ask_more(&ids, size);
+        loader::want(WINDOW.load(Ordering::SeqCst), more, false);
     }
 
     fn open_app(&self, app: usize) {
@@ -1295,7 +1320,7 @@ fn act(f: impl FnOnce(&mut Open) -> bool) {
                 let page = state.focus.min(state.slots.len().saturating_sub(1)) / per;
                 if page != state.loaded_for.get() {
                     state.loaded_for.set(page);
-                    unsafe { SetTimer(Some(HWND(hwnd as *mut _)), TIMER_PRELOAD, 20, None) };
+                    state.ask_neighbours();
                 }
             }
         }
@@ -1492,13 +1517,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return LRESULT(0);
         }
-        WM_TIMER if wp.0 == TIMER_PRELOAD => {
-            let more = OPEN.with(|o| o.borrow().as_ref().is_some_and(|s| s.preload_step()));
-            if !more {
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_PRELOAD);
+        WM_ICON => {
+            // The box always comes back to us, open or not.
+            let ready = unsafe { Box::from_raw(lp.0 as *mut loader::Ready) };
+            OPEN.with(|o| {
+                if let Some(s) = o.borrow().as_ref()
+                    && s.canvas.borrow_mut().receive(*ready)
+                {
+                    let _ = s.draw();
                 }
-            }
+            });
             return LRESULT(0);
         }
         WM_LBUTTONUP => {

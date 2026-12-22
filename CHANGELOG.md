@@ -5,11 +5,14 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Launchpad | 0.7.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
+| Launchpad | 0.8.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.9.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.6.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.5.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.24.0-alpha (2026-12-21)
+- Launchpad 0.8.0: os ícones são feitos fora da tela e guardados em arquivos, então o Launchpad abre na hora e a troca de página não trava; ícones pequenos da Loja (Forza, Cloudflare, Blood Strike) e a moldura branca do contorno saem; destaque e pesquisa mais suaves; setas novas; a tecla Windows apertada de novo enquanto o Launchpad ainda abre não chega mais ao menu Iniciar.
 
 ## 0.23.0-alpha (2026-12-21)
 - Launchpad 0.7.0: ícones 18% maiores e todos com a mesma forma (sem moldura quadrada por dentro); destaque fino e transparente junto do ícone que desliza entre os apps; pesquisa mais transparente com o texto no meio; setas só perto da borda; troca de página sem travar; fundo mais escuro; menu do botão direito com símbolos (inclui fixar na barra de tarefas, copiar caminho e reorganizar); esconder some na hora; segurar o botão esquerdo faz os apps tremerem como no iPhone, com botão para tirar da lista; a tecla Windows fecha o Launchpad sem abrir o menu Iniciar; uma barra só ao arrastar.

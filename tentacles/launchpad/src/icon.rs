@@ -60,22 +60,49 @@ fn pixels(bitmap: windows::Win32::Graphics::Gdi::HBITMAP, size: u32) -> Result<V
 /// This is not the plate of the taskbar: there the icons are small, here they are big, and what
 /// is poor in a small icon (a frame that Windows draws inside the tile, a muddy plate colour)
 /// shows.
-pub fn finish(img: Image) -> Image {
-    if img.w < 16 {
+pub fn finish(mut img: Image) -> Image {
+    let s = img.w;
+    if s < 16 {
         return img;
     }
-    if is_tile(&img) {
-        tile(img)
-    } else if let Some(square) = solid_square(&img) {
-        tile(square)
-    } else {
-        plated(&img)
+    // Windows leaves a faint frame at the very edge of some icons (the square outline that
+    // showed around the plate): the edge goes.
+    let ring = s / 40 + 1;
+    for y in 0..s {
+        for x in 0..s {
+            if x < ring || y < ring || x >= s - ring || y >= s - ring {
+                img.px[(y * s + x) * 4 + 3] = 0;
+            }
+        }
     }
+    if is_tile(&img) {
+        return tile(img);
+    }
+    let Some((x0, y0, w, h)) = opaque_box(&img) else {
+        return plated(&img, s);
+    };
+    let content = cut(&img, x0, y0, w, h);
+    // Icons of the Store often come as a small square (48 px) in the middle of an empty canvas,
+    // or with a wide margin: what is a solid square inside fills the whole tile.
+    if is_solid_square(&content) {
+        let inner = cut(&content, 1, 1, w - 2, h - 2);
+        return tile(enlarge(&inner, s, s));
+    }
+    let m = w.max(h);
+    let mut square = Image {
+        w: m,
+        h: m,
+        px: vec![0; m * m * 4],
+    };
+    for y in 0..h {
+        let to = ((y + (m - h) / 2) * m + (m - w) / 2) * 4;
+        square.px[to..to + w * 4].copy_from_slice(&content.px[y * w * 4..(y + 1) * w * 4]);
+    }
+    plated(&square, s)
 }
 
-/// Icons of the Store come with an empty margin around a square that is solid: the margin goes,
-/// and the square is treated as a tile. `None` if what is inside is not a solid square.
-fn solid_square(img: &Image) -> Option<Image> {
+/// Where the solid part of the icon is: left, top, width and height.
+fn opaque_box(img: &Image) -> Option<(usize, usize, usize, usize)> {
     let s = img.w;
     let (mut x0, mut y0, mut x1, mut y1) = (s, s, 0, 0);
     for y in 0..s {
@@ -85,31 +112,68 @@ fn solid_square(img: &Image) -> Option<Image> {
             }
         }
     }
-    if x1 < x0 {
-        return None;
+    (x1 >= x0 && y1 >= y0 && x1 - x0 >= 8 && y1 - y0 >= 8)
+        .then(|| (x0, y0, x1 - x0 + 1, y1 - y0 + 1))
+}
+
+fn cut(img: &Image, x0: usize, y0: usize, w: usize, h: usize) -> Image {
+    let mut px = Vec::with_capacity(w * h * 4);
+    for y in y0..y0 + h {
+        px.extend_from_slice(&img.px[(y * img.w + x0) * 4..(y * img.w + x0 + w) * 4]);
     }
-    let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+    Image { w, h, px }
+}
+
+/// Nearly square and nearly all solid (the corners may be rounded).
+fn is_solid_square(img: &Image) -> bool {
+    let (w, h) = (img.w, img.h);
     let side = w.min(h);
-    if side < s * 2 / 5 || w.abs_diff(h) * 12 > side {
-        return None;
+    if side < 16 || w.abs_diff(h) * 12 > side {
+        return false;
     }
-    let solid = (y0..y0 + side)
-        .flat_map(|y| (x0..x0 + side).map(move |x| (x, y)))
-        .filter(|&(x, y)| img.px[(y * s + x) * 4 + 3] > 200)
+    let solid = img
+        .px
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[3] > 200)
         .count();
-    if solid * 100 < side * side * 95 {
-        return None;
+    solid * 100 >= w * h * 88
+}
+
+/// `img` at `w` x `h` (never smaller than it): smooth, not in big squares. The pixels are straight.
+fn enlarge(img: &Image, w: usize, h: usize) -> Image {
+    let mut px = vec![0u8; w * h * 4];
+    let (sx, sy) = (img.w as f32 / w as f32, img.h as f32 / h as f32);
+    for oy in 0..h {
+        let fy = ((oy as f32 + 0.5) * sy - 0.5).clamp(0.0, (img.h - 1) as f32);
+        let (y0, ty) = (fy.floor() as usize, fy.fract());
+        let y1 = (y0 + 1).min(img.h - 1);
+        for ox in 0..w {
+            let fx = ((ox as f32 + 0.5) * sx - 0.5).clamp(0.0, (img.w - 1) as f32);
+            let (x0, tx) = (fx.floor() as usize, fx.fract());
+            let x1 = (x0 + 1).min(img.w - 1);
+            let mut acc = [0f32; 4];
+            for (y, wy) in [(y0, 1.0 - ty), (y1, ty)] {
+                for (x, wx) in [(x0, 1.0 - tx), (x1, tx)] {
+                    let p = &img.px[(y * img.w + x) * 4..][..4];
+                    let a = p[3] as f32 / 255.0 * wx * wy;
+                    for k in 0..3 {
+                        acc[k] += p[k] as f32 * a;
+                    }
+                    acc[3] += a;
+                }
+            }
+            if acc[3] > 0.0 {
+                let o = &mut px[(oy * w + ox) * 4..][..4];
+                for k in 0..3 {
+                    o[k] = (acc[k] / acc[3]).round().min(255.0) as u8;
+                }
+                o[3] = (acc[3] * 255.0).round().min(255.0) as u8;
+            }
+        }
     }
-    let mut px = Vec::with_capacity(side * side * 4);
-    for y in y0..y0 + side {
-        px.extend_from_slice(&img.px[(y * s + x0) * 4..(y * s + x0 + side) * 4]);
-    }
-    let cut = Image {
-        w: side,
-        h: side,
-        px,
-    };
-    Some(resize(&cut, s))
+    Image { w, h, px }
 }
 
 /// How solid a pixel of the rounded square of side `s` is (corners of 22.5%, smooth over one
@@ -212,8 +276,7 @@ fn frame_margin(img: &Image) -> usize {
 /// An icon that does not fill a square goes on a rounded plate, smaller, in the middle. The
 /// colour of the plate comes from what is colourful in the icon and is brought to the same
 /// darkness for every icon, so the grid has one look.
-fn plated(img: &Image) -> Image {
-    let s = img.w;
+fn plated(img: &Image, s: usize) -> Image {
     let (mut acc, mut total) = ([0f32; 3], 0f32);
     for p in img.px.as_chunks::<4>().0 {
         let a = p[3] as f32 / 255.0;
@@ -252,7 +315,12 @@ fn plated(img: &Image) -> Image {
             out[o + 3] = corner(s, x, y);
         }
     }
-    let inner = resize(img, (s as f32 * 0.78).round() as usize);
+    let side = (s as f32 * 0.78).round() as usize;
+    let inner = if side <= img.w {
+        resize(img, side)
+    } else {
+        enlarge(img, side, side)
+    };
     let off = (s - inner.w) / 2;
     for y in 0..inner.h {
         for x in 0..inner.w {
@@ -344,6 +412,32 @@ mod tests {
     }
 
     #[test]
+    fn a_small_icon_with_a_faint_frame_fills_the_tile() {
+        let s = 148;
+        let mut img = Image {
+            w: s,
+            h: s,
+            px: vec![0; s * s * 4],
+        };
+        // What Windows gives for a 48 px asset: a faint white frame at the edge and the icon small.
+        for i in 0..s {
+            for (x, y) in [(1, i), (s - 2, i), (i, 1), (i, s - 2)] {
+                img.px[(y * s + x) * 4..][..4].copy_from_slice(&[255, 255, 255, 60]);
+            }
+        }
+        for y in 50..98 {
+            for x in 50..98 {
+                img.px[(y * s + x) * 4..][..4].copy_from_slice(&[60, 60, 220, 255]);
+            }
+        }
+        let out = finish(img);
+        assert_eq!(alpha(&out, 74, 1), 255);
+        assert_eq!(alpha(&out, 1, 74), 255);
+        let p = &out.px[(74 * s + 3) * 4..][..3];
+        assert!(p[0] < 120 && p[2] > 150, "{p:?}");
+    }
+
+    #[test]
     fn a_plain_tile_has_no_frame() {
         assert_eq!(frame_margin(&flat(120, [30, 30, 160, 255])), 0);
     }
@@ -356,15 +450,16 @@ mod tests {
             h: s,
             px: vec![0; s * s * 4],
         };
-        for y in 30..66 {
-            for x in 30..66 {
+        // A wide shape, not a square: it goes on a plate.
+        for y in 40..56 {
+            for x in 24..72 {
                 img.px[(y * s + x) * 4..][..4].copy_from_slice(&[240, 240, 255, 255]);
             }
         }
         let out = finish(img);
         assert_eq!(alpha(&out, 0, 0), 0);
-        assert_eq!(alpha(&out, 10, 48), 255);
+        assert_eq!(alpha(&out, 4, 48), 255);
         // The plate is dark even though the icon is white.
-        assert!(out.px[(48 * s + 10) * 4] < 130);
+        assert!(out.px[(48 * s + 4) * 4] < 130);
     }
 }
