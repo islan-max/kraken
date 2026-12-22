@@ -21,9 +21,9 @@ use arrange::Slot;
 use kraken_core::config::{Config, Hold, Launchpad as Prefs};
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
-use kraken_dock::actions;
 use kraken_dock::glass::{Composer, Glass};
 use kraken_dock::gpu::Gpu;
+use kraken_dock::{actions, pace};
 use view::{
     Canvas, Drag, Drop, FolderLayout, FolderView, Glow, Layout, MenuEntry, MenuView, Slide, Tile,
     View,
@@ -54,6 +54,8 @@ const CLASS: &str = "KrakenLaunchpad";
 const WM_TOGGLE: u32 = WM_APP + 1;
 /// An icon made by the thread of the icons (the message carries a `loader::Ready`).
 const WM_ICON: u32 = WM_APP + 2;
+/// The screen is about to refresh and something moves: time for the next picture.
+const WM_FRAME: u32 = WM_APP + 3;
 /// A key that no program uses: pressed between the Windows key going down and up, it keeps
 /// the Start menu from opening.
 const MASK: u16 = 0xE8;
@@ -120,6 +122,10 @@ struct Open {
     loaded_for: Cell<usize>,
     /// Since when the Launchpad is going out (the picture grows and fades), if it is.
     closing: Cell<Option<std::time::Instant>>,
+    /// The picture is still coming in.
+    entering: Cell<bool>,
+    /// The highlight or the page moves, or stopped and its last picture was not drawn yet.
+    sliding: Cell<bool>,
     /// What the empty search field says instead of "Pesquisar", until something is typed.
     notice: Option<&'static str>,
     menu: Option<Menu>,
@@ -153,6 +159,15 @@ struct Menu {
     cell: f32,
 }
 
+/// What comes after a step of the animations.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Frame {
+    More,
+    Still,
+    /// The Launchpad finished going out.
+    Gone,
+}
+
 /// What a new picture is for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Change {
@@ -165,9 +180,6 @@ enum Change {
 
 /// The menu has this many squares in a row.
 const COLUMNS: usize = 3;
-
-const TIMER_JIGGLE: usize = 7;
-const JIGGLE_MS: u32 = 18;
 
 #[derive(Clone, Copy)]
 enum Source {
@@ -186,8 +198,7 @@ const FLIP_MS: u32 = 650;
 const TIMER_FLIP: usize = 1;
 const TIMER_HOLD: usize = 5;
 const HOLD_MS: u32 = 550;
-/// The picture comes in over this long, drawn by the card; the timer only runs meanwhile.
-const TIMER_FADE: usize = 2;
+/// The picture comes in over this long, drawn by the card.
 const FADE_MS: f32 = 190.0;
 /// Going out is quicker than coming in.
 const CLOSE_MS: f32 = 190.0;
@@ -196,13 +207,11 @@ const CLOSE_MS: f32 = 190.0;
 const ZOOM: f32 = 0.12;
 const BLUR: f32 = 14.0;
 /// The highlight of the tile in focus slides to the next one in this time.
-const TIMER_GLOW: usize = 3;
 /// The caret of the search field blinks while the Launchpad is on the screen.
 const TIMER_CARET: usize = 4;
 const CARET_MS: u32 = 530;
 const GLOW_MS: f32 = 90.0;
 const PAGE_MS: f32 = 280.0;
-const FADE_STEP_MS: u32 = 16;
 
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
@@ -576,6 +585,8 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         edit: None,
         loaded_for: Cell::new(0),
         closing: Cell::new(None),
+        entering: Cell::new(cfg.animation),
+        sliding: Cell::new(false),
         notice: None,
         menu: None,
         cfg,
@@ -597,7 +608,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         if OPEN.with(|o| o.borrow().as_ref().is_some_and(|s| s.cfg.animation)) {
-            SetTimer(Some(hwnd), TIMER_FADE, FADE_STEP_MS, None);
+            pace::run(hwnd, WM_FRAME);
         }
         SetTimer(Some(hwnd), TIMER_CARET, CARET_MS, None);
         take_front(hwnd);
@@ -619,6 +630,7 @@ fn close() {
     // Out of the cell first: hiding the window sends messages that look at it.
     let was = OPEN.with(|o| o.borrow_mut().take());
     if hwnd != 0 {
+        pace::rest(HWND(hwnd as *mut _));
         unsafe {
             let _ = ShowWindow(HWND(hwnd as *mut _), SW_HIDE);
         }
@@ -664,6 +676,31 @@ impl Open {
         if let Some(g) = &self.glass {
             g.set_opacity(here);
         }
+    }
+
+    /// Everything that moves takes one step, at the pace of the screen. How long each thing takes
+    /// is measured by the clock: a faster screen shows more steps, not a faster movement.
+    fn next_frame(&self) -> Frame {
+        if let Some(since) = self.closing.get() {
+            let t = (since.elapsed().as_secs_f32() * 1000.0 / CLOSE_MS).min(1.0);
+            self.fade_out(t);
+            return if t >= 1.0 { Frame::Gone } else { Frame::More };
+        }
+        let mut more = false;
+        if self.entering.get() {
+            let t = (self.shown.elapsed().as_secs_f32() * 1000.0 / FADE_MS).min(1.0);
+            self.fade(t);
+            self.entering.set(t < 1.0);
+            more |= t < 1.0;
+        }
+        if self.sliding.get() || self.edit.is_some() {
+            // Asked before drawing: the picture that finds it stopped is the last one, whole.
+            let moving = self.glowing();
+            self.sliding.set(moving);
+            let _ = self.draw(Change::Glow);
+            more |= moving || self.edit.is_some();
+        }
+        if more { Frame::More } else { Frame::Still }
     }
 
     /// The highlight is still sliding from one tile to the other.
@@ -1199,7 +1236,7 @@ impl Open {
         self.menu = None;
         let hwnd = WINDOW.load(Ordering::SeqCst);
         if hwnd != 0 {
-            unsafe { SetTimer(Some(HWND(hwnd as *mut _)), TIMER_JIGGLE, JIGGLE_MS, None) };
+            pace::run(HWND(hwnd as *mut _), WM_FRAME);
         }
     }
 
@@ -1612,10 +1649,11 @@ fn act_on(change: Change, f: impl FnOnce(&mut Open) -> bool) {
             if let Err(e) = state.draw(change) {
                 info!("launchpad: não desenhou ({e})");
             }
-            // The timer only runs while the highlight is moving.
+            // Frames only come while the highlight is moving.
             let hwnd = WINDOW.load(Ordering::SeqCst);
             if state.glowing() && hwnd != 0 {
-                unsafe { SetTimer(Some(HWND(hwnd as *mut _)), TIMER_GLOW, FADE_STEP_MS, None) };
+                state.sliding.set(true);
+                pace::run(HWND(hwnd as *mut _), WM_FRAME);
             }
             // A new page: its neighbours load while it is looked at.
             if !state.searching() && hwnd != 0 {
@@ -1696,6 +1734,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 fn postpone(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEMOVE | WM_TIMER => LRESULT(0),
+        // The next one only comes if this one was taken.
+        WM_FRAME => {
+            pace::taken(hwnd);
+            LRESULT(0)
+        }
         WM_ACTIVATE if wp.0 & 0xFFFF != WA_INACTIVE as usize => unsafe {
             DefWindowProcW(hwnd, msg, wp, lp)
         },
@@ -1848,22 +1891,6 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             });
             return LRESULT(0);
         }
-        WM_TIMER if wp.0 == TIMER_JIGGLE => {
-            let shaking = OPEN.with(|o| {
-                let o = o.borrow();
-                let Some(s) = o.as_ref().filter(|s| s.edit.is_some()) else {
-                    return false;
-                };
-                let _ = s.draw(Change::All);
-                true
-            });
-            if !shaking {
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_JIGGLE);
-                }
-            }
-            return LRESULT(0);
-        }
         WM_ICON => {
             // The box always comes back to us, open or not.
             let ready = unsafe { Box::from_raw(lp.0 as *mut loader::Ready) };
@@ -1886,34 +1913,12 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             act(|s| s.released(x, y));
             return LRESULT(0);
         }
-        WM_TIMER if wp.0 == TIMER_FADE => {
-            let over = OPEN.with(|o| {
-                let o = o.borrow();
-                let Some(s) = o.as_ref() else {
-                    return true;
-                };
-                if let Some(since) = s.closing.get() {
-                    let t = (since.elapsed().as_secs_f32() * 1000.0 / CLOSE_MS).min(1.0);
-                    s.fade_out(t);
-                    return t >= 1.0;
-                }
-                let t = (s.shown.elapsed().as_secs_f32() * 1000.0 / FADE_MS).min(1.0);
-                s.fade(t);
-                t >= 1.0
-            });
-            if over {
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_FADE);
-                }
-                // If it was going out, it is out.
-                let went = OPEN.with(|o| {
-                    o.borrow()
-                        .as_ref()
-                        .is_some_and(|s| s.closing.get().is_some())
-                });
-                if went {
-                    close();
-                }
+        WM_FRAME => {
+            pace::taken(hwnd);
+            match OPEN.with(|o| o.borrow().as_ref().map(Open::next_frame)) {
+                Some(Frame::More) => {}
+                Some(Frame::Still) | None => pace::rest(hwnd),
+                Some(Frame::Gone) => close(),
             }
             return LRESULT(0);
         }
@@ -1930,22 +1935,6 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             if !open {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_CARET);
-                }
-            }
-            return LRESULT(0);
-        }
-        WM_TIMER if wp.0 == TIMER_GLOW => {
-            let moving = OPEN.with(|o| {
-                let o = o.borrow();
-                let Some(s) = o.as_ref() else {
-                    return false;
-                };
-                let _ = s.draw(Change::Glow);
-                s.glowing()
-            });
-            if !moving {
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_GLOW);
                 }
             }
             return LRESULT(0);
@@ -1978,7 +1967,7 @@ fn leave() {
         })
     });
     if animate && hwnd != 0 {
-        unsafe { SetTimer(Some(HWND(hwnd as *mut _)), TIMER_FADE, FADE_STEP_MS, None) };
+        pace::run(HWND(hwnd as *mut _), WM_FRAME);
     } else if OPEN.with(|o| {
         o.borrow()
             .as_ref()
@@ -2006,15 +1995,10 @@ mod tests {
             for _ in 0..50 {
                 send(WM_MOUSEMOVE, 0);
             }
-            for timer in [
-                TIMER_FADE,
-                TIMER_CARET,
-                TIMER_GLOW,
-                TIMER_JIGGLE,
-                TIMER_HOLD,
-            ] {
+            for timer in [TIMER_CARET, TIMER_HOLD, TIMER_FLIP] {
                 send(WM_TIMER, timer);
             }
+            send(WM_FRAME, 0);
             assert_eq!(waiting(), 0, "what comes again by itself does not pile up");
             for msg in [
                 WM_KEYDOWN,
