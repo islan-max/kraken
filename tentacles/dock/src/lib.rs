@@ -15,6 +15,7 @@ pub mod menu;
 mod minimize;
 pub mod monitors;
 mod order;
+pub mod pace;
 pub mod pins;
 pub mod power;
 mod preview;
@@ -27,8 +28,7 @@ mod taskbar;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use kraken_core::config::{self, Hide, Motion};
@@ -85,16 +85,14 @@ const PEEK: Duration = Duration::from_millis(2300);
 /// The icon under the mouse lights up for a moment and fades (measured on MyDockFinder).
 const GLOW_HOLD: Duration = Duration::from_millis(380);
 const GLOW_SECS: f32 = 0.045;
-/// Posted by the keyboard hook (keys.rs): wParam = position (1–9) or one of its commands, lParam = 1 when Shift is held.
+/// Posted by the keyboard hook (keys.rs): wParam = position (1–9) or one of its commands,
+/// lParam = 1 when Shift is held.
 const WM_APP_HOTKEY: u32 = WM_APP + 1;
-/// Posted by the pacer thread once per screen refresh while something moves.
+/// Posted once per screen refresh while something moves (pace.rs).
 const WM_APP_FRAME: u32 = WM_APP + 2;
 
-static ANIMATING: AtomicBool = AtomicBool::new(false);
-static CALM: AtomicBool = AtomicBool::new(false);
-static FRAME_PENDING: AtomicBool = AtomicBool::new(false);
+/// The dock that gets the frames of all.
 static FRAME_HWND: AtomicIsize = AtomicIsize::new(0);
-static PACER: OnceLock<std::thread::Thread> = OnceLock::new();
 
 // Menu command ids.
 const CMD_CLOSE: usize = 10;
@@ -664,8 +662,8 @@ fn rebuild(quiet: bool) {
             let _ = RegisterShellHookWindow(h);
         }
     }
-    // A frame on its way to a window that is gone never arrives, and nothing would move again.
-    FRAME_PENDING.store(false, Ordering::Release);
+    // The frames went to a window that is gone.
+    pace::rest(frame_window());
     refresh_all(true);
     start_anim();
 }
@@ -1424,44 +1422,11 @@ fn start_anim() {
     ears::wake();
     let Some(h) = first_dock() else { return };
     FRAME_HWND.store(h.0 as isize, Ordering::Relaxed);
-    ANIMATING.store(true, Ordering::Release);
-    PACER
-        .get_or_init(|| {
-            std::thread::Builder::new()
-                .name("kraken-quadros".into())
-                .spawn(pacer)
-                .map(|j| j.thread().clone())
-                .unwrap_or_else(|_| std::thread::current())
-        })
-        .unpark();
+    pace::run(h, WM_APP_FRAME);
 }
 
-/// Waits for each screen refresh (DwmFlush) and tells the dock to draw the next frame.
-/// Sleeps while nothing is moving.
-fn pacer() {
-    let mut sent = Instant::now();
-    loop {
-        if !ANIMATING.load(Ordering::Acquire) {
-            std::thread::park();
-            continue;
-        }
-        if unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_err() {
-            std::thread::sleep(Duration::from_millis(16));
-        }
-        // Hops and marks are small and slow: on fast screens they get one frame in two.
-        if CALM.load(Ordering::Relaxed) && sent.elapsed() < Duration::from_millis(11) {
-            continue;
-        }
-        sent = Instant::now();
-        if !FRAME_PENDING.swap(true, Ordering::AcqRel) {
-            let h = HWND(FRAME_HWND.load(Ordering::Relaxed) as *mut _);
-            unsafe {
-                if PostMessageW(Some(h), WM_APP_FRAME, WPARAM(0), LPARAM(0)).is_err() {
-                    FRAME_PENDING.store(false, Ordering::Release);
-                }
-            }
-        }
-    }
+fn frame_window() -> HWND {
+    HWND(FRAME_HWND.load(Ordering::Relaxed) as *mut _)
 }
 
 /// Marks dock `i` to be drawn again at the next screen refresh.
@@ -1535,7 +1500,7 @@ pub fn theme_for(c: &config::Config) -> Theme {
 /// One frame: moves the zoom and the slide by the time that really passed, and draws what
 /// changed.
 fn animate() {
-    FRAME_PENDING.store(false, Ordering::Release);
+    pace::taken(frame_window());
     let now = Instant::now();
     let dt = LAST_FRAME
         .replace(Some(now))
@@ -1650,10 +1615,10 @@ fn animate() {
     }
     let others = minimize::step() | preview::step(dt);
     busy |= others;
-    CALM.store(!(quick || others), Ordering::Relaxed);
+    pace::calm(frame_window(), !(quick || others));
     let dirty = with_state(|st| st.docks.iter().any(|d| d.dirty)).unwrap_or(false);
     if !busy && !dirty {
-        ANIMATING.store(false, Ordering::Release);
+        pace::rest(frame_window());
         LAST_FRAME.set(None);
     }
 }
