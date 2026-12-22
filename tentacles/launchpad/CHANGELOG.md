@@ -2,6 +2,21 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.0.0 (2026-12-22)
+
+Primeira versão completa do Launchpad, aprovada no uso pelo dono do projeto. O código é o da 0.13.0.
+
+O que ele faz:
+- A tecla Windows abre e fecha, no lugar do menu Iniciar. A pesquisa já vem pronta para digitar, e o Enter abre o primeiro resultado.
+- Mostra os programas e os apps da Loja, em páginas, e ouve o aviso do Windows quando algo é instalado ou removido.
+- Arrastar muda a ordem. As pastas são opcionais.
+- Botão direito no app: abrir, admin, fixar, local, copiar, editar (ícone e nome), mover, esconder e remover. No espaço vazio: adicionar atalho, ordenar por nome e achar apps novos.
+- Segurar o botão esquerdo liga o modo editar.
+
+Quanto pesa, medido no Kraken completo com a 0.13.0 (monitor de 144 Hz):
+- Abre em 5 a 7 ms (a primeira vez, sozinho, em uns 300 ms).
+- Parado, depois de usar: 0% de processador e 28,4 MB de memória física privada no Kraken inteiro (teto de 30).
+
 ## 0.13.0 (2026-12-22)
 
 ### Mudou
