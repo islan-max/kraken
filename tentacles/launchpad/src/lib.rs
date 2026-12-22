@@ -103,8 +103,10 @@ struct Open {
     folder: Option<usize>,
     inside: usize,
     press: Option<Press>,
-    /// When the picture started to come in.
-    shown: std::time::Instant,
+    /// When the first step of the picture coming in was shown.
+    shown: Cell<Option<std::time::Instant>>,
+    /// Icons came: they are drawn together in the next step, not one picture for each.
+    fresh: Cell<bool>,
     /// The highlight: the tile it leaves, the one it goes to, and since when.
     glow: Cell<(Option<usize>, usize, std::time::Instant)>,
     caret: Cell<bool>,
@@ -197,6 +199,11 @@ const DRAG: f32 = 8.0;
 const FLIP_MS: u32 = 650;
 const TIMER_FLIP: usize = 1;
 const TIMER_HOLD: usize = 5;
+/// Runs once, a while after something big was let go (the whole screen, the blur of the menu):
+/// the card is still using it at that moment, and only gives the memory back if it is told again
+/// after it is done. Measured: 4.5 MB more come back, and it takes 1 ms.
+const TIMER_REST: usize = 6;
+const REST_MS: u32 = 1500;
 const HOLD_MS: u32 = 550;
 /// The picture comes in over this long, drawn by the card.
 const FADE_MS: f32 = 190.0;
@@ -575,7 +582,8 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         folder: None,
         inside: 0,
         press: None,
-        shown: std::time::Instant::now(),
+        shown: Cell::new(None),
+        fresh: Cell::new(false),
         glow: Cell::new((None, 0, std::time::Instant::now())),
         caret: Cell::new(true),
         lit: Cell::new(None),
@@ -601,8 +609,6 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
     }
     state.draw(Change::All)?;
     state.fade(if state.cfg.animation { 0.0 } else { 1.0 });
-    // Counted from here: drawing the first page took its time.
-    state.shown = std::time::Instant::now();
     OPEN.with(|o| *o.borrow_mut() = Some(state));
     IS_OPEN.store(true, Ordering::SeqCst);
     unsafe {
@@ -638,6 +644,15 @@ fn close() {
     if was.is_some() {
         drop(was);
         Gpu::rest();
+        rest_soon();
+    }
+}
+
+/// Gives back to the card, once, what it cannot let go of right now.
+fn rest_soon() {
+    let hwnd = WINDOW.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        unsafe { SetTimer(Some(HWND(hwnd as *mut _)), TIMER_REST, REST_MS, None) };
     }
 }
 
@@ -688,16 +703,20 @@ impl Open {
         }
         let mut more = false;
         if self.entering.get() {
-            let t = (self.shown.elapsed().as_secs_f32() * 1000.0 / FADE_MS).min(1.0);
+            // Counted from the first step: showing the window takes its time.
+            let since = self.shown.get().unwrap_or_else(std::time::Instant::now);
+            self.shown.set(Some(since));
+            let t = (since.elapsed().as_secs_f32() * 1000.0 / FADE_MS).min(1.0);
             self.fade(t);
             self.entering.set(t < 1.0);
             more |= t < 1.0;
         }
-        if self.sliding.get() || self.edit.is_some() {
+        let fresh = self.fresh.replace(false);
+        if fresh || self.sliding.get() || self.edit.is_some() {
             // Asked before drawing: the picture that finds it stopped is the last one, whole.
             let moving = self.glowing();
             self.sliding.set(moving);
-            let _ = self.draw(Change::Glow);
+            let _ = self.draw(if fresh { Change::All } else { Change::Glow });
             more |= moving || self.edit.is_some();
         }
         if more { Frame::More } else { Frame::Still }
@@ -947,6 +966,7 @@ impl Open {
             naming: None,
         });
         self.press = None;
+        rest_soon();
     }
 
     fn menu_cell(&self, items: &[menu::Item]) -> f32 {
@@ -1898,7 +1918,8 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 if let Some(s) = o.borrow().as_ref()
                     && s.canvas.borrow_mut().receive(*ready)
                 {
-                    let _ = s.draw(Change::All);
+                    s.fresh.set(true);
+                    pace::run(hwnd, WM_FRAME);
                 }
             });
             return LRESULT(0);
@@ -1937,6 +1958,13 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     let _ = KillTimer(Some(hwnd), TIMER_CARET);
                 }
             }
+            return LRESULT(0);
+        }
+        WM_TIMER if wp.0 == TIMER_REST => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_REST);
+            }
+            Gpu::rest();
             return LRESULT(0);
         }
         WM_TIMER if wp.0 == TIMER_FLIP => {

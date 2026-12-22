@@ -1,6 +1,6 @@
 [package]
 name = "kraken-dock"
-version = "1.6.5"
+version = "1.6.6"
 edition.workspace = true
 license.workspace = true
 

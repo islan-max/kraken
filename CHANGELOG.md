@@ -5,11 +5,16 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Launchpad | 0.11.3 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
+| Launchpad | 0.12.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.9.1 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.6.5 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Barra de tarefas | 1.6.6 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.5.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.28.0-alpha (2026-12-22)
+- Launchpad 0.12.0: as animações seguem a velocidade do monitor, a de abrir aparece inteira, e sobra menos memória depois de fechar.
+- Barra de cima 0.9.1: espera os avisos do Windows em vez de conferir a cada 30 s.
+- Barra de tarefas 1.6.6: ouve o teclado numa thread própria e trabalha menos durante jogos.
 
 ## 0.27.3-alpha (2026-12-22)
 - Launchpad 0.11.3: "Admin" no menu não derruba mais o Kraken; o cursor e o destaque redesenham só o pedaço deles.

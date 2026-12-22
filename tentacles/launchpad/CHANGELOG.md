@@ -2,6 +2,15 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.12.0 (2026-12-22)
+
+### Mudou
+- As animações (abrir, fechar, destaque, troca de página e modo editar) seguem a velocidade do monitor, com as mesmas durações. Num monitor de 144 Hz são 144 passos por segundo, em vez de uns 60. Gasta mais enquanto algo se move: com o mouse trocando de app sem parar, o processador vai de uns 0,4% para 0,9% do PC. Parado, continua em zero.
+
+### Corrigido
+- A animação de abrir quase não aparecia (1 passo): cada ícone que chegava redesenhava a tela inteira e passava na frente. Os ícones que chegam juntos agora saem num desenho só, e a animação conta do primeiro passo (32 a 39 passos).
+- Depois de fechar sobra menos memória: a placa de vídeo é avisada de novo 1,5 s mais tarde, quando já terminou de usar o que foi solto. Medido com o Launchpad sozinho: de 15 para 11 MB. Mais 100 aberturas não fazem a memória crescer.
+
 ## 0.11.3 (2026-12-22)
 
 ### Corrigido
