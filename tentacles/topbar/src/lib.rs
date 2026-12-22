@@ -7,6 +7,7 @@ mod draw;
 mod hint;
 pub mod status;
 mod strip;
+mod watch;
 
 use std::cell::{Cell, RefCell};
 
@@ -22,6 +23,7 @@ use kraken_dock::render::Theme;
 use kraken_dock::{actions, apps, monitors, progress};
 use status::{Audio, Battery, Bluetooth, Ear, Network, NetworkWatch, Volume};
 use strip::Strip;
+use watch::Watch;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -43,9 +45,9 @@ const TIMER_STRIPS: usize = 7;
 const STRIPS_MS: u32 = 400;
 const SCREENS_MS: u32 = 300;
 const TIMER_MINUTE: usize = 2;
-/// The signal of the Wi-Fi changes without warning.
-const TIMER_SIGNAL: usize = 3;
-const SIGNAL_MS: u32 = 30_000;
+/// See [`look_soon`].
+const TIMER_LOOK: usize = 3;
+const LOOK_MS: u32 = 400;
 const TIMER_HOVER: usize = 4;
 const HOVER_MS: u32 = 15;
 /// How much of the highlight each step brings.
@@ -119,6 +121,7 @@ struct State {
     time: String,
     audio: Option<Audio>,
     _network_watch: Option<NetworkWatch>,
+    watch: Option<Watch>,
     /// The window in front the last time, and whether it has a name to show.
     front: HWND,
     named: bool,
@@ -146,6 +149,8 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
     static SCREENS: RefCell<monitors::Changes> = const { RefCell::new(monitors::Changes::new()) };
+    /// What is about to be read again: the notices, the Bluetooth.
+    static LOOK: Cell<(bool, bool)> = const { Cell::new((false, false)) };
     /// How many times the bars were made.
     static TIMES: Cell<u32> = const { Cell::new(0) };
 }
@@ -192,6 +197,7 @@ impl Tentacle for TopBar {
                 .inspect_err(|e| info!("barra de cima: sem som ({e})"))
                 .ok(),
             _network_watch: NetworkWatch::new(),
+            watch: None,
             front: HWND::default(),
             named: false,
             focus_hook: unsafe {
@@ -231,9 +237,10 @@ impl Tentacle for TopBar {
             st.mic = st.audio.as_ref().is_some_and(Audio::mic_muted);
         });
         rebuild();
-        status::read_alerts();
         status::read_network();
-        status::read_bluetooth();
+        // After the bars, which are who it tells.
+        let watch = Watch::new();
+        with_state(|st| st.watch = watch);
         ears::listen(on_beat);
         info!("barra de cima ligada");
         Ok(())
@@ -491,8 +498,10 @@ fn rebuild() {
     bars.iter().for_each(reserve);
     with_state(|st| st.bars = bars);
     status::listen(Ear::Bar, first);
+    // What was about to be read when the bars were made again.
+    LOOK.set((false, false));
+    look_soon(first, true, true);
     unsafe {
-        SetTimer(Some(first), TIMER_SIGNAL, SIGNAL_MS, None);
         SetTimer(Some(first), TIMER_MINUTE, status::clock().2, None);
         SetTimer(Some(first), TIMER_CLOCK, HOVER_MS, None);
     }
@@ -1088,11 +1097,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let _ = unsafe { KillTimer(Some(hwnd), TIMER_STRIPS) };
                     strips_again();
                 }
-                TIMER_SIGNAL => {
-                    status::read_alerts();
-                    status::read_network();
-                    status::read_bluetooth();
-                }
+                TIMER_LOOK => look(hwnd),
                 TIMER_INK => ink_step(hwnd),
                 TIMER_CLOCK => clock_step(hwnd),
                 TIMER_HOVER => hover_step(hwnd),
@@ -1106,23 +1111,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_POWERBROADCAST => {
             let now = status::battery();
             update(|st| std::mem::replace(&mut st.battery, now) != now);
-            // Battery saver comes and goes with the power.
-            status::read_alerts();
             // Waking up: the time and the network are old.
             minute(hwnd);
             status::read_network();
             return LRESULT(1);
         }
         status::WM_DEVICE | status::WM_VOLUME => {
-            if msg == status::WM_DEVICE {
-                // Another output, another headset to ask the charge of.
-                status::read_alerts();
-            }
             update(|st| {
-                if msg == status::WM_DEVICE
-                    && let Some(a) = &mut st.audio
-                {
-                    a.reconnect();
+                if msg == status::WM_DEVICE {
+                    if let Some(a) = &mut st.audio {
+                        a.reconnect();
+                    }
+                    // Another output, another headset to hear the charge of.
+                    if let Some(w) = &st.watch {
+                        w.output_changed();
+                    }
                 }
                 let now = st.audio.as_ref().and_then(Audio::read);
                 let mic = st.audio.as_ref().is_some_and(Audio::mic_muted);
@@ -1132,9 +1135,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         status::WM_NETWORK => {
-            // A VPN comes with the network.
-            status::read_alerts();
+            // A VPN comes with the network; with only the signal (1) it does not.
+            if wp.0 == 0 {
+                look_soon(hwnd, true, false);
+            }
             status::read_network();
+            return LRESULT(0);
+        }
+        status::WM_NOTICE_NEWS => {
+            look_soon(hwnd, true, false);
+            return LRESULT(0);
+        }
+        status::WM_BLUETOOTH_NEWS => {
+            look_soon(hwnd, false, true);
             return LRESULT(0);
         }
         status::WM_NETWORK_READ => {
@@ -1169,14 +1182,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         // Something was plugged or connected; every bar hears it, one asks.
         WM_DEVICECHANGE => {
             if with_state(|st| st.bars.first().map(|b| b.hwnd)).flatten() == Some(hwnd) {
-                status::read_bluetooth();
                 // A pen drive, for one.
-                status::read_alerts();
+                look_soon(hwnd, true, true);
             }
         }
         WM_DISPLAYCHANGE => {
             // The way the screens are used may be one of the notices.
-            status::read_alerts();
+            look_soon(hwnd, true, false);
             SCREENS.with(|s| s.borrow_mut().tell());
             unsafe { SetTimer(Some(hwnd), TIMER_SCREENS, SCREENS_MS, None) };
             return LRESULT(0);
@@ -1239,6 +1251,27 @@ fn strip_again(hwnd: HWND) {
     }
 }
 
+/// Reads the notices or the Bluetooth in a moment. Windows tells many things at once (a cable, a
+/// VPN, a device coming), and one look answers them all.
+fn look_soon(hwnd: HWND, notices: bool, bluetooth: bool) {
+    let (n, b) = LOOK.get();
+    LOOK.set((n || notices, b || bluetooth));
+    if !n && !b {
+        unsafe { SetTimer(Some(hwnd), TIMER_LOOK, LOOK_MS, None) };
+    }
+}
+
+fn look(hwnd: HWND) {
+    let _ = unsafe { KillTimer(Some(hwnd), TIMER_LOOK) };
+    let (notices, bluetooth) = LOOK.take();
+    if notices {
+        status::read_alerts();
+    }
+    if bluetooth {
+        status::read_bluetooth();
+    }
+}
+
 /// Shows the new minute and waits for the next one.
 fn minute(hwnd: HWND) {
     let (day, time, next) = status::clock();
@@ -1247,6 +1280,12 @@ fn minute(hwnd: HWND) {
         return;
     }
     unsafe { SetTimer(Some(hwnd), TIMER_MINUTE, next, None) };
+    status::look_at_disks();
+    // Windows was once seen losing the warning that a use was over (see senses.rs, in the
+    // island): while the location is in use, look again along with the clock.
+    if with_state(|st| st.polled.has(alerts::Kind::Location)) == Some(true) {
+        look_soon(hwnd, true, false);
+    }
     update(|st| {
         let changed = (&st.day, &st.time) != (&day, &time);
         (st.day, st.time) = (day, time);
