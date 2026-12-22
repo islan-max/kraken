@@ -17,7 +17,8 @@ mod project;
 mod sound;
 mod ui;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::time::Instant;
 
 use kraken_core::config::Config;
@@ -38,13 +39,9 @@ use windows::Win32::System::Power::{
 };
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN,
-    VK_SHIFT,
-};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
@@ -57,11 +54,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const CLASS: &str = "KrakenCentral";
-const TIMER_SLIDE: usize = 1;
+/// A frame of the slide, at the pace of the screen.
+const WM_PACE: u32 = WM_APP + 11;
 /// One shot, only while the PC is being kept awake for a time.
 const TIMER_AWAKE: usize = 2;
 /// The slide is drawn by the compositor; this only says where it is.
-const SLIDE_MS: u32 = 8;
 /// Seconds to come in and to go away (the same curve, like the plan).
 const SLIDE_SECS: f32 = 0.3;
 
@@ -93,7 +90,7 @@ struct Open {
     glass: Option<Glass>,
     /// Pixels of the window, panel inside it.
     layout: paint::Layout,
-    mouse_hook: HHOOK,
+    _mouse: MouseHook,
     accent: [u8; 3],
     /// What is on screen now, to answer the mouse.
     items: Vec<Item>,
@@ -119,20 +116,62 @@ struct State {
     progress: f32,
     going_in: bool,
     last: Instant,
-    keyboard_hook: Option<HHOOK>,
+    keyboard_hook: Option<kraken_dock::keys::Hook>,
     /// What the controls show. Only "awake" lives while the panel is closed.
     model: ui::Model,
 }
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
-    /// The panel is open or opening (the hook reads it to know if Esc is for us).
-    static WANTED: Cell<bool> = const { Cell::new(false) };
-    static CONTROL: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
-    /// The window of the panel on the screen, for the click outside.
-    static AREA: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) };
-    static SWALLOWED: Cell<u32> = const { Cell::new(0) };
 }
+
+/// What the hooks read from their own threads.
+/// The panel is open or opening (the hook reads it to know if Esc is for us).
+static WANTED_RAW: AtomicBool = AtomicBool::new(false);
+static WANTED: Flag<'static> = Flag(&WANTED_RAW);
+
+struct Flag<'a>(&'a AtomicBool);
+impl Flag<'_> {
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+    fn set(&self, v: bool) {
+        self.0.store(v, Ordering::Relaxed);
+    }
+}
+
+static CONTROL_RAW: AtomicIsize = AtomicIsize::new(0);
+struct Control;
+impl Control {
+    fn get(&self) -> HWND {
+        HWND(CONTROL_RAW.load(Ordering::Relaxed) as *mut _)
+    }
+    fn set(&self, h: HWND) {
+        CONTROL_RAW.store(h.0 as isize, Ordering::Relaxed);
+    }
+}
+static CONTROL: Control = Control;
+
+/// The window of the panel on the screen, for the click outside: left, top, right, bottom.
+static AREA_RAW: [AtomicI32; 4] = [const { AtomicI32::new(0) }; 4];
+struct Area;
+impl Area {
+    fn get(&self) -> RECT {
+        let v = |i: usize| AREA_RAW[i].load(Ordering::Relaxed);
+        RECT {
+            left: v(0),
+            top: v(1),
+            right: v(2),
+            bottom: v(3),
+        }
+    }
+    fn set(&self, r: RECT) {
+        for (i, v) in [r.left, r.top, r.right, r.bottom].into_iter().enumerate() {
+            AREA_RAW[i].store(v, Ordering::Relaxed);
+        }
+    }
+}
+static AREA: Area = Area;
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE.with(|s| s.try_borrow_mut().ok()?.as_mut().map(f))
@@ -168,10 +207,17 @@ impl Tentacle for Central {
         unsafe {
             let _ = AddClipboardFormatListener(control);
         }
-        let keyboard_hook =
-            unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) }
-                .inspect_err(|e| info!("central: sem o atalho Win+A ({e})"))
-                .ok();
+        // Win+A and Esc come from the one keyboard hook of the dock, which has its own thread.
+        let keyboard_hook = kraken_dock::keys::Hook::new();
+        if keyboard_hook.is_none() {
+            info!("central: sem o atalho Win+A");
+        }
+        kraken_dock::keys::extra(Some(kraken_dock::keys::Extra {
+            target: control,
+            toggle: WM_TOGGLE,
+            close: WM_CLOSE_PANEL,
+            open: &WANTED_RAW,
+        }));
         let state = State {
             control,
             composer: None,
@@ -193,11 +239,8 @@ impl Tentacle for Central {
             return;
         };
         WANTED.set(false);
-        if let Some(h) = st.keyboard_hook.take() {
-            unsafe {
-                let _ = UnhookWindowsHookEx(h);
-            }
-        }
+        kraken_dock::keys::extra(None);
+        drop(st.keyboard_hook.take());
         if let Some(o) = st.open.take() {
             end(o);
         }
@@ -205,7 +248,6 @@ impl Tentacle for Central {
             unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
         }
         unsafe {
-            let _ = KillTimer(Some(st.control), TIMER_SLIDE);
             let _ = KillTimer(Some(st.control), TIMER_AWAKE);
             let _ = DestroyWindow(st.control);
         }
@@ -339,7 +381,7 @@ fn show() {
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
-                SetTimer(Some(st.control), TIMER_SLIDE, SLIDE_MS, None);
+                kraken_dock::pace::run(st.control, WM_PACE);
             }
         }
     });
@@ -351,7 +393,7 @@ fn hide() {
         if st.open.is_some() {
             st.going_in = false;
             st.last = Instant::now();
-            unsafe { SetTimer(Some(st.control), TIMER_SLIDE, SLIDE_MS, None) };
+            kraken_dock::pace::run(st.control, WM_PACE);
         }
     });
 }
@@ -388,9 +430,7 @@ fn step() {
     }
     // Arrived: no timer from now on. Gone: no window either.
     let gone = with_state(|st| {
-        unsafe {
-            let _ = KillTimer(Some(st.control), TIMER_SLIDE);
-        }
+        kraken_dock::pace::rest(st.control);
         if st.going_in { None } else { st.open.take() }
     })
     .flatten();
@@ -447,7 +487,6 @@ fn repaint() {
 
 fn end(o: Open) {
     unsafe {
-        let _ = UnhookWindowsHookEx(o.mouse_hook);
         let _ = DestroyWindow(o.hwnd);
     }
     // The compositor lets go of the picture only after the next commit.
@@ -553,7 +592,7 @@ fn open_window(
             ctx,
             glass,
             layout,
-            mouse_hook: unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0)? },
+            _mouse: MouseHook::new()?,
             accent,
             items: Vec::new(),
             hover: None,
@@ -586,7 +625,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_TOGGLE => toggle(),
         WM_CLOSE_PANEL => hide(),
-        WM_TIMER if wp.0 == TIMER_SLIDE => step(),
+        WM_PACE => {
+            kraken_dock::pace::taken(hwnd);
+            step();
+        }
         WM_TIMER if wp.0 == TIMER_AWAKE => awake_ended(),
         WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT | WM_NOTES | WM_NET | WM_APPS => told(msg),
         WM_CLIPBOARDUPDATE if hwnd == CONTROL.get() => clip::changed(hwnd),
@@ -1052,47 +1094,50 @@ fn awake_ended() {
     repaint();
 }
 
-fn pressed(vk: VIRTUAL_KEY) -> bool {
-    unsafe { GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0 }
+/// The mouse hook, on a thread of its own and only while the panel is open: Windows waits for its
+/// answer at every move of the mouse, so a busy drawing thread must never be the one answering.
+struct MouseHook {
+    thread: Option<std::thread::JoinHandle<()>>,
+    id: u32,
 }
 
-/// Low-level keyboard hook: Win+A is ours, and Esc closes the panel while it is open.
-/// Ctrl+Alt+Shift+Esc (the way out of kraken) is never touched.
-unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 {
-        let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
-        let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
-        if SWALLOWED.get() == k.vkCode {
-            // Held from the press that was ours: no repeats, and the release is ours too.
-            if !down {
-                SWALLOWED.set(0);
-            }
-            return LRESULT(1);
+impl MouseHook {
+    fn new() -> windows::core::Result<Self> {
+        let (send, hear) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("central-mouse".into())
+            .stack_size(64 * 1024)
+            .spawn(move || unsafe {
+                let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0);
+                let mut msg = MSG::default();
+                let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                let _ = send.send(hook.is_ok().then(|| GetCurrentThreadId()));
+                let Ok(hook) = hook else { return };
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+                let _ = UnhookWindowsHookEx(hook);
+            })
+            .map_err(|_| windows::core::Error::from_hresult(windows::core::HRESULT(-1)))?;
+        let id = hear
+            .recv()
+            .ok()
+            .flatten()
+            .ok_or_else(windows::core::Error::from_thread)?;
+        Ok(MouseHook {
+            thread: Some(thread),
+            id,
+        })
+    }
+}
+
+impl Drop for MouseHook {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0));
         }
-        if down {
-            let win = pressed(VK_LWIN) || pressed(VK_RWIN);
-            let plain = !pressed(VK_CONTROL) && !pressed(VK_MENU) && !pressed(VK_SHIFT);
-            let ours = if k.vkCode == 0x41 && win && plain {
-                Some(WM_TOGGLE)
-            } else if k.vkCode == VK_ESCAPE.0 as u32 && !win && plain && WANTED.get() {
-                Some(WM_CLOSE_PANEL)
-            } else {
-                None
-            };
-            if let Some(message) = ours {
-                unsafe {
-                    let _ = PostMessageW(Some(CONTROL.get()), message, WPARAM(0), LPARAM(0));
-                }
-                if win {
-                    // A dummy key, so that letting go of Win does not open the Start menu.
-                    send_dummy_key();
-                }
-                SWALLOWED.set(k.vkCode);
-                return LRESULT(1);
-            }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
         }
     }
-    unsafe { CallNextHookEx(None, code, wp, lp) }
 }
 
 /// Only while the panel is open: a click outside it closes it (and goes on to what was clicked).
@@ -1130,23 +1175,6 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
     }
     unsafe { CallNextHookEx(None, code, wp, lp) }
-}
-
-fn send_dummy_key() {
-    let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0xE8),
-                dwFlags: flags,
-                ..Default::default()
-            },
-        },
-    };
-    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
-    unsafe {
-        SendInput(&inputs, size_of::<INPUT>() as i32);
-    }
 }
 
 /// Only for the example `painel --sem-notificacoes`: the panel shows no notification, to see

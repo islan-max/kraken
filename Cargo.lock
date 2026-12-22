@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "kraken-central"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "kraken-core",
  "kraken-dock",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "kraken-dock"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "kraken-core",
  "windows",

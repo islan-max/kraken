@@ -2,6 +2,13 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.7.1 (2026-12-22)
+
+### Mudado
+- A animação de deslizar segue a velocidade do monitor (144 Hz no do dono), em vez de um relógio fixo de 8 ms. A duração é a mesma, só fica mais lisa. Parada ou fechada, nada muda: o relógio só existe enquanto o painel desliza.
+- Win+A e Esc usam o gancho único de teclado da barra de tarefas, que roda numa thread própria. A Central não instala mais um segundo gancho, então digitar nunca espera o desenho dela.
+- O gancho do mouse (clique fora e roda) passou para uma thread própria e só existe com o painel aberto.
+
 ## 0.7.0 (2026-12-18)
 
 ### Novo

@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.3 (2026-12-22)
+
+### Mudado
+- O gancho de teclado passou a ser dividido: quem pedir (a Central) usa a mesma thread, e ela guarda o Win+A e o Esc da Central. Nada muda para quem usa.
+
 ## 1.6.2 (2026-12-22)
 
 ### Mudado

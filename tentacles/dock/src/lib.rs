@@ -9,7 +9,7 @@ pub mod glass;
 pub mod gpu;
 pub mod icons;
 mod jumplist;
-mod keys;
+pub mod keys;
 pub mod marks;
 pub mod menu;
 mod minimize;

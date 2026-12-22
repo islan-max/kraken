@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::channel;
 use std::thread::JoinHandle;
 
@@ -17,7 +17,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN,
+    VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -39,48 +40,101 @@ pub fn tell(hwnd: HWND) {
     TARGET.store(hwnd.0 as isize, Ordering::Relaxed);
 }
 
-/// The hook, while it lives.
-pub struct Hook {
+/// A shortcut of another part (the Central): Win+A asks for `toggle`, and Esc, while `open` is
+/// true, asks for `close`. Both go as messages to `target`.
+pub struct Extra {
+    pub target: HWND,
+    pub toggle: u32,
+    pub close: u32,
+    pub open: &'static AtomicBool,
+}
+
+static EXTRA: Mutex<Option<(isize, u32, u32, &'static AtomicBool)>> = Mutex::new(None);
+
+/// Starts listening for the shortcut of another part; `None` takes it away.
+pub fn extra(e: Option<Extra>) {
+    *EXTRA.lock().unwrap_or_else(|e| e.into_inner()) =
+        e.map(|e| (e.target.0 as isize, e.toggle, e.close, e.open));
+}
+
+/// What the extra shortcut asks for with this key, and the window that gets it.
+fn extra_asks(key: u32, held: Shortcut) -> Option<(isize, u32)> {
+    let (target, toggle, close, open) = (*EXTRA.lock().unwrap_or_else(|e| e.into_inner()))?;
+    let plain = !held.ctrl && !held.alt && !held.shift;
+    if key == 0x41 && held.win && plain {
+        Some((target, toggle))
+    } else if key == VK_ESCAPE.0 as u32 && !held.win && plain && open.load(Ordering::Relaxed) {
+        Some((target, close))
+    } else {
+        None
+    }
+}
+
+/// The one thread with the hook, shared by everyone who asks for it: the hook lives while any of
+/// them does.
+struct Shared {
+    users: usize,
     thread: Option<JoinHandle<()>>,
     id: u32,
 }
 
+static SHARED: Mutex<Shared> = Mutex::new(Shared {
+    users: 0,
+    thread: None,
+    id: 0,
+});
+
+/// The hook, while it lives.
+pub struct Hook(());
+
 impl Hook {
     pub fn new() -> Option<Self> {
-        let (send, hear) = channel();
-        let thread = std::thread::Builder::new()
-            .name("kraken-teclas".into())
-            .stack_size(64 * 1024)
-            .spawn(move || unsafe {
-                // A busy PC must not make the answer late either.
-                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-                let module = GetModuleHandleW(None).ok().map(|h| h.into());
-                let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(pressed), module, 0)
-                    .inspect_err(|e| info!("barra de tarefas: sem os atalhos ({e})"));
-                let mut msg = MSG::default();
-                // Makes the queue, so that the end can be asked for from now on.
-                let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-                let _ = send.send(hook.is_ok().then(|| GetCurrentThreadId()));
-                let Ok(hook) = hook else { return };
-                while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
-                let _ = UnhookWindowsHookEx(hook);
-            })
-            .ok()?;
-        let id = hear.recv().ok().flatten()?;
-        Some(Hook {
-            thread: Some(thread),
-            id,
-        })
+        let mut sh = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        if sh.users == 0 {
+            let (thread, id) = start()?;
+            sh.thread = Some(thread);
+            sh.id = id;
+        }
+        sh.users += 1;
+        Some(Hook(()))
     }
+}
+
+fn start() -> Option<(JoinHandle<()>, u32)> {
+    let (send, hear) = channel();
+    let thread = std::thread::Builder::new()
+        .name("kraken-teclas".into())
+        .stack_size(64 * 1024)
+        .spawn(move || unsafe {
+            // A busy PC must not make the answer late either.
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+            let module = GetModuleHandleW(None).ok().map(|h| h.into());
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(pressed), module, 0)
+                .inspect_err(|e| info!("barra de tarefas: sem os atalhos ({e})"));
+            let mut msg = MSG::default();
+            // Makes the queue, so that the end can be asked for from now on.
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            let _ = send.send(hook.is_ok().then(|| GetCurrentThreadId()));
+            let Ok(hook) = hook else { return };
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+            let _ = UnhookWindowsHookEx(hook);
+        })
+        .ok()?;
+    let id = hear.recv().ok().flatten()?;
+    Some((thread, id))
 }
 
 impl Drop for Hook {
     fn drop(&mut self) {
-        unsafe {
-            let _ = PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0));
-        }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        let mut sh = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        sh.users = sh.users.saturating_sub(1);
+        if sh.users == 0 {
+            unsafe {
+                let _ = PostThreadMessageW(sh.id, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+            if let Some(t) = sh.thread.take() {
+                let _ = t.join();
+            }
         }
     }
 }
@@ -139,6 +193,21 @@ unsafe extern "system" fn pressed(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             return LRESULT(1);
         }
         if down {
+            // Only these two keys can be of the Central; for the others nothing more is asked.
+            if key == 0x41 || key == VK_ESCAPE.0 as u32 {
+                let held = held_with(key);
+                if let Some((target, message)) = extra_asks(key, held) {
+                    let _ = unsafe {
+                        PostMessageW(Some(HWND(target as *mut _)), message, WPARAM(0), LPARAM(0))
+                    };
+                    if held.win {
+                        // A dummy key so releasing Win alone does not open the Start menu.
+                        send_dummy_key();
+                    }
+                    SWALLOWED.set(key);
+                    return LRESULT(1);
+                }
+            }
             let asked = {
                 let keys = KEYS.lock().unwrap_or_else(|e| e.into_inner());
                 keys.as_ref().filter(|k| may_be(k, key)).and_then(|k| {
