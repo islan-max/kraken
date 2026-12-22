@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.4 (2026-12-21)
+
+### Interno
+- `Gpu::rest` devolve à placa de vídeo o que já foi solto; o Launchpad usa ao fechar.
+
 ## 1.6.3 (2026-12-21)
 
 ### Interno

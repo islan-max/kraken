@@ -585,7 +585,10 @@ fn close() {
             let _ = ShowWindow(HWND(hwnd as *mut _), SW_HIDE);
         }
     }
-    drop(was);
+    if was.is_some() {
+        drop(was);
+        Gpu::rest();
+    }
 }
 
 impl Open {

@@ -2,6 +2,11 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.11.2 (2026-12-21)
+
+### Corrigido
+- Ao fechar, a memória da placa de vídeo volta na hora. Medido com o Launchpad sozinho, depois de 11 aberturas: de 47 para 5 MB de vídeo, e a sobra no compositor do Windows de uns 47 para 17 MB. A abertura continua em 6 a 10 ms.
+
 ## 0.11.1 (2026-12-21)
 
 ### Mudou

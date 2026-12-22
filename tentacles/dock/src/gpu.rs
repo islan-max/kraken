@@ -26,7 +26,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_SCALING_STRETCH,
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface,
+    IDXGISwapChain1,
 };
 use windows::core::{Interface, Result};
 
@@ -56,6 +57,25 @@ impl Gpu {
         let g = Gpu::new()?;
         SHARED.with(|s| *s.borrow_mut() = Some(g.clone()));
         Ok(g)
+    }
+
+    /// Something big (a whole screen) was just let go. The card only gives the memory back when it
+    /// is told that nothing more comes: until then what was released waits for the next drawing.
+    pub fn rest() {
+        let Some(g) = SHARED.with(|s| s.borrow().clone()) else {
+            return;
+        };
+        unsafe {
+            // The compositor of Windows lets go of the pictures of the windows that are gone.
+            let _ = g.dcomp.Commit();
+            g.d2d.ClearResources(0);
+            if let Ok(c) = g.d3d.GetImmediateContext() {
+                c.Flush();
+            }
+            if let Ok(d) = g.d3d.cast::<IDXGIDevice3>() {
+                d.Trim();
+            }
+        }
     }
 
     /// The card was reset: whoever asks next gets a new one.
