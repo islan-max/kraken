@@ -764,6 +764,36 @@ impl Sticks {
     }
 }
 
+/// A picture that does not change, for the compositor to show ([`crate::glass::Glass::freeze`]).
+pub fn still(gpu: &Gpu, img: &Image) -> Result<IDXGISwapChain1> {
+    let (w, h) = (img.w as u32, img.h as u32);
+    let ink = chain(gpu, w, h)?;
+    let ctx = context(gpu)?;
+    unsafe {
+        let buffer: IDXGISurface = ink.GetBuffer(0)?;
+        let options = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+        let target = ctx.CreateBitmapFromDxgiSurface(&buffer, Some(&bitmap_props(options)))?;
+        // Drawn, not copied straight into the target: after such a copy the driver of the card
+        // keeps 4 MB for the next one.
+        let bmp = upload(&ctx, img.w, img.h, &img.px)?;
+        ctx.SetTarget(&target);
+        ctx.BeginDraw();
+        ctx.DrawBitmap(
+            &bmp,
+            None,
+            1.0,
+            D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            None,
+            None,
+        );
+        let ended = ctx.EndDraw(None, None);
+        ctx.SetTarget(None);
+        ended?;
+        ink.Present(0, DXGI_PRESENT(0)).ok()?;
+    }
+    Ok(ink)
+}
+
 /// A way from one place to another that starts fast and stops softly.
 #[derive(Clone, Copy)]
 struct Way {

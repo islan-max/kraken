@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.9 (2026-12-22)
+
+### Interno
+- O vidro aceita uma imagem parada no lugar do que está atrás da janela (`Glass::freeze`), usada pelo Launchpad. Sem mudança para quem usa.
+
 ## 1.6.8 (2026-12-22)
 
 ### Interno

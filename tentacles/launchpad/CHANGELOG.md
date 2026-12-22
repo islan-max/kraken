@@ -2,6 +2,12 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.13.0 (2026-12-22)
+
+### Mudou
+- O fundo desfocado fica congelado enquanto o Launchpad está aberto: é uma foto da tela de quando ele abre, com o mesmo desfoque e as mesmas cores do vidro do Windows (diferença média de 1,5 em 255). O vidro ao vivo refazia o desfoque da tela inteira a cada quadro do que se mexesse atrás. Medido com uma imagem animada atrás e o Launchpad parado: o compositor do Windows cai de 1.700 para 90 ms a cada 5 s, o mesmo que com ele fechado. A abertura continua em 7 ms, porque a foto é feita em outra thread, e a memória depois de fechar é a mesma.
+- Se o Windows não deixar ler a tela, o vidro continua ao vivo.
+
 ## 0.12.2 (2026-12-22)
 
 ### Mudou

@@ -10,6 +10,7 @@ mod ears;
 mod icon;
 mod loader;
 mod menu;
+mod photo;
 mod view;
 
 use std::cell::{Cell, RefCell};
@@ -22,7 +23,8 @@ use kraken_core::config::{Config, Hold, Launchpad as Prefs, Names};
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
 use kraken_dock::glass::{Composer, Glass};
-use kraken_dock::gpu::Gpu;
+use kraken_dock::gpu::{self, Gpu};
+use kraken_dock::icons::Image;
 use kraken_dock::{actions, pace};
 use view::{
     Canvas, Drag, Drop, FolderLayout, FolderView, Layout, MenuEntry, MenuView, Slide, Tile, View,
@@ -55,6 +57,8 @@ const WM_TOGGLE: u32 = WM_APP + 1;
 const WM_ICON: u32 = WM_APP + 2;
 /// The screen is about to refresh and something moves: time for the next picture.
 const WM_FRAME: u32 = WM_APP + 3;
+/// The blurred picture of the screen is ready (see `photo`).
+const WM_PHOTO: u32 = WM_APP + 4;
 /// A key that no program uses: pressed between the Windows key going down and up, it keeps
 /// the Start menu from opening.
 const MASK: u16 = 0xE8;
@@ -550,6 +554,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         right,
         bottom,
     } = mi.rcMonitor;
+    photo::take(hwnd, mi.rcMonitor);
     let (w, h) = ((right - left).max(1) as u32, (bottom - top).max(1) as u32);
     let (mut dpi, mut _y) = (96, 96);
     let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut _y) };
@@ -695,6 +700,19 @@ impl Open {
         );
         if let Some(g) = &self.glass {
             g.set_opacity(here);
+        }
+    }
+
+    /// The picture of the screen takes the place of the live glass.
+    fn freeze(&self, hwnd: HWND, img: &Image) {
+        let Some(glass) = &self.glass else {
+            return;
+        };
+        let done = Gpu::shared()
+            .and_then(|gpu| gpu::still(&gpu, img))
+            .and_then(|picture| glass.freeze(&Composer::new()?, hwnd, &picture));
+        if let Err(e) = done {
+            info!("launchpad: o fundo ficou ao vivo ({e})");
         }
     }
 
@@ -1774,7 +1792,7 @@ fn postpone(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_ACTIVATE if wp.0 & 0xFFFF != WA_INACTIVE as usize => unsafe {
             DefWindowProcW(hwnd, msg, wp, lp)
         },
-        WM_TOGGLE | WM_ICON | WM_ACTIVATE | WM_DISPLAYCHANGE | WM_KEYDOWN | WM_CHAR
+        WM_TOGGLE | WM_ICON | WM_PHOTO | WM_ACTIVATE | WM_DISPLAYCHANGE | WM_KEYDOWN | WM_CHAR
         | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSEWHEEL => {
             later(move || {
                 handle(hwnd, msg, wp, lp);
@@ -1921,6 +1939,18 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
                 false
             });
+            return LRESULT(0);
+        }
+        WM_PHOTO => {
+            // The box always comes back to us, open or not.
+            let img = unsafe { Box::from_raw(lp.0 as *mut Image) };
+            if photo::is_current(wp.0) {
+                OPEN.with(|o| {
+                    if let Some(s) = o.borrow().as_ref() {
+                        s.freeze(hwnd, &img);
+                    }
+                });
+            }
             return LRESULT(0);
         }
         WM_ICON => {
