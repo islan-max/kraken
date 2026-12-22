@@ -547,6 +547,22 @@ mod tests {
         assert_eq!(s(r#"<audio src="ms-appx:///a.wav"/>"#), default);
     }
 
+    /// What it costs to ask Windows for the notifications.
+    #[test]
+    #[ignore = "mede o tempo de verdade"]
+    fn what_asking_costs() {
+        with_com(|| {
+            let listener = UserNotificationListener::Current().unwrap();
+            let mut known = HashSet::new();
+            let new = fresh(&listener, &mut known).unwrap().len();
+            let t = std::time::Instant::now();
+            for _ in 0..50 {
+                fresh(&listener, &mut known).unwrap();
+            }
+            println!("{new} notificações: {:?} cada", t.elapsed() / 50);
+        });
+    }
+
     #[test]
     fn who_turned_the_quiet_on_decides() {
         assert_eq!(turn(Mode::Island, QUIET), Mode::Island);

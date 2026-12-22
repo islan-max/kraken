@@ -6,10 +6,13 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | --- | --- | --- |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Launchpad | 0.1.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
-| Barra de cima | 0.9.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.6.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Barra de cima | 0.9.1 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
+| Barra de tarefas | 1.6.1 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.3.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.17.1-alpha (2026-12-22)
+- Mais leve, sem mudar nada que se vê: a barra de cima 0.9.1 espera os avisos do Windows em vez de conferir a cada 30 s, e a barra de tarefas 1.6.1 ouve o teclado numa thread própria e trabalha menos durante jogos.
 
 ## 0.17.0-alpha (2026-12-20)
 - Junta a `develop` (Launchpad 0.1.0) com a barra de cima nova: a barra de cima 0.9.0 e a ilha 0.6.0 passam a ir na versão instalada. A 0.19.0 da Central saiu de uma `develop` anterior a elas.

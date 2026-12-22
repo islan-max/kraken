@@ -722,7 +722,8 @@ fn ink_step(hwnd: HWND) {
     }
 }
 
-/// Hears the window in front move. Only its thread: the mouse also counts as something moving,
+/// Hears the window in front move, and change its title, as when another tab of the browser comes
+/// up with other colours. Only its thread: the mouse also counts as something moving,
 /// and hearing every thread would wake the bar at each step of it.
 fn watch_moves(hwnd: HWND) -> HWINEVENTHOOK {
     let mut pid = 0;
@@ -733,7 +734,7 @@ fn watch_moves(hwnd: HWND) -> HWINEVENTHOOK {
         }
         SetWinEventHook(
             EVENT_OBJECT_LOCATIONCHANGE,
-            EVENT_OBJECT_LOCATIONCHANGE,
+            EVENT_OBJECT_NAMECHANGE,
             None,
             Some(on_move),
             pid,
@@ -745,7 +746,7 @@ fn watch_moves(hwnd: HWND) -> HWINEVENTHOOK {
 
 unsafe extern "system" fn on_move(
     _: HWINEVENTHOOK,
-    _: u32,
+    event: u32,
     hwnd: HWND,
     object: i32,
     child: i32,
@@ -754,7 +755,11 @@ unsafe extern "system" fn on_move(
 ) {
     let whole = object == OBJID_WINDOW.0 && child == 0;
     if whole && unsafe { GetAncestor(hwnd, GA_ROOT) } == hwnd {
-        follow();
+        if event == EVENT_OBJECT_NAMECHANGE {
+            measure();
+        } else {
+            follow();
+        }
     }
 }
 
