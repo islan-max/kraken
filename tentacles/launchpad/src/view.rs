@@ -289,6 +289,12 @@ pub struct Slide {
 
 /// One option of the menu of an app: a symbol and its name, in a square on top (the quick ones)
 /// or in a line of the list.
+/// The unit of the menu: the one of the menu of the taskbar, 35% bigger. The Launchpad takes the
+/// whole screen and its icons are big; at the size of the taskbar the menu looked lost in it.
+pub fn menu_unit(scale: f32) -> f32 {
+    (scale / 1.25).max(1.0) * 1.35
+}
+
 pub struct MenuEntry {
     pub glyph: char,
     pub label: &'static str,
@@ -363,9 +369,9 @@ impl Canvas {
     ) -> Result<Self> {
         unsafe {
             let ctx = context(gpu)?;
-            // The Launchpad is dark on both themes; the unit is the one of the taskbar.
+            // The Launchpad is dark on both themes.
             let look = menu::Look::new(false, kraken_dock::read_theme().accent);
-            let tiles = Tiles::new(&ctx, look, (scale / 1.25).max(1.0)).ok();
+            let tiles = Tiles::new(&ctx, look, menu_unit(scale)).ok();
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let format = |size: f32| -> Result<IDWriteTextFormat> {
                 dw.CreateTextFormat(

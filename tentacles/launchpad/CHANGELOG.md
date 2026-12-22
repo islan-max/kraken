@@ -2,6 +2,11 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.11.1 (2026-12-21)
+
+### Mudou
+- Os menus do botão direito são 35% maiores que o da barra de tarefas, na mesma proporção.
+
 ## 0.11.0 (2026-12-21)
 
 ### Mudou

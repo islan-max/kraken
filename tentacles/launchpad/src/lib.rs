@@ -871,8 +871,8 @@ impl Open {
         let rect = kraken_dock::gpu::rect;
         use kraken_dock::menu::{PAD, TILE, TILE_GAP};
         let s = self.scale;
-        // The sizes of the menu of the taskbar, in its unit.
-        let u = (s / 1.25).max(1.0);
+        // The sizes of the menu of the taskbar, in a bigger unit.
+        let u = view::menu_unit(s);
         let (pad, gap, cell_w, cell_h) = (PAD * u, TILE_GAP * u, m.cell, TILE * u);
         let n = if m.naming.is_some() { 0 } else { m.items.len() };
         let rows = n.div_ceil(COLUMNS).max(1) as f32;
