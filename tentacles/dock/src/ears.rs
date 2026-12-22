@@ -1,6 +1,7 @@
 //! Tells the tentacles when the mouse or a window moved, so that none of them has to ask all the
 //! time. While something happens there is a beat every [`BEAT_MS`]; when the mouse rests and no
-//! window changes, nothing runs at all until Windows reports the next movement.
+//! window changes, nothing runs at all until Windows reports the next movement. Over a game the
+//! mouse never rests and there is nothing of ours to see: only the slow beats go on.
 
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
@@ -8,6 +9,7 @@ use std::time::{Duration, Instant};
 use kraken_core::info;
 use kraken_core::win::WideStr;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::{
@@ -45,6 +47,8 @@ struct Rhythm {
     last_news: Instant,
     count: u32,
     windows: bool,
+    /// A game or a video covers the screen where the mouse is.
+    covered: bool,
 }
 
 impl Rhythm {
@@ -53,6 +57,7 @@ impl Rhythm {
             last_news: now,
             count: 0,
             windows: false,
+            covered: false,
         }
     }
 
@@ -65,7 +70,7 @@ impl Rhythm {
     /// the last are slow ones, so that everybody sees how things ended.
     fn beat(&mut self, now: Instant) -> (Beat, bool) {
         let last = now.duration_since(self.last_news) >= REST;
-        let slow = last || self.count.is_multiple_of(SLOW);
+        let slow = last || self.covered || self.count.is_multiple_of(SLOW);
         self.count = self.count.wrapping_add(1);
         let windows = slow && std::mem::take(&mut self.windows);
         let beat = Beat {
@@ -74,6 +79,15 @@ impl Rhythm {
             pulse: false,
         };
         (beat, last)
+    }
+
+    /// Milliseconds between one beat and the next.
+    fn pace(&self) -> u32 {
+        if self.covered {
+            BEAT_MS * SLOW
+        } else {
+            BEAT_MS
+        }
     }
 
     fn rest(&mut self) {
@@ -139,6 +153,13 @@ fn cursor() -> POINT {
     let mut p = POINT::default();
     let _ = unsafe { GetCursorPos(&mut p) };
     p
+}
+
+/// Whether something in full screen covers the screen where the mouse is: there our things are
+/// hidden.
+fn covered() -> bool {
+    let monitor = unsafe { MonitorFromPoint(cursor(), MONITOR_DEFAULTTONEAREST) };
+    crate::fullscreen(monitor, &crate::monitor_rect(monitor))
 }
 
 impl Ears {
@@ -208,7 +229,7 @@ impl Ears {
             self.beating = true;
             self.hear_mouse(false);
             unsafe {
-                SetTimer(Some(self.hwnd), TIMER_BEAT, BEAT_MS, None);
+                SetTimer(Some(self.hwnd), TIMER_BEAT, self.rhythm.pace(), None);
                 // The first one at once.
                 let _ = PostMessageW(Some(self.hwnd), WM_NEWS, WPARAM(0), LPARAM(0));
             }
@@ -340,7 +361,15 @@ fn beat() {
         return;
     };
     let more = call(beat);
+    let covered = beat.slow.then(covered);
     with_ears(|e| {
+        if let Some(now) = covered.filter(|&c| c != e.rhythm.covered) {
+            e.rhythm.covered = now;
+            e.rhythm.count = 0;
+            if e.beating {
+                unsafe { SetTimer(Some(e.hwnd), TIMER_BEAT, e.rhythm.pace(), None) };
+            }
+        }
         // Listeners may have caused something themselves.
         let quiet = e.rhythm.last_news.elapsed() >= REST;
         if last && quiet && !more && e.beating {
@@ -405,6 +434,18 @@ mod tests {
         // And the last beat is always for everybody.
         let (b, last) = r.beat(at(700));
         assert!(b.slow && last);
+    }
+
+    #[test]
+    fn over_a_game_only_the_slow_beats_go_on() {
+        let start = Instant::now();
+        let mut r = Rhythm::new(start);
+        r.covered = true;
+        r.news(start, false);
+        assert!(r.beat(start).0.slow && r.beat(start).0.slow);
+        assert_eq!(r.pace(), BEAT_MS * SLOW);
+        r.covered = false;
+        assert_eq!(r.pace(), BEAT_MS);
     }
 
     #[test]

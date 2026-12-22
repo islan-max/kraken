@@ -2,10 +2,17 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
-## 1.6.1 (2026-12-20)
+## 1.6.2 (2026-12-22)
 
 ### Mudado
 - Nada muda para quem usa. O desenho ganhou um jeito de deslizar de lado, e `Gpu::trim` pede à placa que solte a memória de janelas já fechadas. A Central usa os dois.
+
+## 1.6.1 (2026-12-22)
+
+### Corrigido
+- Os atalhos do teclado são ouvidos numa thread própria. Antes, cada tecla apertada em qualquer programa esperava a thread que desenha as barras, e uma barra ocupada podia atrasar a digitação. Os atalhos continuam os mesmos.
+- O relógio das animações, que segue a velocidade do monitor, virou uma peça que as outras partes também podem usar (`pace`).
+- Com um jogo ou vídeo em tela cheia, o mouse em movimento acorda o Kraken 4 vezes por segundo, em vez de 25.
 
 ## 1.6.0 (2026-12-18)
 

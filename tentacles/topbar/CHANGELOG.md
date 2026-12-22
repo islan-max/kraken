@@ -2,6 +2,14 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.9.1 (2026-12-22)
+
+### Corrigido
+- Acabou a conferência de 30 em 30 segundos. O Windows avisa quando mudam a proteção, a atualização esperando reinício, a localização, a VPN, a economia de energia, o sinal do Wi-Fi, o Bluetooth e a carga do fone. O que chega junto é lido uma vez só.
+- A bateria do fone era o que mais pesava (83 ms de processador por leitura), porque procurava até sem fone nenhum, entre todas as peças do PC. Agora só procura quando o som sai por um aparelho separado.
+- O espaço dos discos, que o Windows não avisa, é visto junto com a virada do minuto do relógio (0,02 ms).
+- A cor do texto muda quando a janela troca de lugar ou de título (outra aba do navegador). A leitura da tela sem aviso passou de 0,7 s para 5 s: só uma janela que muda de cor sozinha, sem trocar o título, demora mais para ser acompanhada.
+
 ## 0.9.0 (2026-12-18)
 
 ### Novo

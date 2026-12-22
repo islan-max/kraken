@@ -1,6 +1,6 @@
 //! The small notices of the bar: things that matter only while they are true (a muted microphone,
-//! a VPN, a disk almost full). Each one is read cheaply, so a look every half minute costs
-//! nothing; the ones Windows announces are read again at once.
+//! a VPN, a disk almost full). They are read when Windows says that one of them changed; see
+//! watch.rs.
 
 use std::ffi::c_void;
 
@@ -325,7 +325,7 @@ fn drives(kind: u32) -> Vec<(char, u64, u64)> {
     out
 }
 
-fn disk_low() -> bool {
+pub fn disk_low() -> bool {
     drives(3).iter().any(|(_, free, total)| free * 10 < *total)
 }
 

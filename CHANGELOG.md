@@ -7,10 +7,13 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Central | 0.7.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Launchpad | 0.1.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
-| Barra de cima | 0.9.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.6.1 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Barra de cima | 0.9.1 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
+| Barra de tarefas | 1.6.2 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.3.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.17.1-alpha (2026-12-22)
+- Mais leve, sem mudar nada que se vê: a barra de cima 0.9.1 espera os avisos do Windows em vez de conferir a cada 30 s, e a barra de tarefas 1.6.1 ouve o teclado numa thread própria e trabalha menos durante jogos.
 
 ## 0.20.0-alpha (2026-12-20)
 - Junta a Central (Win+A) com a `develop`. Nesta branch ela passou pelas versões 0.13 a 0.19; o resumo de cada passo:
