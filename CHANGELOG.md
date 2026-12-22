@@ -5,11 +5,14 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Launchpad | 0.2.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
+| Launchpad | 0.3.1 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.9.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.6.0 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.3.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.19.0-alpha (2026-12-20)
+- Launchpad 0.3.1: dá para arrastar os apps para mudar a ordem, juntar dois apps numa pasta e virar a página arrastando até a borda; pasta grande ganha páginas e o painel cabe na tela. A organização fica guardada.
 
 ## 0.18.0-alpha (2026-12-20)
 - Launchpad 0.2.0: mostra também os apps da Loja, com os nomes em português, e guarda a lista num arquivo para abrir mais rápido.

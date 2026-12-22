@@ -2,6 +2,23 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.3.1 (2026-12-18)
+
+### Consertado
+- Pasta com mais apps do que cabem na tela (muitos apps, ou tela baixa com escala alta) ganha páginas, com bolinhas, PageUp, PageDown e a roda do mouse. Antes os últimos ficavam fora da tela e não dava para abrir.
+
+## 0.3.0 (2026-12-18)
+
+### Novo
+- Arraste um app para mudar a ordem. Solte no começo ou no fim de outro para colocar antes ou depois, e no meio dele para juntar os dois numa pasta.
+- A pasta abre ao clicar. Dentro dela o nome se edita digitando, e arrastar um app para fora do painel tira ele da pasta. Pasta com um app só vira o app.
+- Segurar um app na borda da tela vira a página.
+- A organização fica guardada e os apps novos entram no fim. Enquanto nada for movido, a ordem continua alfabética.
+- Durante a pesquisa a lista é plana e não dá para arrastar.
+
+### Mudado
+- O clique abre o app ao soltar o botão (antes era ao apertar), para o arrastar não abrir nada.
+
 ## 0.2.0 (2026-12-18)
 
 ### Novo
