@@ -113,6 +113,8 @@ struct Open {
     edit: Option<std::time::Instant>,
     /// The page the icons around were loaded for.
     loaded_for: Cell<usize>,
+    /// Since when the Launchpad is going out (the picture grows and fades), if it is.
+    closing: Cell<Option<std::time::Instant>>,
     menu: Option<Menu>,
     cfg: Prefs,
     size: (u32, u32),
@@ -160,7 +162,13 @@ const TIMER_HOLD: usize = 5;
 const HOLD_MS: u32 = 550;
 /// The picture comes in over this long, drawn by the card; the timer only runs meanwhile.
 const TIMER_FADE: usize = 2;
-const FADE_MS: f32 = 180.0;
+const FADE_MS: f32 = 260.0;
+/// Going out is quicker than coming in.
+const CLOSE_MS: f32 = 190.0;
+/// How much bigger the picture is when it is not there (it shrinks to its size coming in and
+/// grows going out), and how blurred, in pixels at 100%.
+const ZOOM: f32 = 0.12;
+const BLUR: f32 = 14.0;
 /// The highlight of the tile in focus slides to the next one in this time.
 const TIMER_GLOW: usize = 3;
 /// The caret of the search field blinks while the Launchpad is on the screen.
@@ -432,7 +440,16 @@ fn hand_over(vk: u16, scan: u16, extended: bool) -> bool {
 
 fn toggle(hwnd: HWND) {
     if OPEN.with(|o| o.borrow().is_some()) {
-        close();
+        // Going out already: a second press ends it now.
+        if OPEN.with(|o| {
+            o.borrow()
+                .as_ref()
+                .is_some_and(|s| s.closing.get().is_some())
+        }) {
+            close();
+        } else {
+            leave();
+        }
     } else {
         // A game in full screen keeps its keys.
         let busy = unsafe { SHQueryUserNotificationState() }
@@ -507,6 +524,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         edge: None,
         edit: None,
         loaded_for: Cell::new(0),
+        closing: Cell::new(None),
         menu: None,
         cfg,
         focus: 0,
@@ -566,11 +584,27 @@ impl Open {
     /// How far the picture has come in (0 to 1) and shown so.
     fn fade(&self, t: f32) {
         let ease = 1.0 - (1.0 - t).powi(3);
-        self.canvas
-            .borrow()
-            .fade(ease, (1.0 - ease) * 18.0 * self.scale);
+        self.zoom(ease);
+    }
+
+    /// Going out: the same as coming in, the other way round.
+    fn fade_out(&self, t: f32) {
+        let ease = 1.0 - (1.0 - t).powi(2);
+        self.zoom(1.0 - ease);
+    }
+
+    /// `here` is 0 when the picture is not there (big, blurred and clear) and 1 when it is.
+    fn zoom(&self, here: f32) {
+        let (w, h) = self.size;
+        let away = 1.0 - here;
+        self.canvas.borrow().zoom(
+            here,
+            1.0 + ZOOM * away,
+            BLUR * away * self.scale,
+            (w as f32 / 2.0, h as f32 / 2.0),
+        );
         if let Some(g) = &self.glass {
-            g.set_opacity(ease);
+            g.set_opacity(here);
         }
     }
 
@@ -799,8 +833,8 @@ impl Open {
         let tile = l.tile_rect(m.slot % l.per_page());
         let quick = m.items.iter().filter(|i| i.quick()).count();
         let rows = m.items.len() - quick;
-        let (pad, gap, square, row, apart) = (10.0 * s, 6.0 * s, 62.0 * s, 38.0 * s, 8.0 * s);
-        let w = 330.0 * s;
+        let (pad, gap, square, row, apart) = (8.0 * s, 5.0 * s, 64.0 * s, 36.0 * s, 6.0 * s);
+        let w = 352.0 * s;
         let top_part = if quick > 0 { square + apart } else { 0.0 };
         let h = 2.0 * pad + top_part + rows as f32 * row;
         let (sw, sh) = (self.size.0 as f32, self.size.1 as f32);
@@ -1327,7 +1361,7 @@ fn act(f: impl FnOnce(&mut Open) -> bool) {
         done
     });
     if done {
-        close();
+        leave();
     }
 }
 
@@ -1371,7 +1405,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_ACTIVATE if wp.0 & 0xFFFF == WA_INACTIVE as usize => {
-            close();
+            leave();
             return LRESULT(0);
         }
         WM_DISPLAYCHANGE => {
@@ -1545,6 +1579,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let Some(s) = o.as_ref() else {
                     return true;
                 };
+                if let Some(since) = s.closing.get() {
+                    let t = (since.elapsed().as_secs_f32() * 1000.0 / CLOSE_MS).min(1.0);
+                    s.fade_out(t);
+                    return t >= 1.0;
+                }
                 let t = (s.shown.elapsed().as_secs_f32() * 1000.0 / FADE_MS).min(1.0);
                 s.fade(t);
                 t >= 1.0
@@ -1552,6 +1591,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if over {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_FADE);
+                }
+                // If it was going out, it is out.
+                let went = OPEN.with(|o| {
+                    o.borrow()
+                        .as_ref()
+                        .is_some_and(|s| s.closing.get().is_some())
+                });
+                if went {
+                    close();
                 }
             }
             return LRESULT(0);
@@ -1600,4 +1648,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+/// Goes out: the picture grows and fades (it just goes if animations are off). The next press
+/// of the key, or any click out, then finds it gone.
+fn leave() {
+    let hwnd = WINDOW.load(Ordering::SeqCst);
+    let animate = OPEN.with(|o| {
+        o.borrow().as_ref().is_some_and(|s| {
+            if s.cfg.animation && s.closing.get().is_none() {
+                s.closing.set(Some(std::time::Instant::now()));
+                true
+            } else {
+                false
+            }
+        })
+    });
+    if animate && hwnd != 0 {
+        unsafe { SetTimer(Some(HWND(hwnd as *mut _)), TIMER_FADE, FADE_STEP_MS, None) };
+    } else if OPEN.with(|o| {
+        o.borrow()
+            .as_ref()
+            .is_none_or(|s| s.closing.get().is_none())
+    }) {
+        close();
+    }
 }

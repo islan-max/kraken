@@ -46,7 +46,8 @@ fn work() -> &'static Work {
 }
 
 fn folder() -> PathBuf {
-    kraken_core::log::data_dir().join("icones")
+    // The number goes up when the way icons are finished changes: the old files are not used.
+    kraken_core::log::data_dir().join("icones-2")
 }
 
 fn file(id: &str, size: usize) -> PathBuf {
@@ -177,6 +178,8 @@ pub fn warm(size: usize) {
             // Kraken is starting: the desktop comes first.
             std::thread::sleep(Duration::from_secs(25));
             thread_start();
+            // The folder of the first way of finishing icons is not used any more.
+            let _ = std::fs::remove_dir_all(kraken_core::log::data_dir().join("icones"));
             // Files that are no longer believed go away.
             if let Ok(dir) = std::fs::read_dir(folder()) {
                 for f in dir.flatten() {

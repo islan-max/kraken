@@ -2,6 +2,15 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.9.0 (2026-12-21)
+
+### Novo
+- Ícones sobre uma placa de vidro translúcida com sombra por dentro e por fora, ícones maiores (tamanho padrão 134); o cache passa para a pasta `icones-2` e a antiga é apagada.
+- Abrir e fechar com zoom e fade, centralizados (fecha crescendo e sumindo); com animações desligadas, só abre e fecha.
+- O botão de remover do modo editar é um disco escuro com ×, no canto da placa.
+- O menu do botão direito segue o da barra de tarefas: vidro escuro, quadrados de ações rápidas e lista, símbolos em duas cores com o destaque do Windows. Fixar, Local e Copiar caminho agora acham o programa também de apps fora da Loja.
+- Borda do campo de pesquisa mais escura e discreta.
+
 ## 0.8.0 (2026-12-21)
 
 ### Novo

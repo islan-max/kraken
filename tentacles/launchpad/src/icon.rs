@@ -60,11 +60,19 @@ fn pixels(bitmap: windows::Win32::Graphics::Gdi::HBITMAP, size: u32) -> Result<V
 /// This is not the plate of the taskbar: there the icons are small, here they are big, and what
 /// is poor in a small icon (a frame that Windows draws inside the tile, a muddy plate colour)
 /// shows.
-pub fn finish(mut img: Image) -> Image {
+pub fn finish(img: Image) -> Image {
     let s = img.w;
     if s < 16 {
         return img;
     }
+    // The body is smaller than the picture: around it goes the shadow.
+    let p = (s as f32 * 0.86).round() as usize;
+    framed(&body_of(img, p), s)
+}
+
+/// The icon as a rounded square of side `p`.
+fn body_of(mut img: Image, p: usize) -> Image {
+    let s = img.w;
     // Windows leaves a faint frame at the very edge of some icons (the square outline that
     // showed around the plate): the edge goes.
     let ring = s / 40 + 1;
@@ -76,17 +84,17 @@ pub fn finish(mut img: Image) -> Image {
         }
     }
     if is_tile(&img) {
-        return tile(img);
+        return tile(img, p);
     }
     let Some((x0, y0, w, h)) = opaque_box(&img) else {
-        return plated(&img, s);
+        return plated(&img, p);
     };
     let content = cut(&img, x0, y0, w, h);
     // Icons of the Store often come as a small square (48 px) in the middle of an empty canvas,
     // or with a wide margin: what is a solid square inside fills the whole tile.
     if is_solid_square(&content) {
         let inner = cut(&content, 1, 1, w - 2, h - 2);
-        return tile(enlarge(&inner, s, s));
+        return tile(enlarge(&inner, p, p), p);
     }
     let m = w.max(h);
     let mut square = Image {
@@ -98,7 +106,7 @@ pub fn finish(mut img: Image) -> Image {
         let to = ((y + (m - h) / 2) * m + (m - w) / 2) * 4;
         square.px[to..to + w * 4].copy_from_slice(&content.px[y * w * 4..(y + 1) * w * 4]);
     }
-    plated(&square, s)
+    plated(&square, p)
 }
 
 /// Where the solid part of the icon is: left, top, width and height.
@@ -210,10 +218,11 @@ fn is_tile(img: &Image) -> bool {
 
 /// A square icon: cut the edge (where Windows leaves a line of another colour, and some apps a
 /// frame of their own) and give it the corners.
-fn tile(img: Image) -> Image {
+fn tile(img: Image, p: usize) -> Image {
     let s = img.w;
     let cut = frame_margin(&img).max(s / 40 + 1);
-    let mut out = resize(&crop(&img, cut), s);
+    let mut out = resize(&crop(&img, cut), p);
+    let s = p;
     for (i, p) in out.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let mask = corner(s, i % s, i / s);
         // The shape is the rounded square alone: the old edge must not show through.
@@ -273,17 +282,69 @@ fn frame_margin(img: &Image) -> usize {
     0
 }
 
-/// An icon that does not fill a square goes on a rounded plate, smaller, in the middle. The
-/// colour of the plate comes from what is colourful in the icon and is brought to the same
-/// darkness for every icon, so the grid has one look.
-fn plated(img: &Image, s: usize) -> Image {
+/// `c` (blue, green, red) over what is in `d` (straight pixel), `a` sure.
+fn over(d: &mut [u8], c: [f32; 3], a: f32) {
+    let a = a.clamp(0.0, 1.0);
+    let da = d[3] as f32 / 255.0;
+    let out = a + da * (1.0 - a);
+    if out <= 0.0 {
+        return;
+    }
+    for k in 0..3 {
+        d[k] = ((c[k] * a + d[k] as f32 * da * (1.0 - a)) / out)
+            .round()
+            .min(255.0) as u8;
+    }
+    d[3] = (out * 255.0).round().min(255.0) as u8;
+}
+
+/// Three passes of a box blur, enough to look like a soft shadow.
+fn blur(a: &mut [f32], s: usize, r: usize) {
+    if r == 0 {
+        return;
+    }
+    let mut tmp = vec![0f32; a.len()];
+    for _ in 0..3 {
+        for y in 0..s {
+            let row = &a[y * s..(y + 1) * s];
+            let mut sum: f32 = row[..r.min(s)].iter().sum();
+            for x in 0..s {
+                if x + r < s {
+                    sum += row[x + r];
+                }
+                if x > r {
+                    sum -= row[x - r - 1];
+                }
+                tmp[y * s + x] = sum / (2 * r + 1) as f32;
+            }
+        }
+        for x in 0..s {
+            let mut sum: f32 = (0..r.min(s)).map(|y| tmp[y * s + x]).sum();
+            for y in 0..s {
+                if y + r < s {
+                    sum += tmp[(y + r) * s + x];
+                }
+                if y > r {
+                    sum -= tmp[(y - r - 1) * s + x];
+                }
+                a[y * s + x] = sum / (2 * r + 1) as f32;
+            }
+        }
+    }
+}
+
+/// An icon that does not fill a square goes on a plate of glass: a rounded square that is
+/// dark and shows what is behind it, tinted with what is colourful in the icon, lighter at the
+/// top, with a thin light edge inside. The icon is big on it and has a soft shadow of its own.
+/// `p` is the side of the plate; `img` is square.
+fn plated(img: &Image, p: usize) -> Image {
     let (mut acc, mut total) = ([0f32; 3], 0f32);
-    for p in img.px.as_chunks::<4>().0 {
-        let a = p[3] as f32 / 255.0;
+    for px in img.px.as_chunks::<4>().0 {
+        let a = px[3] as f32 / 255.0;
         if a < 0.1 {
             continue;
         }
-        let c = [p[0] as f32, p[1] as f32, p[2] as f32];
+        let c = [px[0] as f32, px[1] as f32, px[2] as f32];
         let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
         let sat = (hi - lo) / hi.max(1.0);
         let weight = a * (0.04 + sat * sat);
@@ -295,44 +356,115 @@ fn plated(img: &Image, s: usize) -> Image {
     let mut base = if total > 0.0 {
         [acc[0] / total, acc[1] / total, acc[2] / total]
     } else {
-        [70.0; 3]
+        [120.0; 3]
     };
-    // Pixels are blue, green, red.
+    // Pixels are blue, green, red. The tint is as bright as the icon is, within limits, so that
+    // a dark icon still tints and a loud one does not shout.
     let luma = 0.114 * base[0] + 0.587 * base[1] + 0.299 * base[2];
-    let scale = luma.clamp(48.0, 96.0) / luma.max(1.0);
+    let scale = luma.clamp(110.0, 200.0) / luma.max(1.0);
     for c in &mut base {
         *c = (*c * scale).min(255.0);
     }
-    let mut out = vec![0u8; s * s * 4];
-    for y in 0..s {
-        // A little lighter on top, like the plates of the other systems.
-        let shade = 1.12 - 0.24 * y as f32 / s as f32;
-        for x in 0..s {
-            let o = (y * s + x) * 4;
-            for k in 0..3 {
-                out[o + k] = (base[k] * shade).min(255.0) as u8;
+    let mut out = vec![0u8; p * p * 4];
+    let edge = (p as f32 / 110.0).max(1.0).round() as usize;
+    for y in 0..p {
+        let t = y as f32 / p as f32;
+        for x in 0..p {
+            let m = corner(p, x, y) as f32 / 255.0;
+            if m <= 0.0 {
+                continue;
             }
-            out[o + 3] = corner(s, x, y);
+            let px = &mut out[(y * p + x) * 4..][..4];
+            over(px, [0.0; 3], 0.30 * m);
+            over(px, base, (0.30 - 0.14 * t) * m);
+            over(px, [255.0; 3], 0.06 * (1.0 - t) * m);
+            // The edge inside: where the shape is solid but a little in, it is not.
+            let inner = if x >= edge && y >= edge && p > 2 * edge {
+                corner(p - 2 * edge, x - edge, y - edge) as f32 / 255.0
+            } else {
+                0.0
+            };
+            let rim = (m - inner).max(0.0);
+            over(px, [255.0; 3], rim * (0.20 - 0.12 * t));
         }
     }
-    let side = (s as f32 * 0.78).round() as usize;
+    // The icon, big, in the middle, with its shadow.
+    let side = (p as f32 * 0.84).round() as usize;
     let inner = if side <= img.w {
         resize(img, side)
     } else {
         enlarge(img, side, side)
     };
-    let off = (s - inner.w) / 2;
-    for y in 0..inner.h {
-        for x in 0..inner.w {
-            let src = &inner.px[(y * inner.w + x) * 4..][..4];
-            let a = src[3] as u32;
-            if a == 0 {
+    let off = (p - side) / 2;
+    let mut shade = vec![0f32; p * p];
+    let down = (p as f32 * 0.02).round() as usize;
+    for y in 0..side {
+        for x in 0..side {
+            let (px, py) = (x + off, (y + off + down).min(p - 1));
+            shade[py * p + px] = inner.px[(y * side + x) * 4 + 3] as f32 / 255.0;
+        }
+    }
+    blur(&mut shade, p, (p as f32 * 0.022).round() as usize);
+    for (i, s) in shade.iter().enumerate() {
+        if *s > 0.0 {
+            over(&mut out[i * 4..i * 4 + 4], [0.0; 3], 0.38 * s);
+        }
+    }
+    for y in 0..side {
+        for x in 0..side {
+            let src = &inner.px[(y * side + x) * 4..][..4];
+            if src[3] == 0 {
+                continue;
+            }
+            let o = ((y + off) * p + x + off) * 4;
+            over(
+                &mut out[o..o + 4],
+                [src[0] as f32, src[1] as f32, src[2] as f32],
+                src[3] as f32 / 255.0,
+            );
+        }
+    }
+    Image {
+        w: p,
+        h: p,
+        px: out,
+    }
+}
+
+/// The body (side `p`) in the middle of a picture of side `s`, with the soft shadow around it
+/// that lifts it off the screen.
+fn framed(body: &Image, s: usize) -> Image {
+    let p = body.w;
+    let off = (s - p) / 2;
+    let down = (s as f32 * 0.02).round() as usize;
+    let mut shade = vec![0f32; s * s];
+    for y in 0..p {
+        for x in 0..p {
+            let (px, py) = (x + off, (y + off + down).min(s - 1));
+            shade[py * s + px] = body.px[(y * p + x) * 4 + 3] as f32 / 255.0;
+        }
+    }
+    blur(&mut shade, s, (s as f32 * 0.03).round() as usize);
+    let mut out = vec![0u8; s * s * 4];
+    for (i, sh) in shade.iter().enumerate() {
+        if *sh > 0.0 {
+            over(&mut out[i * 4..i * 4 + 4], [0.0; 3], 0.45 * sh);
+        }
+    }
+    for y in 0..p {
+        for x in 0..p {
+            let src = &body.px[(y * p + x) * 4..][..4];
+            if src[3] == 0 {
                 continue;
             }
             let o = ((y + off) * s + x + off) * 4;
-            for k in 0..3 {
-                out[o + k] = ((src[k] as u32 * a + out[o + k] as u32 * (255 - a)) / 255) as u8;
-            }
+            // Under the body itself the shadow does not show: the plate is glass.
+            out[o + 3] = 0;
+            over(
+                &mut out[o..o + 4],
+                [src[0] as f32, src[1] as f32, src[2] as f32],
+                src[3] as f32 / 255.0,
+            );
         }
     }
     Image {
@@ -360,13 +492,14 @@ mod tests {
 
     #[test]
     fn a_square_gets_smooth_corners() {
+        // The body is the middle 86% of the picture (6 px of margin at 96); around it, a shadow.
         let out = finish(flat(96, [200, 90, 30, 255]));
         assert_eq!(alpha(&out, 0, 0), 0);
-        assert_eq!(alpha(&out, 95, 95), 0);
+        assert!(alpha(&out, 6, 6) < 120, "the corner is round");
         assert_eq!(alpha(&out, 48, 48), 255);
-        assert_eq!(alpha(&out, 48, 0), 255);
+        assert_eq!(alpha(&out, 48, 8), 255);
         // Along the curve there are steps, not a cut.
-        let steps = (0..24)
+        let steps = (6..30)
             .filter(|&i| (1..255).contains(&alpha(&out, i, i)))
             .count();
         assert!(steps >= 1);
@@ -406,8 +539,8 @@ mod tests {
         }
         let out = finish(img);
         // The square fills the icon now: solid at the middle of the edge, corners rounded.
-        assert_eq!(alpha(&out, 60, 1), 255);
-        assert_eq!(alpha(&out, 1, 60), 255);
+        assert_eq!(alpha(&out, 60, 10), 255);
+        assert_eq!(alpha(&out, 10, 60), 255);
         assert_eq!(alpha(&out, 0, 0), 0);
     }
 
@@ -431,9 +564,9 @@ mod tests {
             }
         }
         let out = finish(img);
-        assert_eq!(alpha(&out, 74, 1), 255);
-        assert_eq!(alpha(&out, 1, 74), 255);
-        let p = &out.px[(74 * s + 3) * 4..][..3];
+        assert_eq!(alpha(&out, 74, 12), 255);
+        assert_eq!(alpha(&out, 12, 74), 255);
+        let p = &out.px[(74 * s + 14) * 4..][..3];
         assert!(p[0] < 120 && p[2] > 150, "{p:?}");
     }
 
@@ -458,8 +591,9 @@ mod tests {
         }
         let out = finish(img);
         assert_eq!(alpha(&out, 0, 0), 0);
-        assert_eq!(alpha(&out, 4, 48), 255);
-        // The plate is dark even though the icon is white.
-        assert!(out.px[(48 * s + 4) * 4] < 130);
+        // The plate is glass: it shows through, and it is dark even though the icon is white.
+        let a = alpha(&out, 10, 48);
+        assert!((80..230).contains(&a), "{a}");
+        assert!(out.px[(48 * s + 10) * 4] < 130);
     }
 }

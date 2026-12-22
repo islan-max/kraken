@@ -406,7 +406,7 @@ pub struct Launchpad {
 impl Default for Launchpad {
     fn default() -> Self {
         Launchpad {
-            icon: 118.0,
+            icon: 134.0,
             columns: 0,
             rows: 0,
             names: Names::Focus,

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use kraken_core::win::{WideStr, from_wide};
 use kraken_core::{config, error, log};
 use kraken_dock::actions;
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
 use windows::Win32::System::Com::{
@@ -18,13 +19,13 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Shell::{
-    IShellItem, IShellLinkW, SHCreateItemFromParsingName, SIGDN_FILESYSPATH, ShellExecuteW,
-    ShellLink,
+    IShellItem, IShellItem2, IShellLinkW, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    ShellExecuteW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, PostMessageW, RegisterWindowMessageW, SW_SHOWNORMAL,
 };
-use windows::core::{Interface, PCWSTR, w};
+use windows::core::{GUID, Interface, PCWSTR, w};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Item {
@@ -84,7 +85,7 @@ impl Item {
     pub fn quick(self) -> bool {
         matches!(
             self,
-            Item::Open | Item::Admin | Item::Location | Item::CopyPath
+            Item::Open | Item::Admin | Item::Location | Item::CopyPath | Item::Pin | Item::Unpin
         )
     }
 
@@ -112,15 +113,42 @@ pub fn items_for(id: &str) -> Vec<Item> {
     items
 }
 
-/// The file Windows has for the app in the Apps folder (the shortcut or the program).
+/// Where the app is, as far as Windows says: the shortcut or the program from the Apps folder;
+/// failing that, the program the item points to (programs that are not in the Start menu as a
+/// file); failing that, the folder of the package (apps of the Store).
 pub fn path_of(id: &str) -> Option<PathBuf> {
     let name = WideStr::new(&format!(r"shell:AppsFolder\{id}"));
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(name.pcwstr(), None).ok()?;
-        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let text = from_wide(p.as_wide());
-        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
-        (!text.is_empty()).then(|| PathBuf::from(text))
+        if let Ok(p) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+            let text = from_wide(p.as_wide());
+            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+            if !text.is_empty() {
+                return Some(PathBuf::from(text));
+            }
+        }
+        let item: IShellItem2 = item.cast().ok()?;
+        // System.Link.TargetParsingPath, then System.AppUserModel.PackageInstallPath.
+        let keys = [
+            PROPERTYKEY {
+                fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25),
+                pid: 2,
+            },
+            PROPERTYKEY {
+                fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
+                pid: 15,
+            },
+        ];
+        for key in keys {
+            if let Ok(p) = item.GetString(&key) {
+                let text = from_wide(p.as_wide());
+                windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+                if !text.is_empty() && std::path::Path::new(&text).exists() {
+                    return Some(PathBuf::from(text));
+                }
+            }
+        }
+        None
     }
 }
 

@@ -186,6 +186,28 @@ impl WindowTarget {
         }
     }
 
+    /// Zooms the whole picture around `centre` (1 = as drawn) and fades it (the blur is not used: it blurred the picture for good), without
+    /// drawing it again: the graphics card does it. For the Launchpad coming in and going out.
+    pub fn zoom(&self, opacity: f32, scale: f32, _blur: f32, centre: (f32, f32)) {
+        unsafe {
+            let root = &self.visual;
+            let m = windows_numerics::Matrix3x2 {
+                m11: scale,
+                m12: 0.0,
+                m21: 0.0,
+                m22: scale,
+                m31: centre.0 * (1.0 - scale),
+                m32: centre.1 * (1.0 - scale),
+            };
+            let _ = self.visual.SetTransform2(&m);
+            if let Ok(e) = self.dcomp.CreateEffectGroup() {
+                let _ = e.SetOpacity2(opacity);
+                let _ = root.SetEffect(&e);
+            }
+            let _ = self.dcomp.Commit();
+        }
+    }
+
     /// Tells the compositor to show the window again (after its shape changed).
     pub fn commit(&self) {
         unsafe {

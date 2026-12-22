@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.1 (2026-12-21)
+
+### Corrigido
+- A janela ganhou `zoom` (zoom e fade feitos pela placa de vídeo), usado pelo Launchpad ao abrir e fechar.
+
 ## 1.6.0 (2026-12-18)
 
 ### Novo

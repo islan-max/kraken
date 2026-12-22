@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use kraken_core::win::WideStr;
+use kraken_dock::duo::{Duo, Glyphs, readable};
 use kraken_dock::gpu::{Gpu, WindowTarget, color, context, rect, solid, upload};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
@@ -87,7 +88,9 @@ impl Layout {
     /// The round button that hides an app in the edit mode, over the corner of its icon.
     pub fn badge_center(&self, n: usize) -> (f32, f32) {
         let (x, y) = self.icon_at(n);
-        (x + 1.0 * self.scale, y + 1.0 * self.scale)
+        // The corner of the plate (7% in from the edge of the picture).
+        let k = self.icon * 0.07;
+        (x + k, y + k)
     }
 
     pub fn badge_at(&self, x: f32, y: f32, n: usize) -> bool {
@@ -328,7 +331,10 @@ pub struct Canvas {
     item: IDWriteTextFormat,
     field: IDWriteTextFormat,
     hint: IDWriteTextFormat,
-    glyphs: IDWriteTextFormat,
+    /// The Windows icon font cut in two colours, as in the menu of the taskbar.
+    duo_font: Option<Glyphs>,
+    duos: HashMap<(char, u32), Duo>,
+    accent: [u8; 3],
     tiny: IDWriteTextFormat,
     title: IDWriteTextFormat,
     bitmaps: HashMap<(String, usize), ID2D1Bitmap1>,
@@ -349,6 +355,7 @@ impl Canvas {
     ) -> Result<Self> {
         unsafe {
             let ctx = context(gpu)?;
+            let duo_font = Glyphs::new(&ctx).ok();
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let format = |size: f32| -> Result<IDWriteTextFormat> {
                 dw.CreateTextFormat(
@@ -378,19 +385,6 @@ impl Canvas {
             hint.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             hint.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             hint.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            // The symbols of the menu: the font that Windows 11 uses for its own.
-            let glyphs = dw.CreateTextFormat(
-                WideStr::new("Segoe Fluent Icons").pcwstr(),
-                None,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                19.0 * scale,
-                WideStr::new("pt-BR").pcwstr(),
-            )?;
-            glyphs.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            glyphs.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            glyphs.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let tiny = format(11.5)?;
             tiny.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             tiny.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
@@ -407,7 +401,9 @@ impl Canvas {
                 item,
                 field,
                 hint,
-                glyphs,
+                duo_font,
+                duos: HashMap::new(),
+                accent: accent_colour(),
                 tiny,
                 title,
                 bitmaps: HashMap::new(),
@@ -418,11 +414,11 @@ impl Canvas {
         }
     }
 
-    /// Fades the whole picture and moves it down, without drawing it again: the graphics card
+    /// Zooms, fades and blurs the whole picture, without drawing it again: the graphics card
     /// does it.
-    pub fn fade(&self, opacity: f32, down: f32) {
+    pub fn zoom(&self, opacity: f32, scale: f32, blur: f32, centre: (f32, f32)) {
         if let Some(win) = &self.win {
-            win.place(opacity, down);
+            win.zoom(opacity, scale, blur, centre);
         }
     }
 
@@ -673,27 +669,54 @@ impl Canvas {
     }
 
     /// The round button of the edit mode: a minus on dark grey.
+    /// The button that takes an app away while they shake: a round, dark glass button with a
+    /// cross, at the corner of the plate (like the close button of a window of the Mac).
     fn badge(&self, c: (f32, f32)) -> Result<()> {
         let s = self.scale;
-        let r = 11.5 * s;
+        let r = 12.5 * s;
+        let shade = rect(
+            c.0 - r - 2.0 * s,
+            c.1 - r,
+            2.0 * (r + 2.0 * s),
+            2.0 * (r + 2.0 * s),
+        );
+        self.round(shade, r + 2.0 * s, [0, 0, 0], 0.22)?;
         let disc = rect(c.0 - r, c.1 - r, 2.0 * r, 2.0 * r);
-        self.round(disc, r, [58, 58, 62], 0.96)?;
-        self.rim(disc, r, 0.4)?;
-        let brush = solid(&self.ctx, WHITE, 0.95)?;
+        self.round(disc, r, [44, 44, 50], 0.94)?;
+        self.rim(disc, r, 0.5)?;
+        let brush = solid(&self.ctx, WHITE, 0.96)?;
+        let arm = 4.4 * s;
+        let thick = 2.3 * s;
         unsafe {
-            self.ctx.DrawLine(
-                Vector2 {
-                    x: c.0 - 5.0 * s,
-                    y: c.1,
-                },
-                Vector2 {
-                    x: c.0 + 5.0 * s,
-                    y: c.1,
-                },
-                &brush,
-                2.2 * s,
-                None,
-            );
+            for (dx, dy) in [(1.0f32, 1.0f32), (1.0, -1.0)] {
+                self.ctx.DrawLine(
+                    Vector2 {
+                        x: c.0 - arm * dx,
+                        y: c.1 - arm * dy,
+                    },
+                    Vector2 {
+                        x: c.0 + arm * dx,
+                        y: c.1 + arm * dy,
+                    },
+                    &brush,
+                    thick,
+                    None,
+                );
+            }
+        }
+        // Round ends.
+        for (dx, dy) in [(1.0f32, 1.0f32), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            self.round(
+                rect(
+                    c.0 + arm * dx - thick / 2.0,
+                    c.1 + arm * dy - thick / 2.0,
+                    thick,
+                    thick,
+                ),
+                thick / 2.0,
+                WHITE,
+                0.96,
+            )?;
         }
         Ok(())
     }
@@ -737,28 +760,76 @@ impl Canvas {
         Ok(())
     }
 
-    /// Everything but the app that was chosen goes dark, and the options open next to it.
+    /// A symbol of the Windows icon font in two colours (the text's and the Windows accent), as in
+    /// the menu of the taskbar, centred on `at`.
+    fn duo(&mut self, c: char, size: f32, at: (f32, f32), base: [u8; 3], accent: [u8; 3]) {
+        let Some(font) = &self.duo_font else { return };
+        let key = (c, size.round() as u32);
+        if let std::collections::hash_map::Entry::Vacant(v) = self.duos.entry(key) {
+            match font.cut(c, size) {
+                Ok(d) => {
+                    v.insert(d);
+                }
+                Err(_) => return,
+            }
+        }
+        let Some(duo) = self.duos.get(&key) else {
+            return;
+        };
+        let (Ok(b), Ok(a)) = (solid(&self.ctx, base, 1.0), solid(&self.ctx, accent, 1.0)) else {
+            return;
+        };
+        let (b, a): (
+            windows::Win32::Graphics::Direct2D::ID2D1Brush,
+            windows::Win32::Graphics::Direct2D::ID2D1Brush,
+        ) = (b.into(), a.into());
+        unsafe {
+            self.ctx.SetTransform(&Matrix3x2::translation(at.0, at.1));
+            duo.draw(&self.ctx, &b, &a, 0.68 * self.scale);
+            self.ctx.SetTransform(&Matrix3x2::identity());
+        }
+    }
+
+    /// Everything but the app that was chosen goes dark, and the options open next to it. The
+    /// look is the one of the menu of the taskbar: dark glass, a thin line, quick actions as
+    /// squares on top, the rest as a list, symbols in two colours.
     fn menu(&mut self, m: &MenuView, w: f32, h: f32) -> Result<()> {
         let s = self.scale;
         // Everything goes dark; the app that was chosen is drawn again over it, sharp.
-        self.round(rect(0.0, 0.0, w, h), 0.0, [0, 0, 0], 0.65)?;
-        self.round(m.panel, 16.0 * s, [26, 26, 30], 0.94)?;
-        self.rim(m.panel, 16.0 * s, 0.22)?;
+        self.round(rect(0.0, 0.0, w, h), 0.0, [0, 0, 0], 0.55)?;
+        // A soft shadow under the panel, then the panel.
+        for (grow, a) in [(26.0, 0.05), (18.0, 0.06), (10.0, 0.07), (4.0, 0.08)] {
+            let g = grow * s;
+            let r = rect(
+                m.panel.left - g,
+                m.panel.top - g + 8.0 * s,
+                m.panel.right - m.panel.left + 2.0 * g,
+                m.panel.bottom - m.panel.top + 2.0 * g,
+            );
+            self.round(r, 18.0 * s + g, [0, 0, 0], a)?;
+        }
+        self.round(m.panel, 18.0 * s, [16, 16, 16], 0.80)?;
+        self.rim(m.panel, 18.0 * s, 0.16)?;
         // What can lose the user's work is red (the colours are blue, green, red).
-        let danger = [112, 112, 255];
+        let danger = readable([112, 112, 255], false);
+        let accent = readable(self.accent, false);
         for (i, e) in m.entries.iter().enumerate() {
             let hot = m.hover == Some(i);
             let ink = if e.danger { danger } else { WHITE };
-            let glyph = e.glyph.to_string();
+            let tint = if e.danger { danger } else { accent };
             if e.quick {
-                self.round(e.at, 11.0 * s, WHITE, if hot { 0.17 } else { 0.07 })?;
+                // A little lighter at the top than at the bottom.
+                let base = if hot { 0.15 } else { 0.07 };
+                self.round(e.at, 12.0 * s, WHITE, base)?;
                 let top = rect(
                     e.at.left,
-                    e.at.top + 7.0 * s,
+                    e.at.top,
                     e.at.right - e.at.left,
-                    28.0 * s,
+                    (e.at.bottom - e.at.top) / 2.0,
                 );
-                self.text(&glyph, &self.glyphs, top, ink, 1.0)?;
+                self.round(top, 12.0 * s, WHITE, 0.035)?;
+                let c = ((e.at.left + e.at.right) / 2.0, e.at.top + 21.0 * s);
+                self.duo(e.glyph, 22.0 * s, c, ink, tint);
                 let name = rect(
                     e.at.left + 2.0 * s,
                     e.at.top + 38.0 * s,
@@ -768,11 +839,11 @@ impl Canvas {
                 self.text(e.label, &self.tiny, name, ink, 0.92)?;
             } else {
                 if hot {
-                    self.round(e.at, 9.0 * s, WHITE, 0.15)?;
+                    self.round(e.at, 9.0 * s, WHITE, 0.14)?;
                 }
                 let h = e.at.bottom - e.at.top;
-                let icon = rect(e.at.left + 8.0 * s, e.at.top, 28.0 * s, h);
-                self.text(&glyph, &self.glyphs, icon, ink, 1.0)?;
+                let c = (e.at.left + 22.0 * s, e.at.top + h / 2.0);
+                self.duo(e.glyph, 20.0 * s, c, ink, tint);
                 let text = rect(
                     e.at.left + 46.0 * s,
                     e.at.top + (h - 20.0 * s) / 2.0,
@@ -854,9 +925,9 @@ impl Canvas {
         let field = l.search;
         let radius = (field.bottom - field.top) / 2.0;
         // Clear glass: the line and the fill let the screen behind show through.
-        const LINE: f32 = 0.42;
-        self.round(field, radius, [0, 0, 0], 0.08)?;
-        self.round(field, radius, WHITE, 0.07)?;
+        const LINE: f32 = 0.30;
+        self.round(field, radius, [0, 0, 0], 0.22)?;
+        self.round(field, radius, WHITE, 0.05)?;
         self.rim(field, radius, LINE)?;
         // The magnifier and the text are one group, in the middle of the field; it is as clear as
         // the line (the magnifier a little more) and the text goes away when typing begins.
@@ -1069,6 +1140,18 @@ impl Canvas {
             }
         }
         Ok(())
+    }
+}
+
+/// The accent colour of Windows (blue, green, red).
+fn accent_colour() -> [u8; 3] {
+    let (mut c, mut opaque) = (0u32, Default::default());
+    if unsafe { windows::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut c, &mut opaque) }
+        .is_ok()
+    {
+        [c as u8, (c >> 8) as u8, (c >> 16) as u8]
+    } else {
+        [255, 160, 60]
     }
 }
 
