@@ -1,6 +1,8 @@
 # Launchpad
 
-Pedido do usuário em 18/12/2026, para quem for construir. Ainda não existe código. Ler este arquivo e o `CLAUDE.md` antes de começar.
+> Pronto: a versão 1.0.0 saiu em 22/12/2026. Este é o pedido original, guardado como registro. O que existe hoje está no [CHANGELOG](../tentacles/launchpad/CHANGELOG.md).
+
+Pedido do usuário em 18/12/2026, para quem fosse construir.
 
 ## O que é
 

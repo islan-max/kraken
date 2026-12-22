@@ -87,6 +87,7 @@ pub struct Config {
     pub keys: Keys,
     pub power: Power,
     pub dock: Dock,
+    pub launchpad: Launchpad,
 }
 
 impl Default for Config {
@@ -98,6 +99,7 @@ impl Default for Config {
             keys: Keys::default(),
             power: Power::default(),
             dock: Dock::default(),
+            launchpad: Launchpad::default(),
         }
     }
 }
@@ -363,6 +365,82 @@ impl Dock {
     }
 }
 
+/// When the name of an app is written under its icon in the Launchpad.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub enum Names {
+    #[default]
+    Focus,
+    Always,
+    Never,
+}
+
+/// What holding the left button on an app does.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub enum Hold {
+    /// The apps shake and can be moved or hidden, like on the iPhone.
+    #[default]
+    Edit,
+    Menu,
+    Nothing,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Launchpad {
+    /// Size of the icons as a percentage of what fits the monitor.
+    pub icon: f32,
+    /// 0 is what fits the monitor.
+    pub columns: u32,
+    pub rows: u32,
+    pub names: Names,
+    /// Folders are off until the user wants them.
+    pub folders: bool,
+    pub animation: bool,
+    pub arrows: bool,
+    /// How dark the veil over the blurred screen is, in percent.
+    pub veil: f32,
+    pub hold: Hold,
+    pub close_on_open: bool,
+}
+
+impl Default for Launchpad {
+    fn default() -> Self {
+        Launchpad {
+            icon: 134.0,
+            columns: 0,
+            rows: 0,
+            names: Names::Focus,
+            folders: false,
+            animation: true,
+            arrows: true,
+            veil: 22.0,
+            hold: Hold::Edit,
+            close_on_open: true,
+        }
+    }
+}
+
+impl Launchpad {
+    pub const ICON: (f32, f32) = (50.0, 150.0);
+    pub const COLUMNS: u32 = 12;
+    pub const ROWS: u32 = 8;
+
+    pub fn fix(&mut self) {
+        self.icon = if self.icon.is_finite() {
+            self.icon.clamp(Self::ICON.0, Self::ICON.1)
+        } else {
+            100.0
+        };
+        self.veil = if self.veil.is_finite() {
+            self.veil.clamp(0.0, 70.0)
+        } else {
+            12.0
+        };
+        self.columns = self.columns.min(Self::COLUMNS);
+        self.rows = self.rows.min(Self::ROWS);
+    }
+}
+
 pub fn file() -> PathBuf {
     crate::log::data_dir().join("config.json")
 }
@@ -382,6 +460,7 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self, serde_json::Error> {
         let mut c: Config = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
         c.dock.fix();
+        c.launchpad.fix();
         Ok(c)
     }
 
