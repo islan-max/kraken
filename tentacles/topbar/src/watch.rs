@@ -204,7 +204,7 @@ impl System {
             let mut version = 0;
             // There may be no Wi-Fi in this PC.
             if WlanOpenHandle(2, None, &mut version, &mut s.wifi) == 0 {
-                WlanRegisterNotification(
+                let asked = WlanRegisterNotification(
                     s.wifi,
                     WLAN_NOTIFICATION_SOURCE_MSM,
                     true,
@@ -213,6 +213,9 @@ impl System {
                     None,
                     None,
                 );
+                if asked != 0 {
+                    info!("barra de cima: sem o sinal do Wi-Fi ({asked})");
+                }
             }
             let call = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
                 Callback: Some(on_saver),
