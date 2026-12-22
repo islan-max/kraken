@@ -196,8 +196,17 @@ fn program_of(path: &std::path::Path) -> Option<String> {
     }
 }
 
-/// Runs the item. True if the Launchpad should close.
-pub fn run(item: Item, id: &str) -> bool {
+/// The items that take the user somewhere else: the Launchpad closes.
+pub fn closes(item: Item) -> bool {
+    matches!(
+        item,
+        Item::Open | Item::Admin | Item::Location | Item::Uninstall
+    )
+}
+
+/// Runs the item. Windows runs a message loop of its own inside some of these (to open an app as
+/// administrator, for one), so nothing of the Launchpad may be in use when this is called.
+pub fn run(item: Item, id: &str) {
     let target = custom::parsing_name(id);
     match item {
         Item::Open => actions::ask_explorer(&target),
@@ -230,22 +239,18 @@ pub fn run(item: Item, id: &str) -> bool {
             if let Some(p) = path_of(id) {
                 copy(&p.to_string_lossy());
             }
-            // The options close, the Launchpad stays.
-            return false;
         }
         Item::Pin | Item::Unpin => {
             if let Some(exe) = path_of(id).as_deref().and_then(program_of) {
                 set_pin(&exe, item == Item::Pin);
             }
-            return false;
         }
         // The list of programs of the Settings: from there Windows does the rest, with its own
         // confirmation.
         Item::Uninstall => actions::ask_explorer("ms-settings:appsfeatures"),
         // The others change the Launchpad itself: `lib.rs` does them.
-        _ => return false,
+        _ => {}
     }
-    true
 }
 
 fn copy(text: &str) {

@@ -13,6 +13,7 @@ mod menu;
 mod view;
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use apps::App;
@@ -192,6 +193,29 @@ const FADE_STEP_MS: u32 = 16;
 
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
+    /// What waits until nobody is using `OPEN`, in order.
+    static LATER: RefCell<VecDeque<Box<dyn FnOnce()>>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// Leaves something for when the state is free (see `settle`): opening a program, or a message
+/// that came in the middle of the work.
+fn later(f: impl FnOnce() + 'static) {
+    LATER.with(|l| l.borrow_mut().push_back(Box::new(f)));
+}
+
+/// Somebody up the stack is using the state.
+fn in_use() -> bool {
+    OPEN.with(|o| o.try_borrow_mut().is_err())
+}
+
+/// Does what was left for later, if the state is free.
+fn settle() {
+    while !in_use() {
+        let Some(f) = LATER.with(|l| l.borrow_mut().pop_front()) else {
+            return;
+        };
+        f();
+    }
 }
 
 impl Tentacle for Launchpad {
@@ -1029,7 +1053,11 @@ impl Open {
                 self.find_new();
                 false
             }
-            _ => menu::run(item, id),
+            _ => {
+                let id = id.to_string();
+                later(move || menu::run(item, &id));
+                menu::closes(item)
+            }
         }
     }
 
@@ -1161,7 +1189,8 @@ impl Open {
     }
 
     fn open_app(&self, app: usize) {
-        actions::ask_explorer(&custom::parsing_name(&self.apps[app].id));
+        let name = custom::parsing_name(&self.apps[app].id);
+        later(move || actions::ask_explorer(&name));
     }
 
     /// Enter or a click on the tile in focus. True if an app was opened.
@@ -1172,7 +1201,8 @@ impl Open {
             let Some(app) = found.get(focus) else {
                 return false;
             };
-            actions::ask_explorer(&custom::parsing_name(&app.id));
+            let name = custom::parsing_name(&app.id);
+            later(move || actions::ask_explorer(&name));
             return self.cfg.close_on_open;
         }
         match self.slots.get(focus) {
@@ -1604,7 +1634,38 @@ fn pressing() -> bool {
     OPEN.with(|o| o.borrow().as_ref().is_some_and(|s| s.press.is_some()))
 }
 
+/// Windows can call this again while it is still at work: some calls (opening an app as
+/// administrator is one) run a message loop of their own inside, and the mouse goes on moving. The
+/// state is then in use, and touching it brought the whole of Kraken down.
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if in_use() {
+        return postpone(hwnd, msg, wp, lp);
+    }
+    let answer = handle(hwnd, msg, wp, lp);
+    settle();
+    answer
+}
+
+/// A message in the middle of the work. The ones that say something wait for their turn; a move of
+/// the mouse or a timer comes again by itself.
+fn postpone(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE | WM_TIMER => LRESULT(0),
+        WM_ACTIVATE if wp.0 & 0xFFFF != WA_INACTIVE as usize => unsafe {
+            DefWindowProcW(hwnd, msg, wp, lp)
+        },
+        WM_TOGGLE | WM_ICON | WM_ACTIVATE | WM_DISPLAYCHANGE | WM_KEYDOWN | WM_CHAR
+        | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSEWHEEL => {
+            later(move || {
+                handle(hwnd, msg, wp, lp);
+            });
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TOGGLE => {
             toggle(hwnd);
@@ -1879,5 +1940,70 @@ fn leave() {
             .is_none_or(|s| s.closing.get().is_none())
     }) {
         close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+    /// Kraken fell twice with "RefCell already mutably borrowed": the mouse moved while an app was
+    /// being opened as administrator, inside `act`.
+    #[test]
+    fn a_message_in_the_middle_of_the_work_waits_for_its_turn() {
+        let hwnd = make_window().unwrap();
+        let send = |msg, wp| unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wp)), None) };
+        let waiting = || LATER.with(|l| l.borrow().len());
+        OPEN.with(|o| {
+            let _work = o.borrow_mut();
+            for _ in 0..50 {
+                send(WM_MOUSEMOVE, 0);
+            }
+            for timer in [
+                TIMER_FADE,
+                TIMER_CARET,
+                TIMER_GLOW,
+                TIMER_JIGGLE,
+                TIMER_HOLD,
+            ] {
+                send(WM_TIMER, timer);
+            }
+            assert_eq!(waiting(), 0, "what comes again by itself does not pile up");
+            for msg in [
+                WM_KEYDOWN,
+                WM_CHAR,
+                WM_LBUTTONUP,
+                WM_RBUTTONUP,
+                WM_DISPLAYCHANGE,
+            ] {
+                send(msg, 0);
+            }
+            send(WM_ACTIVATE, WA_INACTIVE as usize);
+            assert_eq!(waiting(), 6);
+            settle();
+            assert_eq!(waiting(), 6, "nothing runs while the state is in use");
+        });
+        // Free again: the next message finds them, and they run (the Launchpad is closed here).
+        send(WM_MOUSEMOVE, 0);
+        assert_eq!(waiting(), 0);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn programs_are_opened_with_the_state_free() {
+        let free = Rc::new(Cell::new(None));
+        let seen = free.clone();
+        OPEN.with(|o| {
+            let _work = o.borrow_mut();
+            later(move || seen.set(Some(!in_use())));
+            settle();
+            assert_eq!(free.get(), None);
+        });
+        settle();
+        assert_eq!(free.get(), Some(true));
     }
 }
