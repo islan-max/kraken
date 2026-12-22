@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.5 (2026-12-22)
+
+### Interno
+- `WindowTarget::frame_part` desenha e mostra só o pedaço da janela que mudou; o Launchpad usa no cursor e no destaque.
+
 ## 1.6.4 (2026-12-21)
 
 ### Interno

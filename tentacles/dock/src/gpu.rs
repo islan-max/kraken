@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 
-use windows::Win32::Foundation::{HMODULE, HWND};
+use windows::Win32::Foundation::{HMODULE, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
@@ -24,10 +24,10 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface,
-    IDXGISwapChain1,
+    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIDevice3,
+    IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
 };
 use windows::core::{Interface, Result};
 
@@ -126,6 +126,8 @@ pub struct WindowTarget {
     pub(crate) visual: IDCompositionVisual,
     pub(crate) dcomp: IDCompositionDevice,
     size: (u32, u32),
+    /// What the last frame changed; `None` when it was everything.
+    changed: Option<RECT>,
 }
 
 impl WindowTarget {
@@ -160,6 +162,7 @@ impl WindowTarget {
                 visual,
                 dcomp: gpu.dcomp.clone(),
                 size: (w.max(1), h.max(1)),
+                changed: None,
             })
         }
     }
@@ -172,8 +175,68 @@ impl WindowTarget {
         h: u32,
         draw: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        self.changed = None;
+        self.next(ctx, (w.max(1), h.max(1)), draw)?;
+        unsafe { self.swap.Present(1, DXGI_PRESENT(0)).ok() }
+    }
+
+    /// Like `frame`, when only what is inside `part` is different from the last one. `draw` gets
+    /// the part of the picture it has to draw (whole pixels, everything outside it stays) or
+    /// `None` when it has to draw it all.
+    pub fn frame_part(
+        &mut self,
+        ctx: &ID2D1DeviceContext,
+        part: D2D_RECT_F,
+        draw: impl FnOnce(Option<D2D_RECT_F>) -> Result<()>,
+    ) -> Result<()> {
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let part = RECT {
+            left: (part.left.floor() as i32).clamp(0, w),
+            top: (part.top.floor() as i32).clamp(0, h),
+            right: (part.right.ceil() as i32).clamp(0, w),
+            bottom: (part.bottom.ceil() as i32).clamp(0, h),
+        };
+        if part.left >= part.right || part.top >= part.bottom {
+            return Ok(());
+        }
+        // There are two pictures that take turns: the one drawn now is the one before the last, so
+        // it also lacks what the last frame changed.
+        let todo = self.changed.take().map(|last| D2D_RECT_F {
+            left: part.left.min(last.left) as f32,
+            top: part.top.min(last.top) as f32,
+            right: part.right.max(last.right) as f32,
+            bottom: part.bottom.max(last.bottom) as f32,
+        });
+        // If anything fails `changed` stays `None`, and the next frame draws everything.
+        self.next(ctx, self.size, || unsafe {
+            if let Some(r) = todo {
+                ctx.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
+            let drawn = draw(todo);
+            if todo.is_some() {
+                ctx.PopAxisAlignedClip();
+            }
+            drawn
+        })?;
+        let mut dirty = [part];
+        let shown = DXGI_PRESENT_PARAMETERS {
+            DirtyRectsCount: 1,
+            pDirtyRects: dirty.as_mut_ptr(),
+            ..Default::default()
+        };
+        unsafe { self.swap.Present1(1, DXGI_PRESENT(0), &shown).ok()? };
+        self.changed = Some(part);
+        Ok(())
+    }
+
+    /// Draws the next picture, without showing it yet.
+    fn next(
+        &mut self,
+        ctx: &ID2D1DeviceContext,
+        (w, h): (u32, u32),
+        draw: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         unsafe {
-            let (w, h) = (w.max(1), h.max(1));
             if (w, h) != self.size {
                 ctx.SetTarget(None);
                 self.swap
@@ -189,8 +252,7 @@ impl WindowTarget {
             let ended = ctx.EndDraw(None, None);
             ctx.SetTarget(None);
             drawn?;
-            ended?;
-            self.swap.Present(1, DXGI_PRESENT(0)).ok()
+            ended
         }
     }
 

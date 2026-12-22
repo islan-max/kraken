@@ -2,6 +2,14 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.11.3 (2026-12-22)
+
+### Corrigido
+- O Kraken caía ("RefCell already mutably borrowed") quando o mouse se mexia enquanto um app era aberto como administrador pelo menu: o Windows entrega mensagens no meio dessa chamada. Os programas agora são abertos com o estado livre, e uma mensagem que chega no meio do trabalho espera a vez (#84).
+
+### Mudou
+- O cursor da pesquisa e o destaque redesenham só o pedaço deles, com o mesmo visual (#86). Medido: com o mouse trocando de app, o processador cai uns 40% e a placa de vídeo uns 35%; com só o cursor piscando, a placa de vídeo cai uns 60%.
+
 ## 0.11.2 (2026-12-21)
 
 ### Corrigido

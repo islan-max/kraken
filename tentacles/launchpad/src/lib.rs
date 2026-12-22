@@ -106,6 +106,9 @@ struct Open {
     /// The highlight: the tile it leaves, the one it goes to, and since when.
     glow: Cell<(Option<usize>, usize, std::time::Instant)>,
     caret: Cell<bool>,
+    /// Where the highlight was in the last picture. `None` when that picture had something moving
+    /// or on top of the grid: the next one is drawn whole.
+    lit: Cell<Option<D2D_RECT_F>>,
     /// The page the screen left, the one it shows, and since when.
     turn: Cell<(usize, usize, std::time::Instant)>,
     arrow: Option<i8>,
@@ -148,6 +151,16 @@ struct Menu {
     naming: Option<String>,
     /// How wide each square is: enough for the longest name.
     cell: f32,
+}
+
+/// What a new picture is for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Change {
+    All,
+    /// The caret of the search field blinked.
+    Caret,
+    /// The highlight is on its way, or left for another app.
+    Glow,
 }
 
 /// The menu has this many squares in a row.
@@ -556,6 +569,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         shown: std::time::Instant::now(),
         glow: Cell::new((None, 0, std::time::Instant::now())),
         caret: Cell::new(true),
+        lit: Cell::new(None),
         turn: Cell::new((0, 0, std::time::Instant::now())),
         arrow: None,
         edge: None,
@@ -574,7 +588,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
     if let Some(id) = custom::take_show() {
         state.show(&id);
     }
-    state.draw()?;
+    state.draw(Change::All)?;
     state.fade(if state.cfg.animation { 0.0 } else { 1.0 });
     // Counted from here: drawing the first page took its time.
     state.shown = std::time::Instant::now();
@@ -659,18 +673,18 @@ impl Open {
                 || self.turn.get().2.elapsed().as_secs_f32() * 1000.0 < PAGE_MS)
     }
 
-    /// The mouse over a tile puts it in focus. True if the focus changed.
-    fn hover(&mut self, x: f32, y: f32) -> bool {
+    /// The mouse over a tile puts it in focus. Says what has to be drawn again, if anything.
+    fn hover(&mut self, x: f32, y: f32) -> Option<Change> {
         if self.menu.is_some() {
             let over = self.menu_item_at(x, y);
             let changed = self.menu.as_ref().is_some_and(|m| m.hover != over);
             if let Some(m) = self.menu.as_mut() {
                 m.hover = over;
             }
-            return changed;
+            return changed.then_some(Change::All);
         }
         if self.folder.is_some() {
-            return false;
+            return None;
         }
         let l = self.layout();
         let w = self.size.0 as f32;
@@ -683,11 +697,11 @@ impl Open {
             None
         };
         let over = l.arrow_at(x, y, w);
-        let mut changed = edge != self.edge || over != self.arrow;
+        let arrows = (edge != self.edge || over != self.arrow).then_some(Change::All);
         (self.edge, self.arrow) = (edge, over);
         // While the apps shake the one under the mouse is not "in focus": nothing is lit.
         if self.edit.is_some() {
-            return changed;
+            return arrows;
         }
         let per = l.per_page();
         let items = self.count();
@@ -697,9 +711,9 @@ impl Open {
             && over.is_none()
         {
             self.focus = first + n;
-            changed = true;
+            return arrows.or(Some(Change::Glow));
         }
-        changed
+        arrows
     }
 
     fn searching(&self) -> bool {
@@ -731,7 +745,8 @@ impl Open {
         arrange::save(&self.apps, &self.slots);
     }
 
-    fn draw(&self) -> windows::core::Result<()> {
+    /// Draws again only the part that `change` touches, if the rest of the picture is still.
+    fn draw(&self, change: Change) -> windows::core::Result<()> {
         let (w, h) = self.size;
         let focus = self.focus.min(self.count().saturating_sub(1));
         let (mut from, mut to, mut since) = self.glow.get();
@@ -818,7 +833,32 @@ impl Open {
             drag,
             folder,
         };
-        let drawn = self.canvas.borrow_mut().draw(w, h, &v);
+        let still = v.slide.is_none()
+            && v.jiggle.is_none()
+            && v.menu.is_none()
+            && v.drag.is_none()
+            && v.folder.is_none();
+        let l = self.layout();
+        let lit = still.then(|| {
+            let here = l.lit(focus % per);
+            match v.glow.from.filter(|f| f / per == at) {
+                Some(from) => view::both(here, l.lit(from % per)),
+                None => here,
+            }
+        });
+        // The part is what the highlight touches now and what it touched before.
+        let part = match (change, self.lit.get(), lit) {
+            (Change::Caret, Some(_), Some(_)) => Some(l.search),
+            (Change::Glow, Some(before), Some(now)) => Some(view::both(before, now)),
+            _ => None,
+        };
+        if change != Change::Caret || part.is_none() {
+            self.lit.set(lit);
+        }
+        let drawn = self.canvas.borrow_mut().draw(w, h, &v, part);
+        if drawn.is_err() {
+            self.lit.set(None);
+        }
         // What was missing is asked of the thread of the icons, the page on the screen first.
         let wish = self.canvas.borrow_mut().take_wish();
         loader::want(WINDOW.load(Ordering::SeqCst), wish, true);
@@ -1557,6 +1597,11 @@ fn clone_tile<'a>(t: &Tile<'a>) -> Tile<'a> {
 
 /// Runs `f` on the open Launchpad, draws, and closes it if `f` says it is over.
 fn act(f: impl FnOnce(&mut Open) -> bool) {
+    act_on(Change::All, f);
+}
+
+/// The same, when `f` only changes one thing in the picture.
+fn act_on(change: Change, f: impl FnOnce(&mut Open) -> bool) {
     let done = OPEN.with(|o| {
         let mut o = o.borrow_mut();
         let Some(state) = o.as_mut() else {
@@ -1564,7 +1609,7 @@ fn act(f: impl FnOnce(&mut Open) -> bool) {
         };
         let done = f(state);
         if !done {
-            if let Err(e) = state.draw() {
+            if let Err(e) = state.draw(change) {
                 info!("launchpad: não desenhou ({e})");
             }
             // The timer only runs while the highlight is moving.
@@ -1755,9 +1800,9 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 // Without a button down, the tile under the mouse takes the highlight; the
                 // picture is only drawn again when that changes.
                 let (x, y) = point(lp);
-                let changed = OPEN.with(|o| o.borrow_mut().as_mut().is_some_and(|s| s.hover(x, y)));
-                if changed {
-                    act(|_| false);
+                let changed = OPEN.with(|o| o.borrow_mut().as_mut().and_then(|s| s.hover(x, y)));
+                if let Some(change) = changed {
+                    act_on(change, |_| false);
                 }
             }
             return LRESULT(0);
@@ -1809,7 +1854,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 let Some(s) = o.as_ref().filter(|s| s.edit.is_some()) else {
                     return false;
                 };
-                let _ = s.draw();
+                let _ = s.draw(Change::All);
                 true
             });
             if !shaking {
@@ -1826,7 +1871,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 if let Some(s) = o.borrow().as_ref()
                     && s.canvas.borrow_mut().receive(*ready)
                 {
-                    let _ = s.draw();
+                    let _ = s.draw(Change::All);
                 }
             });
             return LRESULT(0);
@@ -1879,7 +1924,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     return false;
                 };
                 s.caret.set(!s.caret.get());
-                let _ = s.draw();
+                let _ = s.draw(Change::Caret);
                 true
             });
             if !open {
@@ -1895,7 +1940,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 let Some(s) = o.as_ref() else {
                     return false;
                 };
-                let _ = s.draw();
+                let _ = s.draw(Change::Glow);
                 s.glowing()
             });
             if !moving {

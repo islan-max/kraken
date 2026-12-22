@@ -129,6 +129,20 @@ impl Layout {
         )
     }
 
+    /// Everything that is different when the tile `n` of a page is in focus: the line around the
+    /// icon and the name under it (with a little to spare).
+    pub fn lit(&self, n: usize) -> D2D_RECT_F {
+        let t = self.tile_rect(n);
+        let (_, y) = self.icon_at(n);
+        let spare = 10.0 * self.scale;
+        D2D_RECT_F {
+            left: t.left - spare,
+            top: t.top.min(y) - spare,
+            right: t.right + spare,
+            bottom: t.bottom.max(y + self.icon + 46.0 * self.scale) + spare,
+        }
+    }
+
     /// Which tile of the page is under the point, if any.
     pub fn tile_at(&self, x: f32, y: f32) -> Option<usize> {
         let (dx, dy) = (x - self.origin.0, y - self.origin.1);
@@ -337,6 +351,20 @@ pub struct View<'a> {
     pub folder: Option<FolderView<'a>>,
 }
 
+/// The smallest rectangle with both inside.
+pub fn both(a: D2D_RECT_F, b: D2D_RECT_F) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    }
+}
+
+fn touch(a: &D2D_RECT_F, b: &D2D_RECT_F) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
 pub struct Canvas {
     win: Option<WindowTarget>,
     ctx: ID2D1DeviceContext,
@@ -348,6 +376,8 @@ pub struct Canvas {
     tiles: Option<Tiles>,
     /// The shadow of the menu, for the size it has.
     shadow: Option<((usize, usize), ID2D1Bitmap1)>,
+    /// The part of the picture that is being drawn, when it is not all of it.
+    only: Option<D2D_RECT_F>,
     /// A copy of the picture, to blur what is under the menu.
     behind: Option<ID2D1Bitmap1>,
     title: IDWriteTextFormat,
@@ -410,6 +440,7 @@ impl Canvas {
                 hint,
                 tiles,
                 shadow: None,
+                only: None,
                 behind: None,
                 title,
                 bitmaps: HashMap::new(),
@@ -428,12 +459,22 @@ impl Canvas {
         }
     }
 
-    pub fn draw(&mut self, w: u32, h: u32, v: &View) -> Result<()> {
+    /// `part`: only what is inside it changed since the last picture (`None`: anything may have).
+    pub fn draw(&mut self, w: u32, h: u32, v: &View, part: Option<D2D_RECT_F>) -> Result<()> {
         let Some(mut win) = self.win.take() else {
             return Ok(());
         };
         let ctx = self.ctx.clone();
-        let drawn = win.frame(&ctx, w, h, || self.paint(w as f32, h as f32, v));
+        let (fw, fh) = (w as f32, h as f32);
+        let drawn = match part {
+            Some(part) => win.frame_part(&ctx, part, |only| {
+                self.only = only;
+                let drawn = self.paint(fw, fh, v);
+                self.only = None;
+                drawn
+            }),
+            None => win.frame(&ctx, w, h, || self.paint(fw, fh, v)),
+        };
         self.win = Some(win);
         drawn
     }
@@ -603,6 +644,9 @@ impl Canvas {
                 break;
             };
             let t = l.tile_rect(n);
+            if !self.shows(l.lit(n)) {
+                continue;
+            }
             let faint = hole == Some(first + n);
             let pad = 6.0 * s;
             let around = rect(
@@ -751,6 +795,11 @@ impl Canvas {
         self.round(r, radius, WHITE, 0.035 * a)?;
         self.rim(r, radius, 0.24 * a)?;
         Ok(())
+    }
+
+    /// Is any of this inside the part that is being drawn?
+    fn shows(&self, r: D2D_RECT_F) -> bool {
+        self.only.is_none_or(|o| touch(&r, &o))
     }
 
     /// How wide each square of the menu is for these names.
@@ -948,14 +997,8 @@ impl Canvas {
         Ok(())
     }
 
-    fn paint(&mut self, w: f32, h: f32, v: &View) -> Result<()> {
-        let l = Layout::new(w, h, self.scale, v.cfg);
+    fn search(&self, l: &Layout, v: &View) -> Result<()> {
         let s = self.scale;
-        unsafe {
-            // A light veil over the glass, so that white text reads on any wallpaper.
-            let veil = if v.glass { v.cfg.veil / 100.0 } else { 0.82 };
-            self.ctx.Clear(Some(&color([0, 0, 0], veil)));
-        }
         let field = l.search;
         let radius = (field.bottom - field.top) / 2.0;
         // Clear glass: the line and the fill let the screen behind show through.
@@ -1050,6 +1093,20 @@ impl Canvas {
                 WHITE,
                 0.95,
             )?;
+        }
+        Ok(())
+    }
+
+    fn paint(&mut self, w: f32, h: f32, v: &View) -> Result<()> {
+        let l = Layout::new(w, h, self.scale, v.cfg);
+        let s = self.scale;
+        unsafe {
+            // A light veil over the glass, so that white text reads on any wallpaper.
+            let veil = if v.glass { v.cfg.veil / 100.0 } else { 0.82 };
+            self.ctx.Clear(Some(&color([0, 0, 0], veil)));
+        }
+        if self.shows(l.search) {
+            self.search(&l, v)?;
         }
 
         let per = l.per_page();
@@ -1190,6 +1247,33 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is drawn again when the focus changes has to have the whole line and the whole name
+    /// inside, or a piece of them would stay on the screen.
+    #[test]
+    fn the_part_drawn_again_has_all_of_the_highlight() {
+        for scale in [1.0, 1.25, 2.0] {
+            let cfg = Prefs::default();
+            let l = Layout::new(2560.0, 1440.0, scale, &cfg);
+            for n in 0..l.per_page() {
+                let (x, y) = l.icon_at(n);
+                let grow = 9.0 * scale;
+                let part = l.lit(n);
+                assert!(part.left <= x - grow && part.top <= y - grow);
+                assert!(part.right >= x + l.icon + grow);
+                assert!(part.bottom >= y + l.icon + 46.0 * scale);
+            }
+        }
+    }
+
+    #[test]
+    fn parts_that_do_not_touch_are_left_alone() {
+        let a = rect(0.0, 0.0, 10.0, 10.0);
+        assert!(touch(&a, &rect(9.0, 9.0, 5.0, 5.0)));
+        assert!(!touch(&a, &rect(10.0, 0.0, 5.0, 5.0)));
+        let b = both(a, rect(20.0, 5.0, 5.0, 30.0));
+        assert_eq!((b.left, b.top, b.right, b.bottom), (0.0, 0.0, 25.0, 35.0));
+    }
 
     #[test]
     fn grid_fits_the_screen_and_hits_match() {
