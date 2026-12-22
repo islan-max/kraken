@@ -5,6 +5,7 @@
 
 mod apps;
 mod arrange;
+mod custom;
 mod ears;
 mod icon;
 mod loader;
@@ -115,6 +116,8 @@ struct Open {
     loaded_for: Cell<usize>,
     /// Since when the Launchpad is going out (the picture grows and fades), if it is.
     closing: Cell<Option<std::time::Instant>>,
+    /// What the empty search field says instead of "Pesquisar", until something is typed.
+    notice: Option<&'static str>,
     menu: Option<Menu>,
     cfg: Prefs,
     size: (u32, u32),
@@ -132,13 +135,20 @@ struct Press {
     dragging: bool,
 }
 
-/// The options of the app in slot `slot`, open.
+/// The options, open: of the app in a slot, or of the empty part of the screen.
 struct Menu {
-    slot: usize,
+    slot: Option<usize>,
+    /// Where the click was (for the menu of the empty part).
+    at: (f32, f32),
     id: String,
     items: Vec<menu::Item>,
     hover: Option<usize>,
+    /// The new name being typed.
+    naming: Option<String>,
 }
+
+/// The menu has this many squares in a row.
+const COLUMNS: usize = 3;
 
 const TIMER_JIGGLE: usize = 7;
 const JIGGLE_MS: u32 = 18;
@@ -526,6 +536,7 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         edit: None,
         loaded_for: Cell::new(0),
         closing: Cell::new(None),
+        notice: None,
         menu: None,
         cfg,
         focus: 0,
@@ -534,6 +545,9 @@ fn open(hwnd: HWND) -> windows::core::Result<()> {
         canvas: RefCell::new(canvas),
         glass,
     };
+    if let Some(id) = custom::take_show() {
+        state.show(&id);
+    }
     state.draw()?;
     state.fade(if state.cfg.animation { 0.0 } else { 1.0 });
     // Counted from here: drawing the first page took its time.
@@ -761,6 +775,7 @@ impl Open {
         let v = View {
             tiles: &tiles,
             query: &self.query,
+            notice: self.notice,
             focus,
             glow,
             slide,
@@ -816,55 +831,65 @@ impl Open {
         let id = self.apps[a].id.clone();
         self.focus = slot;
         self.menu = Some(Menu {
-            slot,
+            slot: Some(slot),
+            at: (0.0, 0.0),
             items: menu::items_for(&id),
             id,
             hover: None,
+            naming: None,
         });
         self.press = None;
     }
 
-    /// Where the menu and each of its items are. The quick items are squares in a row on top,
-    /// the others a list under them. It is right of the app if it fits, else left, and always
-    /// inside the screen.
+    /// The options of the empty part of the screen, where the click was.
+    fn open_empty_menu(&mut self, at: (f32, f32)) {
+        self.menu = Some(Menu {
+            slot: None,
+            at,
+            id: String::new(),
+            items: menu::EMPTY.to_vec(),
+            hover: None,
+            naming: None,
+        });
+        self.press = None;
+    }
+
+    /// Where the menu and each of its squares are: three in a row. Next to the app if it fits,
+    /// else to its left, and always inside the screen. While a name is typed there are no
+    /// squares, only the field.
     fn menu_places(&self, m: &Menu) -> (D2D_RECT_F, Vec<D2D_RECT_F>) {
         let rect = kraken_dock::gpu::rect;
-        let l = self.layout();
         let s = self.scale;
-        let tile = l.tile_rect(m.slot % l.per_page());
-        let quick = m.items.iter().filter(|i| i.quick()).count();
-        let rows = m.items.len() - quick;
-        let (pad, gap, square, row, apart) = (8.0 * s, 5.0 * s, 64.0 * s, 36.0 * s, 6.0 * s);
-        let w = 352.0 * s;
-        let top_part = if quick > 0 { square + apart } else { 0.0 };
-        let h = 2.0 * pad + top_part + rows as f32 * row;
+        let (pad, gap, cell_w, cell_h) = (10.0 * s, 6.0 * s, 92.0 * s, 66.0 * s);
+        let n = if m.naming.is_some() { 0 } else { m.items.len() };
+        let rows = n.div_ceil(COLUMNS).max(1) as f32;
+        let w = 2.0 * pad + COLUMNS as f32 * cell_w + (COLUMNS - 1) as f32 * gap;
+        let h = 2.0 * pad + rows * cell_h + (rows - 1.0) * gap;
         let (sw, sh) = (self.size.0 as f32, self.size.1 as f32);
-        let left = if tile.right + w + 8.0 * s < sw {
-            tile.right
-        } else {
-            (tile.left - w - 8.0 * s).max(8.0 * s)
-        };
-        let top = (tile.top + 14.0 * s).min(sh - h - 8.0 * s).max(8.0 * s);
-        let each = (w - 2.0 * pad - gap * quick.saturating_sub(1) as f32) / quick.max(1) as f32;
-        let (mut q, mut r) = (0.0, 0.0);
-        let places = m
-            .items
-            .iter()
-            .map(|i| {
-                if i.quick() {
-                    let at = rect(left + pad + q * (each + gap), top + pad, each, square);
-                    q += 1.0;
-                    at
+        let (left, top) = match m.slot {
+            Some(slot) => {
+                let l = self.layout();
+                let tile = l.tile_rect(slot % l.per_page());
+                let left = if tile.right + w + 8.0 * s < sw {
+                    tile.right
                 } else {
-                    let at = rect(
-                        left + pad,
-                        top + pad + top_part + r * row,
-                        w - 2.0 * pad,
-                        row,
-                    );
-                    r += 1.0;
-                    at
-                }
+                    tile.left - w - 8.0 * s
+                };
+                (left, tile.top + 14.0 * s)
+            }
+            None => m.at,
+        };
+        let left = left.min(sw - w - 8.0 * s).max(8.0 * s);
+        let top = top.min(sh - h - 8.0 * s).max(8.0 * s);
+        let places = (0..n)
+            .map(|i| {
+                let (col, row) = ((i % COLUMNS) as f32, (i / COLUMNS) as f32);
+                rect(
+                    left + pad + col * (cell_w + gap),
+                    top + pad + row * (cell_h + gap),
+                    cell_w,
+                    cell_h,
+                )
             })
             .collect();
         (rect(left, top, w, h), places)
@@ -881,17 +906,18 @@ impl Open {
                 .zip(places)
                 .map(|(i, at)| MenuEntry {
                     glyph: i.glyph(),
-                    label: if i.quick() { i.short() } else { i.label() },
-                    quick: i.quick(),
+                    label: i.label(),
                     danger: i.danger(),
                     at,
                 })
                 .collect(),
             hover: m.hover,
+            naming: m.naming.clone(),
+            over_tile: m.slot.is_some(),
         })
     }
 
-    /// The item under the point, if the menu is there.
+    /// The square under the point, if the menu is there.
     fn menu_item_at(&self, x: f32, y: f32) -> Option<usize> {
         let m = self.menu.as_ref()?;
         let (_, places) = self.menu_places(m);
@@ -900,20 +926,56 @@ impl Open {
             .position(|r| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
     }
 
-    /// A click while the options are open: on an item it runs, anywhere else it closes them.
+    /// A click while the options are open: on a square it runs, anywhere else it closes them.
     /// True if the Launchpad should close.
     fn menu_click(&mut self, x: f32, y: f32) -> bool {
         let item = self.menu_item_at(x, y);
-        let Some(m) = self.menu.take() else {
-            return false;
-        };
+        if let Some(m) = self.menu.as_ref() {
+            // While a name is typed a click inside the panel does nothing.
+            let p = self.menu_places(m).0;
+            if m.naming.is_some() && x >= p.left && x <= p.right && y >= p.top && y <= p.bottom {
+                return false;
+            }
+        }
         match item {
-            Some(i) => self.run_item(m.items[i], &m.id),
-            None => false,
+            Some(i) => self.choose(i),
+            None => {
+                self.menu = None;
+                false
+            }
         }
     }
 
-    /// Does what an item of the menu says. True if the Launchpad should close.
+    /// The square `i` was chosen. True if the Launchpad should close.
+    fn choose(&mut self, i: usize) -> bool {
+        let Some(mut m) = self.menu.take() else {
+            return false;
+        };
+        let Some(&item) = m.items.get(i) else {
+            return false;
+        };
+        match item {
+            // More squares in the same place.
+            menu::Item::Edit => {
+                m.items = menu::EDIT.to_vec();
+                m.hover = None;
+                self.menu = Some(m);
+                false
+            }
+            menu::Item::Rename => {
+                m.naming = self
+                    .apps
+                    .iter()
+                    .find(|a| a.id == m.id)
+                    .map(|a| a.name.clone());
+                self.menu = Some(m);
+                false
+            }
+            _ => self.run_item(item, &m.id),
+        }
+    }
+
+    /// Does what a square of the menu says. True if the Launchpad should close.
     fn run_item(&mut self, item: menu::Item, id: &str) -> bool {
         match item {
             menu::Item::Hide => {
@@ -926,13 +988,98 @@ impl Open {
                 self.enter_edit();
                 false
             }
+            menu::Item::ChangeIcon => {
+                pick_file(custom::Pick::Icon(id.to_string()));
+                true
+            }
+            menu::Item::AddShortcut => {
+                pick_file(custom::Pick::Shortcut);
+                true
+            }
+            menu::Item::Original => {
+                custom::reset_icon(id);
+                custom::set_name(id, "");
+                loader::discard(id);
+                self.canvas.borrow_mut().forget_icon(id);
+                self.reload(Some(id));
+                false
+            }
+            menu::Item::SortByName => {
+                self.sort_by_name();
+                false
+            }
+            menu::Item::FindNew => {
+                self.find_new();
+                false
+            }
             _ => menu::run(item, id),
+        }
+    }
+
+    /// Reads the list again and keeps the arrangement; `show` gets the focus.
+    fn reload(&mut self, show: Option<&str>) {
+        self.apps = apps::installed();
+        let mut slots = arrange::load(&self.apps);
+        if !self.cfg.folders {
+            slots = arrange::flatten(slots);
+        }
+        self.slots = slots;
+        self.folder = None;
+        self.press = None;
+        self.focus = self.focus.min(self.count().saturating_sub(1));
+        if let Some(id) = show {
+            self.show(id);
+        }
+    }
+
+    /// Puts in focus the tile of the app `id` (or the folder it is in).
+    fn show(&mut self, id: &str) {
+        let apps = &self.apps;
+        let is = |a: &usize| apps[*a].id == id;
+        let at = self.slots.iter().position(|s| match s {
+            Slot::App(a) => is(a),
+            Slot::Folder(f) => f.apps.iter().any(is),
+        });
+        if let Some(at) = at {
+            self.focus = at;
+        }
+    }
+
+    fn sort_by_name(&mut self) {
+        let apps = &self.apps;
+        self.slots.sort_by_cached_key(|s| match s {
+            Slot::App(a) => apps[*a].name.to_lowercase(),
+            Slot::Folder(f) => f.name.to_lowercase(),
+        });
+        self.save();
+    }
+
+    /// Asks Windows for the list again, in case its notice of a new program was missed, and
+    /// shows the first one that was not here. The hidden ones stay hidden.
+    fn find_new(&mut self) {
+        let before: std::collections::HashSet<String> =
+            self.apps.iter().map(|a| a.id.clone()).collect();
+        let _ = std::fs::remove_file(apps::cache_path());
+        self.reload(None);
+        let new = self
+            .apps
+            .iter()
+            .find(|a| !before.contains(&a.id))
+            .map(|a| a.id.clone());
+        match new {
+            Some(id) => self.show(&id),
+            None => self.notice = Some("Nenhum app novo"),
         }
     }
 
     /// The app goes from the list now (and stays out: the choice is kept in a file).
     fn hide_app(&mut self, a: usize) {
-        menu::hide(&self.apps[a].id);
+        let id = &self.apps[a].id;
+        if custom::is_shortcut(id) {
+            custom::remove_shortcut(id);
+        } else {
+            menu::hide(id);
+        }
         self.apps.remove(a);
         let slots = std::mem::take(&mut self.slots);
         let shift = |i: usize| if i > a { i - 1 } else { i };
@@ -997,7 +1144,7 @@ impl Open {
     }
 
     fn open_app(&self, app: usize) {
-        actions::ask_explorer(&format!(r"shell:AppsFolder\{}", self.apps[app].id));
+        actions::ask_explorer(&custom::parsing_name(&self.apps[app].id));
     }
 
     /// Enter or a click on the tile in focus. True if an app was opened.
@@ -1008,7 +1155,7 @@ impl Open {
             let Some(app) = found.get(focus) else {
                 return false;
             };
-            actions::ask_explorer(&format!(r"shell:AppsFolder\{}", app.id));
+            actions::ask_explorer(&custom::parsing_name(&app.id));
             return self.cfg.close_on_open;
         }
         match self.slots.get(focus) {
@@ -1040,16 +1187,37 @@ impl Open {
     fn key(&mut self, key: VIRTUAL_KEY) -> bool {
         self.caret.set(true);
         if let Some(m) = self.menu.as_mut() {
+            if m.naming.is_some() {
+                match key {
+                    VK_ESCAPE => self.menu = None,
+                    VK_BACK => {
+                        if let Some(n) = m.naming.as_mut() {
+                            n.pop();
+                        }
+                    }
+                    VK_RETURN => {
+                        if let Some(m) = self.menu.take() {
+                            custom::set_name(&m.id, m.naming.as_deref().unwrap_or(""));
+                            self.reload(Some(&m.id));
+                        }
+                    }
+                    _ => {}
+                }
+                return false;
+            }
             let last = m.items.len() - 1;
+            let step = |h: Option<usize>, by: isize| {
+                Some(h.map_or(0, |h| (h as isize + by).clamp(0, last as isize) as usize))
+            };
             match key {
                 VK_ESCAPE => self.menu = None,
-                VK_UP | VK_LEFT => m.hover = Some(m.hover.map_or(last, |h| h.saturating_sub(1))),
-                VK_DOWN | VK_RIGHT => m.hover = Some(m.hover.map_or(0, |h| (h + 1).min(last))),
+                VK_LEFT => m.hover = step(m.hover, -1),
+                VK_RIGHT => m.hover = step(m.hover, 1),
+                VK_UP => m.hover = step(m.hover, -(COLUMNS as isize)),
+                VK_DOWN => m.hover = step(m.hover, COLUMNS as isize),
                 VK_RETURN => {
                     if let Some(i) = m.hover {
-                        let (item, id) = (m.items[i], m.id.clone());
-                        self.menu = None;
-                        return self.run_item(item, &id);
+                        return self.choose(i);
                     }
                 }
                 _ => {}
@@ -1107,6 +1275,14 @@ impl Open {
     /// A letter: goes to the search, or to the name of the folder that is open.
     fn typed(&mut self, c: char) {
         self.caret.set(true);
+        self.notice = None;
+        if let Some(m) = self.menu.as_mut() {
+            // Only the new name takes letters while the options are open.
+            if let Some(n) = m.naming.as_mut().filter(|n| n.chars().count() < 40) {
+                n.push(c);
+            }
+            return;
+        }
         if self.folder.is_some() {
             self.rename(Some(c));
         } else {
@@ -1395,6 +1571,18 @@ fn take_front(hwnd: HWND) {
     }
 }
 
+/// The file window takes the front, so the Launchpad goes; when it is done it comes back.
+fn pick_file(what: custom::Pick) {
+    custom::pick(what, || {
+        let hwnd = WINDOW.load(Ordering::SeqCst);
+        if hwnd != 0 && !IS_OPEN.load(Ordering::SeqCst) {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_TOGGLE, WPARAM(0), LPARAM(0));
+            }
+        }
+    });
+}
+
 fn pressing() -> bool {
     OPEN.with(|o| o.borrow().as_ref().is_some_and(|s| s.press.is_some()))
 }
@@ -1505,8 +1693,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let l = s.layout();
                     let per = l.per_page();
                     let first = s.focus.min(s.count().saturating_sub(1)) / per * per;
-                    if let Some(n) = l.tile_at(x, y).filter(|n| first + n < s.count()) {
-                        s.open_menu(first + n);
+                    match l.tile_at(x, y).filter(|n| first + n < s.count()) {
+                        Some(n) => s.open_menu(first + n),
+                        None => s.open_empty_menu((x, y)),
                     }
                 }
                 false

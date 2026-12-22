@@ -8,7 +8,10 @@ use kraken_dock::duo::{Duo, Glyphs, readable};
 use kraken_dock::gpu::{Gpu, WindowTarget, color, context, rect, solid, upload};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    CLSID_D2D1GaussianBlur, D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_IMAGE_BRUSH_PROPERTIES,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_PROPERTY_TYPE_FLOAT,
     D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -289,22 +292,27 @@ pub struct Slide {
 pub struct MenuEntry {
     pub glyph: char,
     pub label: &'static str,
-    pub quick: bool,
     /// Red: it can lose the user's work.
     pub danger: bool,
     pub at: D2D_RECT_F,
 }
 
-/// The options of an app, open over the grid. The geometry is worked out by the Launchpad.
+/// The options, open over the grid. The geometry is worked out by the Launchpad.
 pub struct MenuView {
     pub panel: D2D_RECT_F,
     pub entries: Vec<MenuEntry>,
     pub hover: Option<usize>,
+    /// The new name being typed: the panel is a field.
+    pub naming: Option<String>,
+    /// The options of an app: that app stays sharp over the dark.
+    pub over_tile: bool,
 }
 
 pub struct View<'a> {
     pub tiles: &'a [Tile<'a>],
     pub query: &'a str,
+    /// What the empty search field says instead of "Pesquisar".
+    pub notice: Option<&'a str>,
     pub focus: usize,
     pub glow: Glow,
     pub slide: Option<Slide>,
@@ -328,12 +336,13 @@ pub struct Canvas {
     ctx: ID2D1DeviceContext,
     dw: IDWriteFactory,
     label: IDWriteTextFormat,
-    item: IDWriteTextFormat,
     field: IDWriteTextFormat,
     hint: IDWriteTextFormat,
     /// The Windows icon font cut in two colours, as in the menu of the taskbar.
     duo_font: Option<Glyphs>,
     duos: HashMap<(char, u32), Duo>,
+    /// A copy of the picture, to blur what is under the menu.
+    behind: Option<ID2D1Bitmap1>,
     accent: [u8; 3],
     tiny: IDWriteTextFormat,
     title: IDWriteTextFormat,
@@ -372,10 +381,6 @@ impl Canvas {
             label.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             label.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
             label.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
-            let item = format(15.0)?;
-            item.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            item.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
-            item.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let field = format(17.0)?;
             field.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             field.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -398,11 +403,11 @@ impl Canvas {
                 ctx,
                 dw,
                 label,
-                item,
                 field,
                 hint,
                 duo_font,
                 duos: HashMap::new(),
+                behind: None,
                 accent: accent_colour(),
                 tiny,
                 title,
@@ -443,6 +448,12 @@ impl Canvas {
             self.wish.push(key);
         }
         None
+    }
+
+    /// Lets go of the icon of `id`: it changed.
+    pub fn forget_icon(&mut self, id: &str) {
+        self.bitmaps.retain(|(i, _), _| i != id);
+        self.pending.retain(|(i, _)| i != id);
     }
 
     /// An icon the thread made. False if there was nothing to show with it.
@@ -789,8 +800,30 @@ impl Canvas {
             );
             self.round(r, 18.0 * s + g, [0, 0, 0], a)?;
         }
-        self.round(m.panel, 18.0 * s, [16, 16, 16], 0.80)?;
-        self.rim(m.panel, 18.0 * s, 0.16)?;
+        // Glass: what is under the panel, blurred, and a dark veil over it.
+        let radius = 20.0 * s;
+        self.frost(m.panel, radius)?;
+        self.round(m.panel, radius, [16, 16, 16], 0.62)?;
+        self.rim(m.panel, radius, 0.16)?;
+        if let Some(name) = &m.naming {
+            let field = rect(
+                m.panel.left + 10.0 * s,
+                m.panel.top + 22.0 * s,
+                m.panel.right - m.panel.left - 20.0 * s,
+                m.panel.bottom - m.panel.top - 44.0 * s,
+            );
+            self.round(field, 12.0 * s, WHITE, 0.08)?;
+            self.rim(field, 12.0 * s, 0.30)?;
+            let shown = format!("{name}|");
+            let text = rect(
+                field.left + 6.0 * s,
+                (field.top + field.bottom) / 2.0 - 10.0 * s,
+                field.right - field.left - 12.0 * s,
+                20.0 * s,
+            );
+            self.text(&shown, &self.tiny, text, WHITE, 1.0)?;
+            return Ok(());
+        }
         // What can lose the user's work is red (the colours are blue, green, red).
         let danger = readable([112, 112, 255], false);
         let accent = readable(self.accent, false);
@@ -798,41 +831,78 @@ impl Canvas {
             let hot = m.hover == Some(i);
             let ink = if e.danger { danger } else { WHITE };
             let tint = if e.danger { danger } else { accent };
-            if e.quick {
-                // A little lighter at the top than at the bottom.
-                let base = if hot { 0.15 } else { 0.07 };
-                self.round(e.at, 12.0 * s, WHITE, base)?;
-                let top = rect(
-                    e.at.left,
-                    e.at.top,
-                    e.at.right - e.at.left,
-                    (e.at.bottom - e.at.top) / 2.0,
-                );
-                self.round(top, 12.0 * s, WHITE, 0.035)?;
-                let c = ((e.at.left + e.at.right) / 2.0, e.at.top + 21.0 * s);
-                self.duo(e.glyph, 22.0 * s, c, ink, tint);
-                let name = rect(
-                    e.at.left + 2.0 * s,
-                    e.at.top + 38.0 * s,
-                    e.at.right - e.at.left - 4.0 * s,
-                    18.0 * s,
-                );
-                self.text(e.label, &self.tiny, name, ink, 0.92)?;
-            } else {
-                if hot {
-                    self.round(e.at, 9.0 * s, WHITE, 0.14)?;
-                }
-                let h = e.at.bottom - e.at.top;
-                let c = (e.at.left + 22.0 * s, e.at.top + h / 2.0);
-                self.duo(e.glyph, 20.0 * s, c, ink, tint);
-                let text = rect(
-                    e.at.left + 46.0 * s,
-                    e.at.top + (h - 20.0 * s) / 2.0,
-                    e.at.right - e.at.left - 54.0 * s,
-                    h,
-                );
-                self.text(e.label, &self.item, text, ink, 1.0)?;
+            // A square, a little lighter at the top than at the bottom.
+            let base = if hot { 0.17 } else { 0.07 };
+            self.round(e.at, 14.0 * s, WHITE, base)?;
+            let top = rect(
+                e.at.left,
+                e.at.top,
+                e.at.right - e.at.left,
+                (e.at.bottom - e.at.top) / 2.0,
+            );
+            self.round(top, 14.0 * s, WHITE, 0.03)?;
+            let c = ((e.at.left + e.at.right) / 2.0, e.at.top + 25.0 * s);
+            self.duo(e.glyph, 23.0 * s, c, ink, tint);
+            let label = rect(
+                e.at.left + 2.0 * s,
+                e.at.top + 43.0 * s,
+                e.at.right - e.at.left - 4.0 * s,
+                18.0 * s,
+            );
+            self.text(e.label, &self.tiny, label, ink, 0.94)?;
+        }
+        Ok(())
+    }
+
+    /// Blurs what is already drawn inside the rounded rectangle: the graphics card copies the
+    /// picture and draws the blurred copy back, in place.
+    fn frost(&mut self, panel: D2D_RECT_F, radius: f32) -> Result<()> {
+        unsafe {
+            let size = self.ctx.GetPixelSize();
+            if self
+                .behind
+                .as_ref()
+                .is_none_or(|b| b.GetPixelSize() != size)
+            {
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: self.ctx.GetPixelFormat(),
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    ..Default::default()
+                };
+                self.behind = Some(self.ctx.CreateBitmap(size, None, 0, &props)?);
             }
+            let Some(behind) = self.behind.clone() else {
+                return Ok(());
+            };
+            behind.CopyFromRenderTarget(None, &self.ctx, None)?;
+            let blur = self.ctx.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            blur.SetInput(0, &behind, true);
+            blur.SetValue(
+                D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                D2D1_PROPERTY_TYPE_FLOAT,
+                &(16.0 * self.scale).to_le_bytes(),
+            )?;
+            let output = blur.GetOutput()?;
+            let brush = self.ctx.CreateImageBrush(
+                &output,
+                &D2D1_IMAGE_BRUSH_PROPERTIES {
+                    sourceRectangle: rect(0.0, 0.0, size.width as f32, size.height as f32),
+                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                    interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+                },
+                None,
+            )?;
+            let shape = D2D1_ROUNDED_RECT {
+                rect: panel,
+                radiusX: radius,
+                radiusY: radius,
+            };
+            // In place of what is there, not over it: nothing sharp shows through.
+            self.ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.ctx.FillRoundedRectangle(&shape, &brush);
+            self.ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
         }
         Ok(())
     }
@@ -915,7 +985,7 @@ impl Canvas {
         let mid = (field.top + field.bottom) / 2.0;
         let lens = 7.0 * s;
         let shown = if v.query.is_empty() {
-            "Pesquisar"
+            v.notice.unwrap_or("Pesquisar")
         } else {
             v.query
         };
@@ -1016,7 +1086,7 @@ impl Canvas {
         self.arrows(&l, v, w, page, v.tiles.len().div_ceil(per))?;
         if let Some(m) = &v.menu {
             self.menu(m, w, h)?;
-            if let Some(tile) = v.tiles.get(v.focus) {
+            if let Some(tile) = v.tiles.get(v.focus).filter(|_| m.over_tile) {
                 let (x, y) = l.icon_at(v.focus % per);
                 self.icon_of(tile, x, y, l.icon, 1.0)?;
                 let t = l.tile_rect(v.focus % per);

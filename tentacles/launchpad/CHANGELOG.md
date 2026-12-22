@@ -2,6 +2,14 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.10.0 (2026-12-21)
+
+### Novo
+- O menu do botão direito vira uma grade de quadrados 3 por 3, sobre vidro com o que está atrás desfocado.
+- "Editar": trocar o ícone por uma imagem sua, renomear o app e voltar ao original.
+- Botão direito no espaço vazio: adicionar um atalho (`.lnk`), ordenar por nome e achar apps novos (lê de novo a lista do Windows; os escondidos continuam escondidos).
+- Quando o Windows entrega um ícone de 48 px e o programa tem um maior (Cloudflare, Blood Strike, Play Games, entre outros), o maior é usado, se for o mesmo desenho.
+
 ## 0.9.1 (2026-12-21)
 
 ### Corrigido

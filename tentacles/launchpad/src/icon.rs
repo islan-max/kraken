@@ -1,24 +1,31 @@
 //! The icon of an app, as Windows draws it in the Start menu.
 
 use kraken_core::win::WideStr;
-use kraken_dock::icons::{Image, resize};
-use windows::Win32::Foundation::SIZE;
+use kraken_dock::gpu::premultiply;
+use kraken_dock::icons::{Image, icon_pixels, resize};
+use windows::Win32::Foundation::{GENERIC_READ, SIZE};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ, HPALETTE};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICBitmapUsePremultipliedAlpha,
+    WICBitmapUsePremultipliedAlpha, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
 };
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, PrivateExtractIconsW};
 use windows::core::Result;
 
 /// `size` x `size` premultiplied BGRA pixels of the icon of the app `id`.
 pub fn load(id: &str, size: u32) -> Result<Vec<u8>> {
+    if let Some(chosen) = crate::custom::icon_of(id)
+        && let Some(px) = from_file(&chosen, size)
+    {
+        return Ok(px);
+    }
     unsafe {
-        let path = WideStr::new(&format!(r"shell:AppsFolder\{id}"));
+        let path = WideStr::new(&crate::custom::parsing_name(id));
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(path.pcwstr(), None)?;
         let side = SIZE {
             cx: size as i32,
@@ -28,6 +35,62 @@ pub fn load(id: &str, size: u32) -> Result<Vec<u8>> {
         let px = pixels(bitmap, size);
         let _ = DeleteObject(HGDIOBJ(bitmap.0));
         px
+    }
+}
+
+/// The picture the user chose: premultiplied, like what `load` gives.
+fn from_file(path: &std::path::Path, size: u32) -> Option<Vec<u8>> {
+    let text = path.to_str()?;
+    let lower = text.to_lowercase();
+    if lower.ends_with(".ico") || lower.ends_with(".exe") {
+        let mut img = sized(&square(&extract(text)?), size as usize);
+        premultiply(&mut img);
+        return Some(img.px);
+    }
+    unsafe {
+        let f: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let frame = f
+            .CreateDecoderFromFilename(
+                WideStr::new(text).pcwstr(),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )
+            .ok()?
+            .GetFrame(0)
+            .ok()?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        let m = w.max(h).max(1);
+        // Kept in its shape, in the middle of the square.
+        let (to_w, to_h) = ((w * size / m).max(1), (h * size / m).max(1));
+        let scaled = f.CreateBitmapScaler().ok()?;
+        scaled
+            .Initialize(&frame, to_w, to_h, WICBitmapInterpolationModeFant)
+            .ok()?;
+        let out = f.CreateFormatConverter().ok()?;
+        out.Initialize(
+            &scaled,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )
+        .ok()?;
+        let mut inner = vec![0u8; (to_w * to_h * 4) as usize];
+        out.CopyPixels(std::ptr::null(), to_w * 4, &mut inner)
+            .ok()?;
+        let mut px = vec![0u8; (size * size * 4) as usize];
+        let (left, top) = ((size - to_w) / 2, (size - to_h) / 2);
+        let len = (to_w * 4) as usize;
+        for y in 0..to_h {
+            let at = (((y + top) * size + left) * 4) as usize;
+            let from = (y * to_w * 4) as usize;
+            px[at..at + len].copy_from_slice(&inner[from..from + len]);
+        }
+        Some(px)
     }
 }
 
@@ -52,6 +115,104 @@ fn pixels(bitmap: windows::Win32::Graphics::Gdi::HBITMAP, size: u32) -> Result<V
         out.CopyPixels(std::ptr::null(), size * 4, &mut px)?;
         Ok(px)
     }
+}
+
+/// Some shortcuts give the Start menu only a 48 px icon, in the middle of an empty picture, while
+/// the program holds a much bigger one (Cloudflare: 192 px). Then the icon is taken from the
+/// program, if it is the same drawing: a shortcut of a launcher points at the launcher, whose
+/// icon is another one. `img` has straight pixels, and so has what comes back.
+pub fn sharper(img: Image, id: &str) -> Image {
+    let s = img.w;
+    let small = opaque_box(&img).filter(|&(_, _, w, h)| w.max(h) * 2 < s);
+    let Some((x0, y0, w, h)) = small else {
+        return img;
+    };
+    let Some(big) = crate::menu::source_of(id).and_then(|p| extract(&p)) else {
+        return img;
+    };
+    let Some((bx, by, bw, bh)) = opaque_box(&big) else {
+        return img;
+    };
+    let big = square(&cut(&big, bx, by, bw, bh));
+    if bw.max(bh) <= w.max(h) || !alike(&square(&cut(&img, x0, y0, w, h)), &big) {
+        return img;
+    }
+    // Back into a picture of the same size, clear of the edge (which the finishing wipes).
+    let side = s - 2 * (s / 40 + 2);
+    let inner = sized(&big, side);
+    let mut out = Image {
+        w: s,
+        h: s,
+        px: vec![0; s * s * 4],
+    };
+    let off = (s - side) / 2;
+    for y in 0..side {
+        let to = ((y + off) * s + off) * 4;
+        out.px[to..to + side * 4].copy_from_slice(&inner.px[y * side * 4..(y + 1) * side * 4]);
+    }
+    out
+}
+
+/// The first icon of a program, as big as the file has it (up to 256 px).
+fn extract(path: &str) -> Option<Image> {
+    let mut name = [0u16; 260];
+    let wide: Vec<u16> = path.encode_utf16().collect();
+    if wide.len() >= name.len() {
+        return None;
+    }
+    name[..wide.len()].copy_from_slice(&wide);
+    let mut icons = [HICON::default()];
+    unsafe {
+        let n = PrivateExtractIconsW(&name, 0, 256, 256, Some(&mut icons), None, 0);
+        if n == 0 || n == u32::MAX || icons[0].is_invalid() {
+            return None;
+        }
+        let img = icon_pixels(icons[0]);
+        let _ = DestroyIcon(icons[0]);
+        img
+    }
+}
+
+/// The picture in the middle of a square.
+fn square(img: &Image) -> Image {
+    let m = img.w.max(img.h);
+    let mut out = Image {
+        w: m,
+        h: m,
+        px: vec![0; m * m * 4],
+    };
+    for y in 0..img.h {
+        let to = ((y + (m - img.h) / 2) * m + (m - img.w) / 2) * 4;
+        out.px[to..to + img.w * 4].copy_from_slice(&img.px[y * img.w * 4..(y + 1) * img.w * 4]);
+    }
+    out
+}
+
+/// A square picture at another size.
+fn sized(img: &Image, side: usize) -> Image {
+    if side <= img.w {
+        resize(img, side)
+    } else {
+        enlarge(img, side, side)
+    }
+}
+
+/// Are two square pictures the same drawing? Compared small, colour times opacity.
+fn alike(a: &Image, b: &Image) -> bool {
+    let (a, b) = (sized(a, 24), sized(b, 24));
+    let shown = |px: &[u8], k: usize| px[k] as u32 * if k == 3 { 255 } else { px[3] as u32 } / 255;
+    let total: u32 =
+        a.px.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.px.as_chunks::<4>().0)
+            .map(|(p, q)| {
+                (0..4)
+                    .map(|k| shown(p, k).abs_diff(shown(q, k)))
+                    .sum::<u32>()
+            })
+            .sum();
+    total / (24 * 24 * 4) < 30
 }
 
 /// The icon as the Launchpad shows it: always the same rounded square, with the same corners
@@ -575,6 +736,23 @@ mod tests {
     #[test]
     fn a_plain_tile_has_no_frame() {
         assert_eq!(frame_margin(&flat(120, [30, 30, 160, 255])), 0);
+    }
+
+    #[test]
+    fn only_the_same_drawing_replaces_a_small_icon() {
+        let flat = |side: usize, c: [u8; 4]| Image {
+            w: side,
+            h: side,
+            px: c.repeat(side * side),
+        };
+        assert!(alike(
+            &flat(48, [200, 90, 20, 255]),
+            &flat(192, [200, 90, 20, 255])
+        ));
+        assert!(!alike(
+            &flat(48, [200, 90, 20, 255]),
+            &flat(192, [20, 90, 200, 255])
+        ));
     }
 
     #[test]

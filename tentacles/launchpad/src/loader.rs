@@ -45,7 +45,7 @@ fn work() -> &'static Work {
     })
 }
 
-const STYLE: &str = "v3";
+const STYLE: &str = "v4";
 
 fn folder() -> PathBuf {
     // The files carry `STYLE` in the name: when the way icons are finished changes the number goes
@@ -60,6 +60,26 @@ fn file(id: &str, size: usize) -> PathBuf {
         h = (h ^ b as u64).wrapping_mul(0x100000001b3);
     }
     folder().join(format!("{STYLE}-{size}-{h:016x}.bin"))
+}
+
+/// Throws away what is kept of the icon of `id`, in every size: it changed.
+pub fn discard(id: &str) {
+    let name = file(id, 0);
+    let Some(tail) = name
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.rsplit_once('-'))
+        .map(|(_, tail)| tail.to_string())
+    else {
+        return;
+    };
+    if let Ok(dir) = std::fs::read_dir(folder()) {
+        for f in dir.flatten() {
+            if f.file_name().to_string_lossy().ends_with(&tail) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+    }
 }
 
 /// The icon as it is kept: from the file if there is one, else made (and kept).
@@ -92,7 +112,9 @@ fn make(id: &str, size: usize) -> Option<Image> {
             }
         }
     }
-    let mut img = icon::finish(img);
+    // A picture the user chose is taken as it is.
+    let chosen = crate::custom::icon_of(id).is_some();
+    let mut img = icon::finish(if chosen { img } else { icon::sharper(img, id) });
     premultiply(&mut img);
     if std::fs::create_dir_all(folder()).is_ok() {
         let tmp = path.with_extension("tmp");

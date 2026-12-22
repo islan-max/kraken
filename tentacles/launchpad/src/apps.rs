@@ -42,7 +42,19 @@ pub fn cache_path() -> PathBuf {
 pub fn installed() -> Vec<App> {
     let hidden = crate::menu::hidden();
     let mut apps = all();
+    apps.extend(
+        crate::custom::shortcuts()
+            .into_iter()
+            .map(|(name, id)| App::new(name, id)),
+    );
     apps.retain(|a| !hidden.contains(&a.id));
+    let names = crate::custom::names();
+    for a in &mut apps {
+        if let Some(n) = names.get(&a.id) {
+            *a = App::new(n.clone(), std::mem::take(&mut a.id));
+        }
+    }
+    apps.sort_by(|a, b| a.lower.cmp(&b.lower));
     apps
 }
 

@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.2 (2026-12-21)
+
+### Interno
+- A leitura dos pixels de um ícone ficou disponível para o Launchpad.
+
 ## 1.6.1 (2026-12-21)
 
 ### Corrigido

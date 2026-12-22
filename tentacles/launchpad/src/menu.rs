@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use kraken_core::win::{WideStr, from_wide};
 use kraken_core::{config, error, log};
 use kraken_dock::actions;
+
+use crate::custom;
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
@@ -31,38 +33,49 @@ use windows::core::{GUID, Interface, PCWSTR, w};
 pub enum Item {
     Open,
     Admin,
-    Location,
-    CopyPath,
     Pin,
     Unpin,
+    Location,
+    CopyPath,
+    Edit,
     Arrange,
     Hide,
     Uninstall,
+    // Behind "Editar".
+    ChangeIcon,
+    Rename,
+    Original,
+    // On the empty part of the screen.
+    AddShortcut,
+    SortByName,
+    FindNew,
 }
 
+/// The squares behind "Editar".
+pub const EDIT: [Item; 3] = [Item::ChangeIcon, Item::Rename, Item::Original];
+/// The squares of the empty part of the screen.
+pub const EMPTY: [Item; 3] = [Item::AddShortcut, Item::SortByName, Item::FindNew];
+
 impl Item {
+    /// The name under the symbol.
     pub fn label(self) -> &'static str {
         match self {
             Item::Open => "Abrir",
-            Item::Admin => "Abrir como administrador",
-            Item::Location => "Abrir local do arquivo",
-            Item::CopyPath => "Copiar caminho",
-            Item::Pin => "Fixar na barra de tarefas",
-            Item::Unpin => "Tirar da barra de tarefas",
-            Item::Arrange => "Reorganizar os apps",
-            Item::Hide => "Esconder da lista",
-            Item::Uninstall => "Desinstalar",
-        }
-    }
-
-    /// The name under the symbol, for the ones that are a square on top of the menu.
-    pub fn short(self) -> &'static str {
-        match self {
-            Item::Open => "Abrir",
             Item::Admin => "Admin",
+            Item::Pin => "Fixar",
+            Item::Unpin => "Soltar",
             Item::Location => "Local",
             Item::CopyPath => "Copiar",
-            other => other.label(),
+            Item::Edit => "Editar",
+            Item::Arrange => "Mover",
+            Item::Hide => "Esconder",
+            Item::Uninstall => "Remover",
+            Item::ChangeIcon => "Trocar ícone",
+            Item::Rename => "Renomear",
+            Item::Original => "Original",
+            Item::AddShortcut => "Adicionar",
+            Item::SortByName => "Por nome",
+            Item::FindNew => "Achar novos",
         }
     }
 
@@ -71,22 +84,21 @@ impl Item {
         match self {
             Item::Open => '\u{E8A7}',
             Item::Admin => '\u{EA18}',
-            Item::Location => '\u{E838}',
-            Item::CopyPath => '\u{E8C8}',
             Item::Pin => '\u{E718}',
             Item::Unpin => '\u{E77A}',
-            Item::Arrange => '\u{E70F}',
+            Item::Location => '\u{E838}',
+            Item::CopyPath => '\u{E8C8}',
+            Item::Edit => '\u{E70F}',
+            Item::Arrange => '\u{E7C2}',
             Item::Hide => '\u{ED1A}',
             Item::Uninstall => '\u{E74D}',
+            Item::ChangeIcon => '\u{E91B}',
+            Item::Rename => '\u{E8AC}',
+            Item::Original => '\u{E72C}',
+            Item::AddShortcut => '\u{E710}',
+            Item::SortByName => '\u{E8CB}',
+            Item::FindNew => '\u{E721}',
         }
-    }
-
-    /// The quick ones go side by side on top; the rest is a list.
-    pub fn quick(self) -> bool {
-        matches!(
-            self,
-            Item::Open | Item::Admin | Item::Location | Item::CopyPath | Item::Pin | Item::Unpin
-        )
     }
 
     /// What cannot be undone by the user in a click.
@@ -95,21 +107,22 @@ impl Item {
     }
 }
 
-/// The items for an app, the quick ones first. Where the file is (apps of the Store have none)
-/// is asked of Windows.
+/// The items for an app. Where the file is (apps of the Store have none) is asked of Windows.
 pub fn items_for(id: &str) -> Vec<Item> {
     let mut items = vec![Item::Open, Item::Admin];
     let path = path_of(id);
+    if let Some(exe) = path.as_deref().and_then(program_of) {
+        items.push(if pinned(&exe) { Item::Unpin } else { Item::Pin });
+    }
     if path.is_some() {
         items.push(Item::Location);
         items.push(Item::CopyPath);
     }
-    if let Some(exe) = path.as_deref().and_then(program_of) {
-        items.push(if pinned(&exe) { Item::Unpin } else { Item::Pin });
+    items.extend([Item::Edit, Item::Arrange, Item::Hide]);
+    // An added shortcut is not an installed program: hiding it takes it away.
+    if !custom::is_shortcut(id) {
+        items.push(Item::Uninstall);
     }
-    items.push(Item::Arrange);
-    items.push(Item::Hide);
-    items.push(Item::Uninstall);
     items
 }
 
@@ -117,7 +130,10 @@ pub fn items_for(id: &str) -> Vec<Item> {
 /// failing that, the program the item points to (programs that are not in the Start menu as a
 /// file); failing that, the folder of the package (apps of the Store).
 pub fn path_of(id: &str) -> Option<PathBuf> {
-    let name = WideStr::new(&format!(r"shell:AppsFolder\{id}"));
+    if custom::is_shortcut(id) {
+        return Some(PathBuf::from(id));
+    }
+    let name = WideStr::new(&custom::parsing_name(id));
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(name.pcwstr(), None).ok()?;
         if let Ok(p) = item.GetDisplayName(SIGDN_FILESYSPATH) {
@@ -152,6 +168,11 @@ pub fn path_of(id: &str) -> Option<PathBuf> {
     }
 }
 
+/// The program behind an app, if it has one: where a bigger icon may be.
+pub fn source_of(id: &str) -> Option<String> {
+    path_of(id).as_deref().and_then(program_of)
+}
+
 /// The program a shortcut points to (or the program itself).
 fn program_of(path: &std::path::Path) -> Option<String> {
     let text = path.to_string_lossy().into_owned();
@@ -177,7 +198,7 @@ fn program_of(path: &std::path::Path) -> Option<String> {
 
 /// Runs the item. True if the Launchpad should close.
 pub fn run(item: Item, id: &str) -> bool {
-    let target = format!(r"shell:AppsFolder\{id}");
+    let target = custom::parsing_name(id);
     match item {
         Item::Open => actions::ask_explorer(&target),
         Item::Admin => {
@@ -221,8 +242,8 @@ pub fn run(item: Item, id: &str) -> bool {
         // The list of programs of the Settings: from there Windows does the rest, with its own
         // confirmation.
         Item::Uninstall => actions::ask_explorer("ms-settings:appsfeatures"),
-        // These two change the Launchpad itself: `lib.rs` does them.
-        Item::Arrange | Item::Hide => return false,
+        // The others change the Launchpad itself: `lib.rs` does them.
+        _ => return false,
     }
     true
 }

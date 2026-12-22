@@ -81,7 +81,7 @@ fn from_list(list: i32, index: i32) -> Option<Image> {
 }
 
 /// Reads the colour bitmap of an icon. Icons without an alpha channel get it from the mask.
-fn icon_pixels(icon: HICON) -> Option<Image> {
+pub fn icon_pixels(icon: HICON) -> Option<Image> {
     unsafe {
         let mut ii = ICONINFO::default();
         GetIconInfo(icon, &mut ii).ok()?;
