@@ -45,9 +45,12 @@ fn work() -> &'static Work {
     })
 }
 
+const STYLE: &str = "v3";
+
 fn folder() -> PathBuf {
-    // The number goes up when the way icons are finished changes: the old files are not used.
-    kraken_core::log::data_dir().join("icones-2")
+    // The files carry `STYLE` in the name: when the way icons are finished changes the number goes
+    // up, and the files of the old way are not used (and are deleted).
+    kraken_core::log::data_dir().join("icones")
 }
 
 fn file(id: &str, size: usize) -> PathBuf {
@@ -56,7 +59,7 @@ fn file(id: &str, size: usize) -> PathBuf {
     for b in id.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100000001b3);
     }
-    folder().join(format!("{size}-{h:016x}.bin"))
+    folder().join(format!("{STYLE}-{size}-{h:016x}.bin"))
 }
 
 /// The icon as it is kept: from the file if there is one, else made (and kept).
@@ -178,15 +181,16 @@ pub fn warm(size: usize) {
             // Kraken is starting: the desktop comes first.
             std::thread::sleep(Duration::from_secs(25));
             thread_start();
-            // The folder of the first way of finishing icons is not used any more.
-            let _ = std::fs::remove_dir_all(kraken_core::log::data_dir().join("icones"));
+            // A folder of an older version of this change is not used any more.
+            let _ = std::fs::remove_dir_all(kraken_core::log::data_dir().join("icones-2"));
             // Files that are no longer believed go away.
             if let Ok(dir) = std::fs::read_dir(folder()) {
                 for f in dir.flatten() {
+                    let other_style = !f.file_name().to_string_lossy().starts_with(STYLE);
                     let old = f.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
                         SystemTime::now().duration_since(t).unwrap_or_default() > STALE
                     });
-                    if old {
+                    if old || other_style {
                         let _ = std::fs::remove_file(f.path());
                     }
                 }

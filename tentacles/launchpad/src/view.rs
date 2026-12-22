@@ -682,49 +682,30 @@ impl Canvas {
         );
         self.round(shade, r + 2.0 * s, [0, 0, 0], 0.22)?;
         let disc = rect(c.0 - r, c.1 - r, 2.0 * r, 2.0 * r);
-        self.round(disc, r, [44, 44, 50], 0.94)?;
-        self.rim(disc, r, 0.5)?;
-        let brush = solid(&self.ctx, WHITE, 0.96)?;
-        let arm = 4.4 * s;
-        let thick = 2.3 * s;
-        unsafe {
-            for (dx, dy) in [(1.0f32, 1.0f32), (1.0, -1.0)] {
-                self.ctx.DrawLine(
-                    Vector2 {
-                        x: c.0 - arm * dx,
-                        y: c.1 - arm * dy,
-                    },
-                    Vector2 {
-                        x: c.0 + arm * dx,
-                        y: c.1 + arm * dy,
-                    },
-                    &brush,
-                    thick,
-                    None,
-                );
-            }
-        }
-        // Round ends.
-        for (dx, dy) in [(1.0f32, 1.0f32), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
-            self.round(
-                rect(
-                    c.0 + arm * dx - thick / 2.0,
-                    c.1 + arm * dy - thick / 2.0,
-                    thick,
-                    thick,
-                ),
-                thick / 2.0,
-                WHITE,
-                0.96,
-            )?;
-        }
+        self.round(disc, r, [48, 59, 255], 1.0)?;
+        self.rim(disc, r, 0.35)?;
+        // The minus of the iPhone: a short white bar with round ends.
+        let arm = 4.6 * s;
+        let thick = 2.6 * s;
+        self.round(
+            rect(c.0 - arm, c.1 - thick / 2.0, 2.0 * arm, thick),
+            thick / 2.0,
+            WHITE,
+            1.0,
+        )?;
         Ok(())
     }
 
     /// The line around the app in focus, close to its icon. It slides from the app it leaves
     /// to the one it reaches.
     fn highlight(&mut self, l: &Layout, v: &View, page: usize) -> Result<()> {
-        if v.folder.is_some() || v.jiggle.is_some() || v.menu.is_some() || v.drag.is_some() {
+        // Nothing found: nothing is in focus.
+        if v.tiles.is_empty()
+            || v.folder.is_some()
+            || v.jiggle.is_some()
+            || v.menu.is_some()
+            || v.drag.is_some()
+        {
             return Ok(());
         }
         let per = l.per_page();
@@ -953,34 +934,44 @@ impl Canvas {
                 }
             }
         }
-        let (pad, icon_w, gap) = (18.0 * s, 2.0 * lens + 4.5 * s, 10.0 * s);
+        let typing = !v.query.is_empty();
+        // The magnifier goes away with the hint when typing begins.
+        let (pad, icon_w, gap) = if typing {
+            (18.0 * s, 0.0, 0.0)
+        } else {
+            (18.0 * s, 2.0 * lens + 4.5 * s, 10.0 * s)
+        };
         let room = field.right - field.left - 2.0 * pad - icon_w - gap;
         let text_w = text_w.min(room);
         let group = icon_w + gap + text_w;
         let start = (field.left + (field.right - field.left - group) / 2.0).max(field.left + pad);
         let (cx, cy) = (start + lens, mid - 1.5 * s);
         unsafe {
-            let brush = solid(&self.ctx, WHITE, LINE + 0.18)?;
-            let ring = D2D1_ELLIPSE {
-                point: Vector2 { x: cx, y: cy },
-                radiusX: lens,
-                radiusY: lens,
-            };
-            self.ctx.DrawEllipse(&ring, &brush, 1.7 * s, None);
-            let handle = lens * 0.72;
-            self.ctx.DrawLine(
-                Vector2 {
-                    x: cx + handle,
-                    y: cy + handle,
-                },
-                Vector2 {
-                    x: cx + lens + 4.5 * s,
-                    y: cy + lens + 4.5 * s,
-                },
-                &brush,
-                1.9 * s,
-                None,
-            );
+            if typing {
+                // No magnifier.
+            } else {
+                let brush = solid(&self.ctx, WHITE, LINE + 0.18)?;
+                let ring = D2D1_ELLIPSE {
+                    point: Vector2 { x: cx, y: cy },
+                    radiusX: lens,
+                    radiusY: lens,
+                };
+                self.ctx.DrawEllipse(&ring, &brush, 1.7 * s, None);
+                let handle = lens * 0.72;
+                self.ctx.DrawLine(
+                    Vector2 {
+                        x: cx + handle,
+                        y: cy + handle,
+                    },
+                    Vector2 {
+                        x: cx + lens + 4.5 * s,
+                        y: cy + lens + 4.5 * s,
+                    },
+                    &brush,
+                    1.9 * s,
+                    None,
+                );
+            }
         }
         let text = rect(
             start + icon_w + gap,

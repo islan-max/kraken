@@ -5,11 +5,14 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Parte | Versão | Histórico |
 | --- | --- | --- |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
-| Launchpad | 0.9.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
+| Launchpad | 0.9.1 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.9.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.6.1 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.5.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.25.1-alpha (2026-12-21)
+- Launchpad 0.9.1: placa dos ícones opaca com degradê da cor do ícone (como no MyDockFinder), brilho da borda da placa pela metade, abrir e fechar com o mesmo tempo, botão de remover vermelho com "−" (como no iPhone), a lupa some junto com o texto ao digitar, sem bolha de seleção quando a pesquisa não acha nada, pasta de ícones volta a se chamar `icones`.
 
 ## 0.25.0-alpha (2026-12-21)
 - Launchpad 0.9.0: placas de vidro translúcidas e sombras nos ícones (estilo MyDockFinder), abrir e fechar com zoom e fade no centro da tela, botão de remover redondo com ×, menu do botão direito com o visual da barra de tarefas e símbolos em duas cores, caminho do app encontrado também para programas fora da Loja, campo de pesquisa mais escuro.

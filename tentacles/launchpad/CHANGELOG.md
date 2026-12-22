@@ -2,6 +2,16 @@
 
 O Launchpad tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.9.1 (2026-12-21)
+
+### Corrigido
+- A placa dos ícones deixa de ser translúcida: é um degradê opaco da cor do ícone, e o brilho da borda caiu pela metade.
+- Abrir e fechar levam o mesmo tempo e a mesma curva.
+- O botão de remover do modo editar é vermelho, com "−", como o do iPhone.
+- A lupa some junto com a palavra "Pesquisar" quando se digita; sem resultado, nenhuma bolha de seleção fica na tela.
+- A pasta de ícones volta a se chamar `icones` (o estilo vai no nome dos arquivos; os de estilos antigos são apagados).
+- O fim da tecla Windows manda o sinalizador de tecla estendida, como o FluidWin faz (ainda não verificado com teclado de verdade).
+
 ## 0.9.0 (2026-12-21)
 
 ### Novo

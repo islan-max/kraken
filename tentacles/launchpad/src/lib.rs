@@ -162,7 +162,7 @@ const TIMER_HOLD: usize = 5;
 const HOLD_MS: u32 = 550;
 /// The picture comes in over this long, drawn by the card; the timer only runs meanwhile.
 const TIMER_FADE: usize = 2;
-const FADE_MS: f32 = 260.0;
+const FADE_MS: f32 = 190.0;
 /// Going out is quicker than coming in.
 const CLOSE_MS: f32 = 190.0;
 /// How much bigger the picture is when it is not there (it shrinks to its size coming in and
@@ -388,7 +388,8 @@ fn release_masked(win: u16) -> bool {
     let keys = [
         key(MASK, Default::default()),
         key(MASK, KEYEVENTF_KEYUP),
-        key(win, KEYEVENTF_KEYUP),
+        // The Windows keys are "extended" keys: FluidWin sends the release with the flag too.
+        key(win, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY),
     ];
     let sent = unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
     sent == keys.len() as u32
@@ -583,7 +584,7 @@ impl Open {
 
     /// How far the picture has come in (0 to 1) and shown so.
     fn fade(&self, t: f32) {
-        let ease = 1.0 - (1.0 - t).powi(3);
+        let ease = 1.0 - (1.0 - t).powi(2);
         self.zoom(ease);
     }
 

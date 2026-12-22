@@ -375,9 +375,11 @@ fn plated(img: &Image, p: usize) -> Image {
                 continue;
             }
             let px = &mut out[(y * p + x) * 4..][..4];
-            over(px, [0.0; 3], 0.30 * m);
-            over(px, base, (0.30 - 0.14 * t) * m);
-            over(px, [255.0; 3], 0.06 * (1.0 - t) * m);
+            // Not see-through: a gradient of the icon colour, lighter at the top and darker at the
+            // bottom, as in the MyDockFinder.
+            let k = 0.82 - 0.42 * t;
+            over(px, [base[0] * k, base[1] * k, base[2] * k], 0.97 * m);
+            over(px, [255.0; 3], 0.05 * (1.0 - t) * m);
             // The edge inside: where the shape is solid but a little in, it is not.
             let inner = if x >= edge && y >= edge && p > 2 * edge {
                 corner(p - 2 * edge, x - edge, y - edge) as f32 / 255.0
@@ -385,7 +387,7 @@ fn plated(img: &Image, p: usize) -> Image {
                 0.0
             };
             let rim = (m - inner).max(0.0);
-            over(px, [255.0; 3], rim * (0.20 - 0.12 * t));
+            over(px, [255.0; 3], rim * (0.10 - 0.06 * t));
         }
     }
     // The icon, big, in the middle, with its shadow.
