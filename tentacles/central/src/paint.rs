@@ -2,6 +2,7 @@
 //! multiplied by the scale of the screen.
 
 use kraken_core::win::WideStr;
+use kraken_dock::glass::{LINE_DARK, SHEET_DARK, SHEET_EDGE, WINDOW_DARK, WINDOW_DARK_SOLID};
 use kraken_dock::gpu::{self, WindowTarget, color, rect, solid, upload};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
@@ -36,16 +37,12 @@ const DOT: f32 = 4.0;
 /// How much the shadow picture is shrunk before it is made (the card stretches it back).
 const SHADOW_SHRINK: f32 = 4.0;
 
-/// #17181a over the glass; the plan's panel is 92% of it.
-const VEIL: [u8; 3] = [0x17, 0x18, 0x1a];
-const VEIL_ALPHA: f32 = 0.92;
 /// The tiles are white at 6%, the round part of a button 9%, the filled part of a bar 17%.
 const AREA_ALPHA: f32 = 16.0 / 255.0;
 const ROUND_ALPHA: f32 = 23.0 / 255.0;
 const FILL_ALPHA: f32 = 43.0 / 255.0;
 const HOVER_ALPHA: f32 = 18.0 / 255.0;
 const SWITCH_OFF: f32 = 38.0 / 255.0;
-const RIM_ALPHA: f32 = 29.0 / 255.0;
 const INK: [u8; 3] = [0xf1, 0xf1, 0xf2];
 const DIM: [u8; 3] = [0xb6, 0xb9, 0xbc];
 /// What is written on the accent colour.
@@ -95,6 +92,18 @@ impl Layout {
 
     /// Controls, notifications and calendar: the first takes what it needs; with `alone` it
     /// takes all and the other two are hidden.
+    /// The sheet inside the panel and its corners: the same curve, `SHEET_EDGE` further in.
+    pub fn sheet(&self) -> (Rect, f32) {
+        let (p, edge) = (&self.panel, (SHEET_EDGE * self.u).round());
+        let sheet = Rect {
+            x: p.x + edge,
+            y: p.y + edge,
+            w: p.w - 2.0 * edge,
+            h: p.h - 2.0 * edge,
+        };
+        (sheet, p.radius - edge)
+    }
+
     pub fn areas(&self, controls: f32, alone: bool, calendar: bool) -> [Rect; 3] {
         let u = self.u;
         let p = &self.panel;
@@ -165,6 +174,11 @@ impl Layout {
             },
         ]
     }
+}
+
+fn rgb(hex: u32) -> [u8; 3] {
+    let [_, r, g, b] = hex.to_be_bytes();
+    [r, g, b]
 }
 
 fn rounded(r: &Rect, radius: f32) -> D2D1_ROUNDED_RECT {
@@ -292,14 +306,20 @@ pub fn draw(
         );
         let p = &l.panel;
         gpu::erase(ctx, rect(p.x, p.y, p.w, p.h), p.radius)?;
-        let veil = if glass { VEIL_ALPHA } else { 1.0 };
         let whole = Rect {
             x: p.x,
             y: p.y,
             w: p.w,
             h: p.h,
         };
-        ctx.FillRoundedRectangle(&rounded(&whole, p.radius), &solid(ctx, VEIL, veil)?);
+        // The same glass as the settings: a veil over the window and a sheet inside it.
+        let window = if glass {
+            WINDOW_DARK.0
+        } else {
+            WINDOW_DARK_SOLID
+        };
+        let veil = if glass { WINDOW_DARK.1 } else { 1.0 };
+        ctx.FillRoundedRectangle(&rounded(&whole, p.radius), &solid(ctx, rgb(window), veil)?);
         let line = u.round().max(1.0);
         let half = line / 2.0;
         let edge = Rect {
@@ -310,7 +330,19 @@ pub fn draw(
         };
         ctx.DrawRoundedRectangle(
             &rounded(&edge, p.radius - half),
-            &solid(ctx, [255, 255, 255], RIM_ALPHA)?,
+            &solid(ctx, rgb(LINE_DARK.0), LINE_DARK.1)?,
+            line,
+            None,
+        );
+        let (sheet, round) = l.sheet();
+        let veil = if glass { SHEET_DARK.1 } else { 1.0 };
+        ctx.FillRoundedRectangle(
+            &rounded(&sheet, round),
+            &solid(ctx, rgb(SHEET_DARK.0), veil)?,
+        );
+        ctx.DrawRoundedRectangle(
+            &rounded(&sheet, round),
+            &solid(ctx, rgb(LINE_DARK.0), LINE_DARK.1)?,
             line,
             None,
         );

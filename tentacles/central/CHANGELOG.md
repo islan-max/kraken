@@ -2,6 +2,11 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.8.0 (2026-12-23)
+
+### Mudado
+- O painel usa o mesmo vidro vivo das configurações: um véu mais fino na janela e uma folha por dentro, com o desfoque mais forte. Antes ele era quase todo opaco.
+
 ## 0.7.1 (2026-12-22)
 
 ### Mudado

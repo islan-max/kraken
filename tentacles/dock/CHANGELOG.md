@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.11 (2026-12-23)
+
+### Interno
+- As cores e medidas do vidro de janela inteira ficam em `glass`, para as configurações e a Central usarem as mesmas.
+
 ## 1.6.10 (2026-12-22)
 
 ### Mudado

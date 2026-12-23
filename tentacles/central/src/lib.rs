@@ -24,7 +24,7 @@ use std::time::Instant;
 use kraken_core::config::Config;
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
-use kraken_dock::glass::{Composer, Glass};
+use kraken_dock::glass::{Composer, Glass, Inner};
 use kraken_dock::gpu::{self, Gpu, WindowTarget};
 use ui::{Act, Item, Page};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -87,7 +87,8 @@ struct Open {
     hwnd: HWND,
     win: WindowTarget,
     ctx: ID2D1DeviceContext,
-    glass: Option<Glass>,
+    /// The glass of the panel and the one of the sheet inside it.
+    glass: Option<(Glass, Inner)>,
     /// Pixels of the window, panel inside it.
     layout: paint::Layout,
     _mouse: MouseHook,
@@ -413,7 +414,7 @@ fn step() {
         if let Some(o) = &st.open {
             let away = (1.0 - eased) * o.layout.slide;
             o.win.place_at(1.0, away.round(), 0.0);
-            if let Some(g) = &o.glass {
+            if let Some((g, _)) = &o.glass {
                 let p = &o.layout.panel;
                 let _ = g.place(p.x + away.round(), p.y, p.w, p.h, p.radius);
             }
@@ -552,14 +553,19 @@ fn open_window(
         let win = WindowTarget::new(gpu, hwnd, w as u32, h as u32)?;
         let glass = composer.and_then(|c| {
             Glass::with(c, hwnd, kraken_dock::glass::CALM)
+                .and_then(|g| Ok((g.inner(c)?, g)))
                 .inspect_err(|e| info!("central: sem vidro ({e})"))
                 .ok()
+                .map(|(inner, g)| (g, inner))
         });
         // Out of the screen until the first step says otherwise.
         win.place_at(1.0, layout.slide, 0.0);
-        if let Some(g) = &glass {
+        if let Some((g, inner)) = &glass {
             let p = &layout.panel;
             let _ = g.place(p.x + layout.slide, p.y, p.w, p.h, p.radius);
+            // Inside the panel's glass: it slides along with it.
+            let (s, round) = layout.sheet();
+            let _ = inner.place(s.x - p.x, s.y - p.y, s.w, s.h, round);
         }
         // Ask Windows now: what the controls show comes from the system, not from memory.
         let sound = sound::Sound::open(control);

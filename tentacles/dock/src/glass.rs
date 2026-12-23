@@ -35,6 +35,16 @@ pub const CALM: f32 = 1.25;
 /// How much the second layer blurs what the first one already did.
 const DEEPER: f32 = 24.0;
 
+/// The look of a whole window of glass, dark theme: a veil over the window, a sheet over it with
+/// the glass blurred once more, and the line around both. The settings and the Central use it.
+/// Colour and alpha; without glass the veils cover everything.
+pub const WINDOW_DARK: (u32, f32) = (0x0B0B0D, 0.82);
+pub const WINDOW_DARK_SOLID: u32 = 0x1B1B1D;
+pub const SHEET_DARK: (u32, f32) = (0x000000, 0.32);
+pub const LINE_DARK: (u32, f32) = (0xFFFFFF, 0.1);
+/// How far inside the window the sheet starts, at 100% scale.
+pub const SHEET_EDGE: f32 = 8.0;
+
 /// What the effect reads. The compositor keeps its address without holding it, so it has to
 /// live as long as the effect.
 struct Source(IGraphicsEffectSource);
