@@ -2,6 +2,12 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.8.1 (2026-12-23)
+
+### Mudado
+- O vidro das configurações aparece em volta e entre as seções. A parte escura, com o desfoque mais forte, fica só dentro de cada uma: Controles, Notificações e Calendário.
+- Os controles ganharam uma seção própria, como as outras duas.
+
 ## 0.8.0 (2026-12-23)
 
 ### Mudado

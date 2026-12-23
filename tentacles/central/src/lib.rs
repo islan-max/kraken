@@ -87,8 +87,8 @@ struct Open {
     hwnd: HWND,
     win: WindowTarget,
     ctx: ID2D1DeviceContext,
-    /// The glass of the panel and the one of the sheet inside it.
-    glass: Option<(Glass, Inner)>,
+    /// The glass of the panel and the one of each section.
+    glass: Option<(Glass, [Inner; 3])>,
     /// Pixels of the window, panel inside it.
     layout: paint::Layout,
     _mouse: MouseHook,
@@ -448,7 +448,21 @@ fn draw_open(o: &mut Open, m: &mut ui::Model) -> windows::core::Result<()> {
     let areas = o
         .layout
         .areas(ui::main_height(m, u).ceil(), alone, calendar);
-    o.items = ui::items(m, areas[0], u);
+    if let Some((_, sections)) = &o.glass {
+        // Inside the panel's glass: they slide along with it.
+        let p = &o.layout.panel;
+        for (s, a) in sections.iter().zip(&areas) {
+            let _ = s.place(a.x - p.x, a.y - p.y, a.w, a.h, paint::AREA_RADIUS * u);
+        }
+    }
+    let pad = (paint::SECTION_PAD * u).round();
+    let inside = ui::Rect {
+        x: areas[0].x + pad,
+        y: areas[0].y + pad,
+        w: areas[0].w - 2.0 * pad,
+        h: areas[0].h - 2.0 * pad,
+    };
+    o.items = ui::items(m, inside, u);
     if !alone {
         let (more, max) = ui::note_items(m, areas[1], u);
         o.scroll_max = max;
@@ -553,19 +567,16 @@ fn open_window(
         let win = WindowTarget::new(gpu, hwnd, w as u32, h as u32)?;
         let glass = composer.and_then(|c| {
             Glass::with(c, hwnd, kraken_dock::glass::CALM)
-                .and_then(|g| Ok((g.inner(c)?, g)))
+                .and_then(|g| Ok(([g.inner(c)?, g.inner(c)?, g.inner(c)?], g)))
                 .inspect_err(|e| info!("central: sem vidro ({e})"))
                 .ok()
-                .map(|(inner, g)| (g, inner))
+                .map(|(sections, g)| (g, sections))
         });
         // Out of the screen until the first step says otherwise.
         win.place_at(1.0, layout.slide, 0.0);
-        if let Some((g, inner)) = &glass {
+        if let Some((g, _)) = &glass {
             let p = &layout.panel;
             let _ = g.place(p.x + layout.slide, p.y, p.w, p.h, p.radius);
-            // Inside the panel's glass: it slides along with it.
-            let (s, round) = layout.sheet();
-            let _ = inner.place(s.x - p.x, s.y - p.y, s.w, s.h, round);
         }
         // Ask Windows now: what the controls show comes from the system, not from memory.
         let sound = sound::Sound::open(control);

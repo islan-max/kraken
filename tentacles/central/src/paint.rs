@@ -26,9 +26,10 @@ use crate::{MARGIN, WIDTH};
 
 const RADIUS: f32 = 25.0;
 const PAD: f32 = 14.0;
-const GAP: f32 = 10.0;
+/// From the edge of a section to the controls in it.
+pub const SECTION_PAD: f32 = 10.0;
 /// The areas inside, like the tiles of the plan.
-const AREA_RADIUS: f32 = 25.0;
+pub const AREA_RADIUS: f32 = 25.0;
 /// The controls and the buttons inside them.
 const TILE_RADIUS: f32 = 15.0;
 const CALENDAR: f32 = 250.0;
@@ -92,22 +93,13 @@ impl Layout {
 
     /// Controls, notifications and calendar: the first takes what it needs; with `alone` it
     /// takes all and the other two are hidden.
-    /// The sheet inside the panel and its corners: the same curve, `SHEET_EDGE` further in.
-    pub fn sheet(&self) -> (Rect, f32) {
-        let (p, edge) = (&self.panel, (SHEET_EDGE * self.u).round());
-        let sheet = Rect {
-            x: p.x + edge,
-            y: p.y + edge,
-            w: p.w - 2.0 * edge,
-            h: p.h - 2.0 * edge,
-        };
-        (sheet, p.radius - edge)
-    }
-
     pub fn areas(&self, controls: f32, alone: bool, calendar: bool) -> [Rect; 3] {
         let u = self.u;
         let p = &self.panel;
-        let (pad, gap) = ((PAD * u).round(), (GAP * u).round());
+        // The glass of the window shows around the sections and between them, as in the settings.
+        let pad = (SHEET_EDGE * u).round();
+        let gap = pad;
+        let controls = controls + 2.0 * (SECTION_PAD * u).round();
         let (x, w) = (p.x + pad, p.w - 2.0 * pad);
         let y0 = p.y + pad;
         let inner = p.h - 2.0 * pad;
@@ -312,7 +304,7 @@ pub fn draw(
             w: p.w,
             h: p.h,
         };
-        // The same glass as the settings: a veil over the window and a sheet inside it.
+        // The same glass as the settings, seen around the sections.
         let window = if glass {
             WINDOW_DARK.0
         } else {
@@ -334,28 +326,27 @@ pub fn draw(
             line,
             None,
         );
-        let (sheet, round) = l.sheet();
+        // Each section is a sheet like the one of the settings: darker, and blurred once more.
         let veil = if glass { SHEET_DARK.1 } else { 1.0 };
-        ctx.FillRoundedRectangle(
-            &rounded(&sheet, round),
-            &solid(ctx, rgb(SHEET_DARK.0), veil)?,
-        );
-        ctx.DrawRoundedRectangle(
-            &rounded(&sheet, round),
-            &solid(ctx, rgb(LINE_DARK.0), LINE_DARK.1)?,
-            line,
-            None,
-        );
+        let dark = solid(ctx, rgb(SHEET_DARK.0), veil)?;
+        let rim = solid(ctx, rgb(LINE_DARK.0), LINE_DARK.1)?;
+        for a in view.areas.iter().filter(|a| a.h > 0.0) {
+            ctx.FillRoundedRectangle(&rounded(a, AREA_RADIUS * u), &dark);
+            let edge = Rect {
+                x: a.x + half,
+                y: a.y + half,
+                w: a.w - line,
+                h: a.h - line,
+            };
+            ctx.DrawRoundedRectangle(&rounded(&edge, AREA_RADIUS * u - half), &rim, line, None);
+        }
         if !view.alone {
-            // Not made yet: only their names, so that the division can be seen.
-            let tile = solid(ctx, [255, 255, 255], AREA_ALPHA)?;
             let ink = solid(ctx, INK, 1.0)?;
             let dot = solid(ctx, accent, 1.0)?;
             for (a, name) in view.areas[1..].iter().zip(["Notificações", "Calendário"]) {
                 if a.h <= 0.0 {
                     continue;
                 }
-                ctx.FillRoundedRectangle(&rounded(a, AREA_RADIUS * u), &tile);
                 let (tx, ty, th) = (a.x + PAD * u, a.y + 4.0 * u, 34.0 * u);
                 let r = DOT * u;
                 ctx.FillEllipse(

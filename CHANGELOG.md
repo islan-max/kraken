@@ -4,13 +4,17 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Central | 0.8.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
+| Central | 0.8.1 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Launchpad | 1.0.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.9.1 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.6.11 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Barra de tarefas | 1.6.12 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.5.1 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.32.1-alpha (2026-12-23)
+- Central 0.8.1: o vidro das configurações aparece em volta, e a parte escura fica só nas seções.
+- Barra de tarefas 1.6.12: o vidro de dentro só é reposicionado quando muda de lugar, sem mudança para quem usa.
 
 ## 0.32.0-alpha (2026-12-23)
 - Central 0.8.0: o painel usa o mesmo vidro vivo das configurações.

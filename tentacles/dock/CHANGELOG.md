@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.12 (2026-12-23)
+
+### Interno
+- O vidro de dentro (`Inner`) guarda onde está e só avisa o Windows quando muda.
+
 ## 1.6.11 (2026-12-23)
 
 ### Interno

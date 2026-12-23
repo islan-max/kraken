@@ -190,11 +190,17 @@ pub struct Glass {
 pub struct Inner {
     panel: SpriteVisual,
     clip: RectangleClip,
+    /// Where it was last put.
+    at: Cell<[f32; 5]>,
 }
 
 impl Inner {
     /// In pixels of the window.
     pub fn place(&self, x: f32, y: f32, w: f32, h: f32, r: f32) -> Result<()> {
+        let at = [x, y, w, h, r];
+        if self.at.replace(at) == at {
+            return Ok(());
+        }
         place(&self.panel, &self.clip, (x, y, w, h), r)
     }
 }
@@ -280,7 +286,11 @@ impl Glass {
         let clip = c.compositor.CreateRectangleClip()?;
         panel.SetClip(&clip)?;
         self.panel.Children()?.InsertAtTop(&panel)?;
-        Ok(Inner { panel, clip })
+        Ok(Inner {
+            panel,
+            clip,
+            at: Cell::default(),
+        })
     }
 
     /// 0 = invisible, 1 = whole.
