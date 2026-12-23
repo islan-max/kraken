@@ -2,6 +2,22 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.12 (2026-12-23)
+
+### Interno
+- O vidro de dentro (`Inner`) guarda onde está e só avisa o Windows quando muda.
+
+## 1.6.11 (2026-12-23)
+
+### Interno
+- As cores e medidas do vidro de janela inteira ficam em `glass`, para as configurações e a Central usarem as mesmas.
+
+## 1.6.10 (2026-12-22)
+
+### Mudado
+- O gancho de teclado passou a ser dividido: quem pedir (a Central) usa a mesma thread, e ela guarda o Win+A e o Esc da Central. Nada muda para quem usa.
+- O desenho ganhou um jeito de deslizar de lado (`place_at`), e `Gpu::trim` pede à placa que solte a memória de janelas já fechadas. A Central usa os dois.
+
 ## 1.6.9 (2026-12-22)
 
 ### Interno

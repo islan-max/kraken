@@ -26,7 +26,7 @@ use crate::{color, keys};
 use kraken_core::names;
 
 /// Space around the sheet, and inside it.
-const EDGE: f32 = 8.0;
+const EDGE: f32 = kraken_dock::glass::SHEET_EDGE;
 /// Width of the menu.
 const MENU: f32 = 188.0;
 /// Strip at the top with the title and the window buttons.

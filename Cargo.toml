@@ -1,14 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/head", "crates/core", "crates/panel", "crates/watcher", "tentacles/dock", "tentacles/topbar", "tentacles/island", "tentacles/launchpad"]
+members = ["crates/head", "crates/core", "crates/panel", "crates/watcher", "tentacles/dock", "tentacles/topbar", "tentacles/island", "tentacles/central", "tentacles/launchpad"]
 
 [workspace.package]
-version = "0.30.0-alpha"
+version = "0.32.1-alpha"
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
 kraken-core = { path = "crates/core" }
+kraken-central = { path = "tentacles/central" }
 kraken-dock = { path = "tentacles/dock" }
 kraken-island = { path = "tentacles/island" }
 kraken-launchpad = { path = "tentacles/launchpad" }
@@ -20,6 +21,7 @@ windows-core = "0.101"
 windows-numerics = "0.101"
 windows = { version = "0.101", features = [
     "Win32_Devices_Display",
+    "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
@@ -48,6 +50,9 @@ windows = { version = "0.101", features = [
     "Win32_System_Environment",
     "Win32_System_SystemInformation",
     "Win32_System_Power",
+    "Win32_System_IO",
+    "Win32_System_Shutdown",
+    "Win32_System_Time",
     "Win32_System_ProcessStatus",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
@@ -79,6 +84,8 @@ windows = { version = "0.101", features = [
     "UI_Notifications_Management",
     "Win32_Graphics_Imaging",
     "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Devices_Bluetooth",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WiFi",
     "Win32_System_SystemServices",
