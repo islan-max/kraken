@@ -112,7 +112,7 @@ struct Open {
     items: Vec<Item>,
     hover: Option<usize>,
     /// The bar being dragged.
-    drag: Option<usize>,
+    drag: Option<Item>,
     tracking: bool,
     /// Windows tells these while the panel is open, and only then.
     sound: sound::Sound,
@@ -734,7 +734,7 @@ fn told(msg: u32) {
             WM_MIXER => {
                 if let Some(mut found) = o.mixer.take() {
                     // The bar in the hand of the person wins over what Windows still says.
-                    if let Some(Act::AppVolume(i)) = o.drag.and_then(|d| o.items.get(d)?.act)
+                    if let Some(Act::AppVolume(i)) = o.drag.as_ref().and_then(|d| d.act)
                         && let Some(mine) = model.mix.apps.get(i)
                     {
                         if found.apps.get(i).is_some_and(|a| a.key == mine.key) {
@@ -853,9 +853,9 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
                         let _ = TrackMouseEvent(&mut t);
                     }
                 }
-                if let Some(i) = o.drag {
-                    let item = o.items[i].clone();
+                if let Some(item) = o.drag.take() {
                     redraw |= act(o, model, &item, item.act, (x, y), &mut later);
+                    o.drag = Some(item);
                 } else {
                     let h = ui::hit(&o.items, x, y);
                     if h != o.hover {
@@ -868,7 +868,7 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
                 if let Some(i) = ui::hit(&o.items, x, y) {
                     let item = o.items[i].clone();
                     if item.act.is_some_and(Act::drags) {
-                        o.drag = Some(i);
+                        o.drag = Some(item.clone());
                         unsafe { SetCapture(hwnd) };
                     }
                     redraw |= act(o, model, &item, item.act, (x, y), &mut later);
@@ -884,7 +884,9 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
                 }
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
-                if o.drag.take().is_some() && msg == WM_LBUTTONUP {
+                o.drag = None;
+                // Even with no drag: the list may have changed and called it off half way.
+                if msg == WM_LBUTTONUP {
                     unsafe {
                         let _ = ReleaseCapture();
                     }

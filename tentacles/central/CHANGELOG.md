@@ -2,6 +2,11 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.9.1 (2026-12-26)
+
+### Corrigido
+- Arrastar uma barra enquanto o painel muda (um aviso novo, um app que começa a tocar) continua mexendo só nela.
+
 ## 0.9.0 (2026-12-26)
 
 ### Novo
