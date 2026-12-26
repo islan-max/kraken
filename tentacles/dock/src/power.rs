@@ -586,9 +586,14 @@ pub fn run(choice: Choice) {
         }
         Choice::Hibernate => shutdown("/h"),
         Choice::Restart if sure("Reiniciar o PC agora?") => shutdown("/r"),
-        Choice::Shutdown if sure("Desligar o PC agora?") => shutdown("/s"),
+        Choice::Shutdown if sure("Desligar o PC agora?") => shut_down(),
         _ => {}
     }
+}
+
+/// Shuts down without the question: for who already asked and warned (the clock of the Central).
+pub fn shut_down() {
+    shutdown("/s");
 }
 
 fn sure(question: &str) -> bool {

@@ -92,6 +92,15 @@ impl Endpoint {
         }
     }
 
+    /// The level alone: turning up a muted microphone must never open it.
+    pub fn set_gain(&self, level: f32) {
+        unsafe {
+            let _ = self
+                .volume
+                .SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), std::ptr::null());
+        }
+    }
+
     pub fn set_mute(&self, mute: bool) {
         unsafe {
             let _ = self.volume.SetMute(mute, std::ptr::null());

@@ -2,6 +2,11 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.13 (2026-12-26)
+
+### Interno
+- A lista de monitores diz qual é a tela do notebook, e desligar o PC sem perguntar virou uma função própria. As duas são para a Central usar.
+
 ## 1.6.12 (2026-12-23)
 
 ### Interno

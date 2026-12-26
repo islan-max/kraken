@@ -5,39 +5,43 @@
 
 mod apps;
 mod bright;
-mod calendar;
 mod clip;
 mod devices;
 mod looks;
+mod mixer;
 mod net;
 mod notify;
+mod pages;
 mod paint;
 mod power;
 mod project;
+mod rate;
 mod sound;
 mod ui;
+mod usage;
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use kraken_core::config::Config;
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
 use kraken_dock::glass::{Composer, Glass, Inner};
 use kraken_dock::gpu::{self, Gpu, WindowTarget};
-use ui::{Act, Item, Page};
+use ui::{Act, Item, Page, Rect};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::AddClipboardFormatListener;
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
 };
-use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -58,6 +62,10 @@ const CLASS: &str = "KrakenCentral";
 const WM_PACE: u32 = WM_APP + 11;
 /// One shot, only while the PC is being kept awake for a time.
 const TIMER_AWAKE: usize = 2;
+/// One shots too: the PC goes off later (first the warning, then it), and the screen goes dark
+/// once the mouse has had time to rest.
+const TIMER_OFF: usize = 3;
+const TIMER_DARK: usize = 4;
 /// The slide is drawn by the compositor; this only says where it is.
 /// Seconds to come in and to go away (the same curve, like the plan).
 const SLIDE_SECS: f32 = 0.3;
@@ -77,6 +85,13 @@ const WM_WHEEL: u32 = WM_APP + 8;
 pub(crate) const WM_NET: u32 = WM_APP + 9;
 /// The list of background apps is read.
 pub(crate) const WM_APPS: u32 = WM_APP + 10;
+/// The apps with sound changed, or the default device is another one.
+pub(crate) const WM_MIXER: u32 = WM_APP + 12;
+pub(crate) const WM_DEVICE: u32 = WM_APP + 13;
+/// Who uses the microphone and the camera is read.
+pub(crate) const WM_USES: u32 = WM_APP + 14;
+/// The screens took a change (1) or refused it (0).
+const WM_SCREENS: u32 = WM_APP + 15;
 
 /// Sizes at 100%.
 pub(crate) const WIDTH: f32 = 440.0;
@@ -87,8 +102,8 @@ struct Open {
     hwnd: HWND,
     win: WindowTarget,
     ctx: ID2D1DeviceContext,
-    /// The glass of the panel and the one of each section.
-    glass: Option<(Glass, [Inner; 3])>,
+    /// The glass of the panel and the one of each block, made as they are needed.
+    glass: Option<(Composer, Glass, Vec<Inner>)>,
     /// Pixels of the window, panel inside it.
     layout: paint::Layout,
     _mouse: MouseHook,
@@ -104,8 +119,31 @@ struct Open {
     _power: Option<power::Watch>,
     bright: bright::Bright,
     notify: notify::Notify,
-    /// How far the list of notifications can be scrolled.
+    mixer: mixer::Mixer,
+    /// The name that Windows gives to the screen of the panel.
+    device: String,
+    /// Which bar of brightness is the one of this screen.
+    here: bright::Here,
+    /// How far the list of notifications (or the page) scrolls, where it is, and how far the
+    /// whole main page scrolls.
     scroll_max: f32,
+    notes: Rect,
+    slide_max: f32,
+}
+
+/// What a click asks for that has to wait until the state is let go: Windows may deliver
+/// messages in the middle of these calls.
+enum Do {
+    Hide,
+    Url(&'static str),
+    Open(apps::App),
+    Place(apps::App),
+    Restart(apps::App),
+    Close(Vec<apps::App>),
+    /// Off the thread that draws: the screens take a while to change.
+    Project(usize),
+    Rate(String, u32),
+    Dark,
 }
 
 struct State {
@@ -118,7 +156,7 @@ struct State {
     going_in: bool,
     last: Instant,
     keyboard_hook: Option<kraken_dock::keys::Hook>,
-    /// What the controls show. Only "awake" lives while the panel is closed.
+    /// What the controls show. Only "awake" and "off" live while the panel is closed.
     model: ui::Model,
 }
 
@@ -249,7 +287,9 @@ impl Tentacle for Central {
             unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
         }
         unsafe {
-            let _ = KillTimer(Some(st.control), TIMER_AWAKE);
+            for t in [TIMER_AWAKE, TIMER_OFF, TIMER_DARK] {
+                let _ = KillTimer(Some(st.control), t);
+            }
             let _ = DestroyWindow(st.control);
         }
         CONTROL.set(HWND::default());
@@ -342,7 +382,7 @@ fn show() {
                     .ok();
             }
             let theme = kraken_dock::theme_for(&st.config);
-            st.model.page = Page::Main;
+            open_page(&mut st.model, Page::Main);
             match open_window(
                 &gpu,
                 st.composer.as_ref(),
@@ -414,7 +454,7 @@ fn step() {
         if let Some(o) = &st.open {
             let away = (1.0 - eased) * o.layout.slide;
             o.win.place_at(1.0, away.round(), 0.0);
-            if let Some((g, _)) = &o.glass {
+            if let Some((_, g, _)) = &o.glass {
                 let p = &o.layout.panel;
                 let _ = g.place(p.x + away.round(), p.y, p.w, p.h, p.radius);
             }
@@ -443,40 +483,24 @@ fn step() {
 /// Draws the whole panel again and keeps where each item is.
 fn draw_open(o: &mut Open, m: &mut ui::Model) -> windows::core::Result<()> {
     let u = o.layout.u;
-    let alone = m.page != Page::Main;
-    let calendar = !alone && ui::calendar_shown(m);
-    let areas = o
-        .layout
-        .areas(ui::main_height(m, u).ceil(), alone, calendar);
-    if let Some((_, sections)) = &o.glass {
-        // Inside the panel's glass: they slide along with it.
-        let p = &o.layout.panel;
-        for (s, a) in sections.iter().zip(&areas) {
-            let _ = s.place(a.x - p.x, a.y - p.y, a.w, a.h, paint::AREA_RADIUS * u);
+    let inside = o.layout.inside();
+    let areas = compose(o, m, inside, u);
+    if let Some((composer, glass, blocks)) = &mut o.glass {
+        while blocks.len() < areas.len() {
+            blocks.push(glass.inner(composer)?);
         }
-    }
-    let pad = (paint::SECTION_PAD * u).round();
-    let inside = ui::Rect {
-        x: areas[0].x + pad,
-        y: areas[0].y + pad,
-        w: areas[0].w - 2.0 * pad,
-        h: areas[0].h - 2.0 * pad,
-    };
-    o.items = ui::items(m, inside, u);
-    if !alone {
-        let (more, max) = ui::note_items(m, areas[1], u);
-        o.scroll_max = max;
-        m.scroll = m.scroll.clamp(0.0, max);
-        o.items.extend(more);
-        if calendar {
-            o.items.extend(ui::calendar_items(m, areas[2], u));
+        // Inside the panel's glass: they slide along with it. The ones left over have no size.
+        let p = &o.layout.panel;
+        for (i, b) in blocks.iter().enumerate() {
+            let a = areas.get(i).copied().unwrap_or_default();
+            let r = paint::AREA_RADIUS * u;
+            let _ = b.place(a.x - p.x, a.y - p.y, a.w, a.h, r);
         }
     }
     let view = paint::View {
         items: &o.items,
         hover: o.hover,
-        alone,
-        areas,
+        areas: &areas,
     };
     paint::draw(
         &mut o.win,
@@ -486,6 +510,25 @@ fn draw_open(o: &mut Open, m: &mut ui::Model) -> windows::core::Result<()> {
         o.glass.is_some(),
         &view,
     )
+}
+
+/// Makes the items of the page that is open; gives back its blocks.
+fn compose(o: &mut Open, m: &mut ui::Model, inside: Rect, u: f32) -> Vec<Rect> {
+    if m.page == Page::Main {
+        let main = ui::main_page(m, inside, u);
+        m.scroll = m.scroll.clamp(0.0, main.note_max);
+        m.slide = m.slide.clamp(0.0, main.max);
+        (o.scroll_max, o.slide_max) = (main.note_max, main.max);
+        o.notes = main.notes;
+        o.items = main.items;
+        return main.areas;
+    }
+    let (items, max) = pages::items(m, inside.inset((ui::PAD * u).round()), u);
+    m.scroll = m.scroll.clamp(0.0, max);
+    (o.scroll_max, o.slide_max) = (max, 0.0);
+    o.notes = inside;
+    o.items = items;
+    vec![inside]
 }
 
 /// Draws again after something changed (a new value, the mouse over something else).
@@ -567,27 +610,22 @@ fn open_window(
         let win = WindowTarget::new(gpu, hwnd, w as u32, h as u32)?;
         let glass = composer.and_then(|c| {
             Glass::with(c, hwnd, kraken_dock::glass::CALM)
-                .and_then(|g| Ok(([g.inner(c)?, g.inner(c)?, g.inner(c)?], g)))
                 .inspect_err(|e| info!("central: sem vidro ({e})"))
                 .ok()
-                .map(|(sections, g)| (g, sections))
+                .map(|g| (c.clone(), g, Vec::new()))
         });
         // Out of the screen until the first step says otherwise.
         win.place_at(1.0, layout.slide, 0.0);
-        if let Some((g, _)) = &glass {
+        if let Some((_, g, _)) = &glass {
             let p = &layout.panel;
             let _ = g.place(p.x + layout.slide, p.y, p.w, p.h, p.radius);
         }
         // Ask Windows now: what the controls show comes from the system, not from memory.
         let sound = sound::Sound::open(control);
-        model.volume = sound
-            .out
-            .as_ref()
-            .and_then(|e| Some((e.level()?, e.muted()?)));
-        model.mic = sound.mic.as_ref().and_then(|e| e.muted());
+        model.volume = read(&sound.out);
+        model.mic = read(&sound.mic);
         model.power = power::read();
         model.project = project::read();
-        model.screens.clear();
         model.notes.clear();
         model.prefs = apps::Prefs::load();
         model.dark = looks::dark();
@@ -595,14 +633,14 @@ fn open_window(
         model.nets.clear();
         model.bts.clear();
         net::spawn(control, net::Job::Radios);
-        let now = unsafe { GetLocalTime() };
-        model.today = (now.wYear as i32, now.wMonth as u32, now.wDay as u32);
-        model.month = (model.today.0, model.today.1);
-        model.scroll = 0.0;
-        let monitors = kraken_dock::monitors::list()
-            .into_iter()
-            .map(|m| (m.handle.0 as isize, m.name))
-            .collect();
+        // The last list is shown at once, and the new one takes its place in a moment.
+        apps::spawn(control);
+        let device = rate::device_of(monitor);
+        model.rate = rate::now(&device);
+        let monitors = bright::monitors();
+        let here = bright::Here::new(&monitors, monitor.0 as isize);
+        // The bars of the last time stay until the monitors answer, which takes a moment.
+        here.first(&mut model.screens);
         let mut o = Open {
             hwnd,
             win,
@@ -619,7 +657,12 @@ fn open_window(
             _power: power::Watch::new(control),
             bright: bright::Bright::start(control, monitors),
             notify: notify::Notify::start(control),
+            mixer: mixer::Mixer::start(control),
+            device,
+            here,
             scroll_max: 0.0,
+            notes: Rect::default(),
+            slide_max: 0.0,
         };
         draw_open(&mut o, model)?;
         Ok(o)
@@ -647,13 +690,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             step();
         }
         WM_TIMER if wp.0 == TIMER_AWAKE => awake_ended(),
-        WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT | WM_NOTES | WM_NET | WM_APPS => told(msg),
+        WM_TIMER if wp.0 == TIMER_OFF => off_time(),
+        WM_TIMER if wp.0 == TIMER_DARK => dark_time(hwnd),
+        WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT | WM_NOTES | WM_NET | WM_APPS | WM_MIXER
+        | WM_DEVICE | WM_USES => told(msg),
+        WM_SCREENS => screens_changed(wp.0 == 1),
         WM_CLIPBOARDUPDATE if hwnd == CONTROL.get() => clip::changed(hwnd),
-        WM_MOUSEWHEEL => wheel(((wp.0 >> 16) & 0xffff) as i16),
-        WM_WHEEL => wheel(wp.0 as i16),
-        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSELEAVE | WM_CAPTURECHANGED => {
-            mouse(hwnd, msg, lp)
-        }
+        WM_MOUSEWHEEL => wheel(((wp.0 >> 16) & 0xffff) as i16, hi(lp)),
+        WM_WHEEL => wheel(wp.0 as i16, hi(lp)),
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSELEAVE
+        | WM_CAPTURECHANGED => mouse(hwnd, msg, lp),
         // Never takes the focus from what the person is using.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_CLOSE if hwnd == CONTROL.get() => unsafe { PostQuitMessage(0) },
@@ -669,18 +715,45 @@ fn told(msg: u32) {
         let Some(o) = open.as_mut() else { return false };
         let before = model.clone();
         match msg {
-            WM_VOLUME => {
-                model.volume = o
-                    .sound
-                    .out
-                    .as_ref()
-                    .and_then(|e| Some((e.level()?, e.muted()?)));
+            WM_VOLUME => model.volume = read(&o.sound.out),
+            WM_MIC => model.mic = read(&o.sound.mic),
+            WM_DEVICE => {
+                o.sound = sound::Sound::open(CONTROL.get());
+                model.volume = read(&o.sound.out);
+                model.mic = read(&o.sound.mic);
+                if model.page == Page::Sound {
+                    model.outs = devices::list(true);
+                    model.ins = devices::list(false);
+                }
             }
-            WM_MIC => model.mic = o.sound.mic.as_ref().and_then(|e| e.muted()),
+            WM_USES => {
+                if let Some(found) = usage::take() {
+                    model.uses = found;
+                }
+            }
+            WM_MIXER => {
+                if let Some(mut found) = o.mixer.take() {
+                    // The bar in the hand of the person wins over what Windows still says.
+                    if let Some(Act::AppVolume(i)) = o.drag.and_then(|d| o.items.get(d)?.act)
+                        && let Some(mine) = model.mix.apps.get(i)
+                    {
+                        if found.apps.get(i).is_some_and(|a| a.key == mine.key) {
+                            found.apps[i].level = mine.level;
+                        } else {
+                            // The list changed under the mouse: the drag would move another app.
+                            o.drag = None;
+                        }
+                    }
+                    model.mix = found;
+                }
+            }
             WM_POWER => model.power = power::read(),
             WM_APPS => {
                 if let Some(mut found) = apps::take() {
                     apps::sort(&mut found, &model.prefs);
+                    // The menu stays with its app, wherever it went in the new list.
+                    let old = model.sel.and_then(|i| model.apps.get(i)).map(|a| &a.exe);
+                    model.sel = old.and_then(|e| found.iter().position(|a| a.exe == *e));
                     model.apps = found;
                 }
             }
@@ -708,7 +781,8 @@ fn told(msg: u32) {
                 }
             }
             _ => {
-                if let Some(found) = o.bright.found.lock().unwrap().take() {
+                if let Some(mut found) = o.bright.found.lock().unwrap().take() {
+                    o.here.first(&mut found);
                     model.screens = found;
                 }
             }
@@ -721,18 +795,23 @@ fn told(msg: u32) {
     }
 }
 
-/// The wheel scrolls the notifications.
-fn wheel(delta: i16) {
+/// The wheel scrolls the notifications, or the page. On a short screen the whole panel scrolls
+/// when the mouse is not over the notifications, or when they are already at their end.
+fn wheel(delta: i16, y: f32) {
+    let top = AREA.get().top as f32;
     let moved = with_state(|st| {
         let State { open, model, .. } = st;
         let Some(o) = open.as_mut() else { return false };
-        if model.page != Page::Main || o.scroll_max <= 0.0 {
-            return false;
+        let by = -delta as f32 / 120.0 * 60.0 * o.layout.u;
+        let over = o.notes.h > 0.0 && y - top >= o.notes.y;
+        let before = (model.scroll, model.slide);
+        if over {
+            model.scroll = (model.scroll + by).clamp(0.0, o.scroll_max);
         }
-        let to = (model.scroll - delta as f32 / 120.0 * 60.0 * o.layout.u).clamp(0.0, o.scroll_max);
-        let changed = to != model.scroll;
-        model.scroll = to;
-        changed
+        if model.scroll == before.0 {
+            model.slide = (model.slide + by).clamp(0.0, o.slide_max);
+        }
+        (model.scroll, model.slide) != before
     })
     .unwrap_or(false);
     if moved {
@@ -752,7 +831,7 @@ fn hi(l: LPARAM) -> f32 {
 /// is under the mouse is not where it will be.
 fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
     let (x, y) = (lo(lp), hi(lp));
-    let mut hide_now = false;
+    let mut later = Vec::new();
     let mut redraw = false;
     with_state(|st| {
         if !st.going_in || st.progress < 1.0 {
@@ -776,7 +855,7 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
                 }
                 if let Some(i) = o.drag {
                     let item = o.items[i].clone();
-                    redraw |= act(o, model, &item, x, &mut hide_now);
+                    redraw |= act(o, model, &item, item.act, (x, y), &mut later);
                 } else {
                     let h = ui::hit(&o.items, x, y);
                     if h != o.hover {
@@ -788,11 +867,20 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
             WM_LBUTTONDOWN => {
                 if let Some(i) = ui::hit(&o.items, x, y) {
                     let item = o.items[i].clone();
-                    if matches!(item.act, Some(Act::Volume | Act::Bright(_))) {
+                    if item.act.is_some_and(Act::drags) {
                         o.drag = Some(i);
                         unsafe { SetCapture(hwnd) };
                     }
-                    redraw |= act(o, model, &item, x, &mut hide_now);
+                    redraw |= act(o, model, &item, item.act, (x, y), &mut later);
+                }
+            }
+            WM_RBUTTONUP => {
+                if let Some(i) = ui::hit(&o.items, x, y)
+                    && o.drag.is_none()
+                    && o.items[i].alt.is_some()
+                {
+                    let item = o.items[i].clone();
+                    redraw |= act(o, model, &item, item.alt, (x, y), &mut later);
                 }
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
@@ -813,29 +901,122 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
     if redraw {
         repaint();
     }
-    if hide_now {
-        hide();
+    for d in later {
+        run(d);
     }
 }
 
+/// Does what a click asked for, with the state already let go.
+fn run(d: Do) {
+    match d {
+        Do::Hide => hide(),
+        Do::Url(url) => open_url(url),
+        Do::Open(a) => apps::open(&a),
+        Do::Place(a) => apps::place(&a),
+        Do::Restart(a) => apps::restart(&a),
+        Do::Close(all) => {
+            for a in &all {
+                apps::close(a);
+            }
+        }
+        Do::Project(mode) => screens(move || project::set(mode)),
+        Do::Rate(device, hz) => screens(move || rate::set(&device, hz)),
+        Do::Dark => unsafe {
+            // The hand is still on the mouse: the smallest move would light the screen again.
+            SetTimer(Some(CONTROL.get()), TIMER_DARK, 1200, None);
+        },
+    }
+}
+
+/// Changes the screens in a thread, which then says if Windows took it.
+fn screens(change: impl FnOnce() -> bool + Send + 'static) {
+    std::thread::spawn(move || {
+        let took = change();
+        unsafe {
+            let _ = PostMessageW(
+                Some(CONTROL.get()),
+                WM_SCREENS,
+                WPARAM(took as usize),
+                LPARAM(0),
+            );
+        }
+    });
+}
+
+/// The screens changed: bars and panel are made again, so this one goes away. Refused, it stays
+/// and says so.
+fn screens_changed(took: bool) {
+    if took {
+        hide();
+        return;
+    }
+    with_state(|st| {
+        st.model.refused = true;
+        st.model.project = project::read();
+        st.model.allowed = project::allowed();
+    });
+    repaint();
+}
+
+/// Turns off the screen alone; the PC goes on. Any key or move of the mouse brings it back.
+fn dark_time(hwnd: HWND) {
+    const OFF: LPARAM = LPARAM(2);
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_DARK);
+        DefWindowProcW(hwnd, WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize), OFF);
+    }
+}
+
+/// Level and mute of a sound device.
+fn read(e: &Option<sound::Endpoint>) -> Option<(f32, bool)> {
+    let e = e.as_ref()?;
+    Some((e.level()?, e.muted()?))
+}
+
+/// The text that Windows made for us, which we have to give back.
+pub(crate) fn own(text: windows::core::PWSTR) -> String {
+    let words = unsafe { text.to_string() }.unwrap_or_default();
+    unsafe { CoTaskMemFree(Some(text.0 as *const _)) };
+    words
+}
+
+/// Another page, from its top.
+fn open_page(m: &mut ui::Model, page: Page) {
+    m.page = page;
+    (m.scroll, m.slide) = (0.0, 0.0);
+    (m.sel, m.sure, m.refused) = (None, None, false);
+}
+
 /// What a click or a drag on one item does. True when the panel has to be drawn again.
-fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool) -> bool {
-    let Some(a) = item.act else { return false };
-    let level = ((x - item.rect.x) / item.rect.w).clamp(0.0, 1.0);
+fn act(
+    o: &mut Open,
+    m: &mut ui::Model,
+    item: &Item,
+    what: Option<Act>,
+    (x, y): (f32, f32),
+    later: &mut Vec<Do>,
+) -> bool {
+    let Some(a) = what else { return false };
+    let level = if matches!(item.look, ui::Look::Pillar { .. }) {
+        1.0 - (y - item.rect.y) / item.rect.h
+    } else {
+        (x - item.rect.x) / item.rect.w
+    }
+    .clamp(0.0, 1.0);
+    let chosen = m.sel.and_then(|i| m.apps.get(i)).cloned();
+    // Asking twice only counts when the second tap is on the same thing.
+    let sure = m.sure.take() == Some(a);
     match a {
         Act::Open(p) => {
-            m.page = p;
-            m.scroll = 0.0;
+            open_page(m, p);
             let control = CONTROL.get();
             match p {
                 Page::Wifi => net::spawn(control, net::Job::Nets),
                 Page::Bluetooth => net::spawn(control, net::Job::Bts),
-                Page::Apps => {
-                    m.sel = None;
-                    m.sure = false;
-                    apps::spawn(control);
-                }
+                Page::Mic => usage::spawn(control),
                 Page::Clip => m.clips = clip::list(),
+                Page::Project => m.allowed = project::allowed(),
+                Page::Rate => m.rates = rate::list(&o.device),
                 Page::Sound => {
                     m.outs = devices::list(true);
                     m.ins = devices::list(false);
@@ -881,8 +1062,7 @@ fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool
                     None => {
                         // A network that Windows does not know asks for a password: its own
                         // screen does that.
-                        open_url("ms-settings:network-wifi");
-                        *hide_now = true;
+                        later.extend([Do::Url("ms-settings:network-wifi"), Do::Hide]);
                     }
                 }
             }
@@ -909,31 +1089,59 @@ fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool
             }
         }
         Act::Back => {
-            if m.sel.take().is_some() {
-                m.sure = false;
-            } else if matches!(m.page, Page::Apps | Page::Clip) {
-                m.page = Page::More;
+            if m.sel.is_some() {
+                m.sel = None;
+                m.scroll = 0.0;
             } else {
-                m.page = Page::Main;
+                open_page(m, Page::Main);
             }
         }
         Act::App(i) => {
-            m.sel = Some(i);
-            m.sure = false;
-        }
-        Act::AppOpen => {
-            if let Some(a) = m.sel.and_then(|i| m.apps.get(i)) {
-                apps::open(a);
-                *hide_now = true;
+            if let Some(a) = m.apps.get(i) {
+                later.extend([Do::Open(a.clone()), Do::Hide]);
             }
         }
-        Act::AppHide => {
-            if let Some(a) = m.sel.and_then(|i| m.apps.get(i)) {
-                let e = a.exe.clone();
-                if m.prefs.shown(&e) {
-                    m.prefs.hidden.push(e);
+        // The same app again closes its menu.
+        Act::AppMenu(i) => m.sel = (m.sel != Some(i)).then_some(i),
+        Act::AppOpen | Act::AppPlace => {
+            if let Some(app) = chosen {
+                later.push(if a == Act::AppOpen {
+                    Do::Open(app)
                 } else {
-                    m.prefs.hidden.retain(|h| *h != e);
+                    Do::Place(app)
+                });
+                later.push(Do::Hide);
+            }
+        }
+        Act::AppQuiet => {
+            if let Some(i) = chosen.and_then(|app| m.sound_of(&app)) {
+                quiet(o, m, i);
+            }
+        }
+        Act::AppRestart | Act::AppClose if !sure => m.sure = Some(a),
+        Act::AppRestart => {
+            if let Some(app) = chosen {
+                later.extend([Do::Restart(app), Do::Hide]);
+            }
+        }
+        Act::AppClose => {
+            if let Some(app) = chosen {
+                m.apps.retain(|x| x.exe != app.exe);
+                later.push(Do::Close(vec![app]));
+            }
+            m.sel = None;
+        }
+        Act::CloseAll if !sure => m.sure = Some(a),
+        Act::CloseAll => later.push(Do::Close(std::mem::take(&mut m.apps))),
+        Act::AppHide => {
+            if let Some(app) = chosen {
+                if m.prefs.shown(&app.exe) {
+                    m.prefs.hidden.push(app.exe);
+                    if m.page == Page::Main {
+                        m.sel = None;
+                    }
+                } else {
+                    m.prefs.hidden.retain(|h| *h != app.exe);
                 }
                 m.prefs.save();
             }
@@ -953,18 +1161,6 @@ fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool
                 }
             }
         }
-        Act::AppClose => {
-            if !m.sure {
-                m.sure = true;
-            } else {
-                if let Some(a) = m.sel.and_then(|i| m.apps.get(i)).cloned() {
-                    apps::close(&a);
-                    m.apps.retain(|x| x.exe != a.exe);
-                }
-                m.sel = None;
-                m.sure = false;
-            }
-        }
         Act::Clip(i) => {
             if let Some(t) = m.clips.get(i).cloned() {
                 clip::put(CONTROL.get(), &t);
@@ -981,6 +1177,24 @@ fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool
                 m.volume = Some((level, false));
             }
         }
+        Act::Mute => {
+            if let (Some(e), Some((level, muted))) = (&o.sound.out, m.volume) {
+                e.set_mute(!muted);
+                m.volume = Some((level, !muted));
+            }
+        }
+        Act::AppVolume(i) => {
+            if let Some(s) = m.mix.apps.get_mut(i) {
+                s.level = level;
+                o.mixer.level(&s.key, level);
+                // Turning it up takes the mute off, like the whole volume does.
+                if s.muted && level > 0.0 {
+                    s.muted = false;
+                    o.mixer.mute(&s.key, false);
+                }
+            }
+        }
+        Act::AppMute(i) => quiet(o, m, i),
         Act::Bright(i) => {
             if let Some(s) = m.screens.get_mut(i) {
                 s.level = level;
@@ -988,9 +1202,15 @@ fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool
             }
         }
         Act::Mic => {
-            if let (Some(e), Some(now)) = (&o.sound.mic, m.mic) {
-                e.set_mute(!now);
-                m.mic = Some(!now);
+            if let (Some(e), Some((level, muted))) = (&o.sound.mic, m.mic) {
+                e.set_mute(!muted);
+                m.mic = Some((level, !muted));
+            }
+        }
+        Act::MicLevel => {
+            if let (Some(e), Some((_, muted))) = (&o.sound.mic, m.mic) {
+                e.set_gain(level);
+                m.mic = Some((level, muted));
             }
         }
         Act::Power(i) => {
@@ -999,17 +1219,47 @@ fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool
             }
         }
         Act::Project(i) => {
-            // The screens change: bars and panel are made again, so this one goes away.
-            if project::set(i) {
-                m.project = Some(i);
-                *hide_now = true;
+            m.refused = false;
+            if m.project != Some(i) {
+                later.push(Do::Project(i));
             }
+        }
+        Act::Rate(i) => {
+            m.refused = false;
+            if let Some(hz) = m.rates.get(i)
+                && m.rate != Some(*hz)
+            {
+                later.push(Do::Rate(o.device.clone(), *hz));
+            }
+        }
+        // The list of TVs and the recorder are of Windows; the panel gets out of their way.
+        Act::Cast => {
+            let list = "ms-settings-connectabledevices:devicediscovery";
+            later.extend([Do::Hide, Do::Url(list)]);
+        }
+        Act::Record => {
+            let recorder = "ms-screenclip://capture/video?user-agent=Kraken";
+            later.extend([Do::Hide, Do::Url(recorder)]);
+        }
+        Act::ScreenOff => later.extend([Do::Hide, Do::Dark]),
+        Act::Off(sleep, i) => {
+            let minutes = OFF_MINUTES[i.min(2)];
+            unsafe { SetTimer(Some(CONTROL.get()), TIMER_OFF, (minutes - 1) * 60_000, None) };
+            m.off = Some(ui::Off {
+                sleep,
+                at: clock_in(minutes),
+                time: SystemTime::now() + Duration::from_secs(minutes as u64 * 60),
+                soon: false,
+            });
+        }
+        Act::OffCancel => {
+            unsafe {
+                let _ = KillTimer(Some(CONTROL.get()), TIMER_OFF);
+            }
+            m.off = None;
         }
         Act::Awake => set_awake(m, !m.awake.on, m.awake.choice),
         Act::AwakeFor(i) => set_awake(m, m.awake.on, i),
-        Act::Month(by) => {
-            m.month = calendar::shift(m.month.0, m.month.1, by);
-        }
         Act::ClearAll => {
             let ids = m
                 .notes
@@ -1043,22 +1293,19 @@ fn act(o: &mut Open, m: &mut ui::Model, item: &Item, x: f32, hide_now: &mut bool
                 // The app opens, and what was read is taken away, like a tap on a phone.
                 o.notify.open(&group.aumid);
                 o.notify.remove(vec![note.id]);
-                *hide_now = true;
+                later.push(Do::Hide);
             }
-        }
-        Act::Capture => {
-            // The tool of Windows draws over the screen; the panel gets out of its way.
-            open_url("ms-screenclip:");
-            *hide_now = true;
-        }
-        Act::Lock => {
-            unsafe {
-                let _ = LockWorkStation();
-            }
-            *hide_now = true;
         }
     }
     true
+}
+
+/// Mutes one app, or takes the mute off.
+fn quiet(o: &Open, m: &mut ui::Model, i: usize) {
+    if let Some(s) = m.mix.apps.get_mut(i) {
+        s.muted = !s.muted;
+        o.mixer.mute(&s.key, s.muted);
+    }
 }
 
 fn open_url(url: &str) {
@@ -1076,6 +1323,17 @@ fn open_url(url: &str) {
 
 /// Minutes for each choice of [`ui::AWAKE`]; 0 is until it is turned off.
 const AWAKE_MINUTES: [u32; 4] = [0, 30, 60, 180];
+/// The same for [`ui::OFF`].
+const OFF_MINUTES: [u32; 3] = [30, 60, 120];
+/// Past this the time to go off is gone: the PC was asleep when it came.
+const OFF_LATE: Duration = Duration::from_secs(180);
+
+/// "14:30", so many minutes from now.
+fn clock_in(minutes: u32) -> String {
+    let now = unsafe { GetLocalTime() };
+    let total = now.wHour as u32 * 60 + now.wMinute as u32 + minutes;
+    format!("{:02}:{:02}", total / 60 % 24, total % 60)
+}
 
 /// Keeps the screen and the PC awake, or lets them sleep. Windows keeps it for the thread that
 /// asked, which is this one for as long as kraken runs.
@@ -1096,9 +1354,7 @@ fn set_awake(m: &mut ui::Model, on: bool, choice: usize) {
     if on && minutes > 0 {
         // A single alarm for the end, not a clock that keeps asking.
         unsafe { SetTimer(Some(control), TIMER_AWAKE, minutes * 60_000, None) };
-        let now = unsafe { GetLocalTime() };
-        let total = now.wHour as u32 * 60 + now.wMinute as u32 + minutes;
-        m.awake.until = Some(format!("{:02}:{:02}", total / 60 % 24, total % 60));
+        m.awake.until = Some(clock_in(minutes));
     }
 }
 
@@ -1108,6 +1364,54 @@ fn awake_ended() {
         let choice = st.model.awake.choice;
         set_awake(&mut st.model, false, choice);
     });
+    repaint();
+}
+
+/// One minute before, the panel opens to say it; at the time, the PC goes off.
+fn off_time() {
+    let control = CONTROL.get();
+    unsafe {
+        let _ = KillTimer(Some(control), TIMER_OFF);
+    }
+    let now = with_state(|st| {
+        let time = st.model.off.as_ref()?.time;
+        let past = SystemTime::now().duration_since(time);
+        if past.is_ok_and(|d| d > OFF_LATE) {
+            // The PC slept meanwhile: going off at a time that is long gone helps nobody.
+            info!("central: desligar daqui a pouco cancelado, o PC dormiu e a hora passou");
+            st.model.off = None;
+            return None;
+        }
+        let off = st.model.off.as_mut()?;
+        if off.soon {
+            return st.model.off.take();
+        }
+        off.soon = true;
+        open_page(&mut st.model, Page::Main);
+        None
+    })
+    .flatten();
+    if let Some(off) = now {
+        info!(
+            "central: hora de {}",
+            if off.sleep { "suspender" } else { "desligar" }
+        );
+        hide();
+        if off.sleep {
+            kraken_dock::power::run(kraken_dock::power::Choice::Sleep);
+        } else {
+            kraken_dock::power::shut_down();
+        }
+        return;
+    }
+    if with_state(|st| st.model.off.is_some()).unwrap_or(false) {
+        unsafe {
+            SetTimer(Some(control), TIMER_OFF, 60_000, None);
+            // A game that has the screen for itself covers the panel: the sound still gets there.
+            let _ = MessageBeep(MB_ICONWARNING);
+        }
+        show();
+    }
     repaint();
 }
 
@@ -1184,7 +1488,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
                     Some(CONTROL.get()),
                     WM_WHEEL,
                     WPARAM(delta as usize),
-                    LPARAM(0),
+                    LPARAM(((m.pt.y as u16 as isize) << 16) | m.pt.x as u16 as isize),
                 );
             }
             // It is for the list, not for what is under the panel.
@@ -1202,18 +1506,171 @@ pub fn pretend_no_notifications() {
 
 static NO_NOTES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Draws the panel in memory and saves it as a BMP, with made up apps and notifications
+/// (`painel --foto <arquivo> [pagina] [altura] [escala]`): to check the look without opening
+/// anything on the screen.
+pub fn photo(file: &str, page: &str, height: i32, u: f32) -> windows::core::Result<()> {
+    let mut m = sample();
+    match page {
+        "menu" => m.sel = Some(1),
+        "aviso" => {
+            m.off = Some(ui::Off {
+                sleep: false,
+                at: "14:30".into(),
+                time: SystemTime::now(),
+                soon: true,
+            })
+        }
+        "fim" => m.slide = 9000.0,
+        "vazio" => {
+            (m.apps, m.notes) = (Vec::new(), Vec::new());
+            m.mix.apps.clear();
+        }
+        "som" => m.page = Page::Sound,
+        "mic" => m.page = Page::Mic,
+        "apps" => m.page = Page::Apps,
+        "desligar" => m.page = Page::Off,
+        "projetar" => {
+            m.page = Page::Project;
+            m.allowed = [true, false, false, false];
+        }
+        "taxa" => m.page = Page::Rate,
+        _ => {}
+    }
+    let l = paint::Layout::new(u, (0, height));
+    let inside = l.inside();
+    let (items, areas) = if m.page == Page::Main {
+        let main = ui::main_page(&m, inside, u);
+        (main.items, main.areas)
+    } else {
+        let at = inside.inset((ui::PAD * u).round());
+        (pages::items(&m, at, u).0, vec![inside])
+    };
+    let view = paint::View {
+        items: &items,
+        hover: None,
+        areas: &areas,
+    };
+    let accent = kraken_dock::theme_for(&Config::load()).accent;
+    let (w, h, px) = paint::photo(&Gpu::shared()?, &l, accent, &view)?;
+    let mut out = Vec::with_capacity(px.len() + 54);
+    out.extend_from_slice(b"BM");
+    for v in [
+        px.len() as u32 + 54,
+        0,
+        54,
+        40,
+        w,
+        (h as i32).wrapping_neg() as u32,
+    ] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&[1, 0, 32, 0]);
+    out.resize(54, 0);
+    out.extend_from_slice(&px);
+    std::fs::write(file, out)
+        .map_err(|_| windows::core::Error::from_hresult(windows::core::HRESULT(-1)))
+}
+
+/// A panel full of made up things.
+fn sample() -> ui::Model {
+    let mut m = ui::Model::new();
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let programs = [
+        (r"System32\mspaint.exe", "Discord", 240),
+        (r"explorer.exe", "Steam", 1280),
+        (r"System32\notepad.exe", "WhatsApp Beta", 180),
+        (r"System32\cmd.exe", "WARP", 45),
+        (r"regedit.exe", "OneDrive", 96),
+        (r"System32\mmc.exe", "Epic Games Launcher", 410),
+        (r"System32\perfmon.exe", "Spotify", 160),
+    ];
+    for (file, name, mb) in programs {
+        let path = format!(r"{windir}\{file}");
+        m.apps.push(apps::App {
+            exe: file.into(),
+            icon: apps::icon(&path),
+            path,
+            name: name.into(),
+            pids: vec![1],
+            weight: mb * 1024 * 1024,
+        });
+    }
+    for (i, level, muted) in [(6, 0.7, false), (0, 1.0, false), (1, 0.35, true)] {
+        let a = &m.apps[i];
+        m.mix.apps.push(mixer::AppSound {
+            key: a.path.to_lowercase(),
+            name: a.name.clone(),
+            icon: a.icon.clone(),
+            level,
+            muted,
+            playing: true,
+        });
+    }
+    m.mix.out = "Fones de ouvido (WH-1000XM4)".into();
+    m.volume = Some((0.4, false));
+    m.mic = Some((0.8, false));
+    m.uses.mic = vec!["Discord".into()];
+    m.power = Some(1);
+    m.project = Some(0);
+    (m.rate, m.rates) = (Some(144), vec![144, 120, 60]);
+    m.screens = vec![bright::Screen {
+        kind: bright::Kind::Internal,
+        name: "Tela do notebook".into(),
+        level: 0.85,
+    }];
+    (m.wifi, m.bluetooth) = (Some(true), Some(true));
+    (m.dark, m.night) = (Some(true), Some(false));
+    for (name, default) in [
+        ("Fones de ouvido (WH-1000XM4)", true),
+        ("Alto-falantes", false),
+    ] {
+        m.outs.push(devices::Device {
+            id: String::new(),
+            name: name.into(),
+            default,
+        });
+    }
+    m.ins = m.outs.clone();
+    for (i, colour, texts) in [
+        (
+            2,
+            [90, 143, 31],
+            &["chega que horas hoje?", "trouxe o cabo que eu pedi?"][..],
+        ),
+        (1, [110, 82, 51], &["Download concluído"][..]),
+    ] {
+        let a = &m.apps[i];
+        m.notes.push(notify::Group {
+            aumid: String::new(),
+            app: a.name.clone(),
+            colour,
+            icon: a.icon.clone(),
+            notes: texts
+                .iter()
+                .enumerate()
+                .map(|(n, t)| notify::Note {
+                    id: n as u32,
+                    title: "Título de exemplo".into(),
+                    text: (*t).into(),
+                    time: "14:05".into(),
+                    when: 0,
+                })
+                .collect(),
+        });
+    }
+    m
+}
+
 /// What each control reads now, in words (`painel --sondar`, to see what answers on this PC).
 pub fn probe() -> String {
     use std::fmt::Write;
     let mut out = String::new();
-    let monitors: Vec<(isize, String)> = kraken_dock::monitors::list()
-        .into_iter()
-        .map(|m| (m.handle.0 as isize, m.name))
-        .collect();
+    let monitors = bright::monitors();
     let _ = writeln!(out, "telas: {monitors:?}");
     let b = bright::Bright::start(HWND::default(), monitors);
     for _ in 0..100 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(100));
         if let Some(found) = b.found.lock().unwrap().as_ref() {
             let _ = writeln!(out, "brilho: {found:?}");
             break;
@@ -1226,6 +1683,48 @@ pub fn probe() -> String {
         project::read(),
         project::MODES
     );
+    // These are read by the thread that draws, so how long they take matters.
+    let at = Instant::now();
+    let allowed = project::allowed();
+    let _ = writeln!(
+        out,
+        "projetar, o que o Windows aceita: {allowed:?} ({:?})",
+        at.elapsed()
+    );
+    for m in kraken_dock::monitors::list() {
+        let d = rate::device_of(m.handle);
+        let at = Instant::now();
+        let (now, all) = (rate::now(&d), rate::list(&d));
+        let _ = writeln!(
+            out,
+            "taxa de {}: {now:?} de {all:?} ({:?})",
+            m.name,
+            at.elapsed()
+        );
+    }
+    let _ = writeln!(out, "usando agora: {:?}", usage::read());
+    let mixer = mixer::Mixer::start(HWND::default());
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Some(mix) = mixer.take() {
+            let _ = writeln!(out, "som sai por: {}", mix.out);
+            for a in mix.apps {
+                let _ = writeln!(
+                    out,
+                    "  {}: {} mudo={} tocando={}",
+                    a.name,
+                    ui::percent(a.level),
+                    a.muted,
+                    a.playing
+                );
+            }
+            break;
+        }
+    }
+    for a in apps::running() {
+        let n = a.pids.len();
+        let _ = writeln!(out, "ao fundo: {} {} ({n})", a.name, apps::weight(a.weight));
+    }
     let _ = writeln!(
         out,
         "escuro: {:?}  luz noturna: {:?}",
@@ -1235,7 +1734,9 @@ pub fn probe() -> String {
     let _ = writeln!(out, "radios: {:?}", net::radios());
     let _ = writeln!(out, "wifi: {:?}", net::nets(false));
     let _ = writeln!(out, "bluetooth: {:?}", net::paired());
-    let _ = writeln!(out, "saidas: {:?}", devices::list(true));
+    let at = Instant::now();
+    let outs = devices::list(true);
+    let _ = writeln!(out, "saidas: {outs:?} ({:?})", at.elapsed());
     let _ = writeln!(out, "entradas: {:?}", devices::list(false));
     let s = sound::Sound::open(HWND::default());
     let level = |e: &Option<sound::Endpoint>| e.as_ref().map(|e| (e.level(), e.muted()));
@@ -1265,13 +1766,12 @@ mod tests {
     }
 
     #[test]
-    fn the_areas_fit_inside_the_panel() {
+    fn the_blocks_have_glass_around_them() {
         for (u, h) in [(1.0, 1040), (1.25, 1393), (1.5, 600)] {
             let l = paint::Layout::new(u, (2000, h));
-            let areas = l.areas((270.0 * u).ceil(), false, true);
-            let last = areas[2];
-            assert!(last.y + last.h <= l.panel.y + l.panel.h, "u={u} h={h}");
-            assert!(areas[1].h > 0.0, "u={u} h={h}");
+            let r = l.inside();
+            assert!(r.x > l.panel.x && r.x + r.w < l.panel.x + l.panel.w);
+            assert!(r.y > l.panel.y && r.y + r.h < l.panel.y + l.panel.h);
             assert_eq!(l.panel.w, (WIDTH * u).round());
         }
     }

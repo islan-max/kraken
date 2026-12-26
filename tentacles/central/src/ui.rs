@@ -1,30 +1,51 @@
 //! What the controls are and where they sit: a list of items that is made when something
-//! changes, drawn from by `paint` and searched by the mouse. Measures are the ones of the plan
-//! (central-plano3) at 100%.
+//! changes, drawn from by `paint` and searched by the mouse. The main page is made of blocks,
+//! one for each subject (the plan central-plano4, idea 3); measures are at 100%.
 
 use std::sync::Arc;
 
 use crate::apps::{App, Prefs};
 use crate::bright::Screen;
 use crate::devices::Device;
+use crate::mixer::{AppSound, Mix};
 use crate::net::{Bt, Net};
 use crate::notify::{Group, Icon};
+use crate::usage::Uses;
 
-pub const TILE_H: f32 = 58.0;
 pub const SLIDER_H: f32 = 44.0;
 pub const HEADER_H: f32 = 34.0;
 pub const ROW_H: f32 = 48.0;
-const GAP: f32 = 8.0;
-const ARROW_W: f32 = 34.0;
+/// Between the blocks and between the controls.
+pub const GAP: f32 = 8.0;
+/// From the edge of a block to what is in it.
+pub const PAD: f32 = 12.0;
+/// The line with the name of a block.
+const TITLE_H: f32 = 26.0;
+/// A round button, its name under it, and the space to the next one below.
+const CIRCLE: f32 = 46.0;
+const TAG_H: f32 = 22.0;
+const CELL_GAP: f32 = 6.0;
+/// The bar of one app that has sound.
+const SOUND_H: f32 = 38.0;
+/// How many of them the main page shows; the page of the sound has them all.
+const SOUNDS: usize = 3;
+/// An app in the background: the picture and its name.
+const APP_H: f32 = 64.0;
+const APPS_IN_ROW: usize = 6;
+const CELL_H: f32 = 34.0;
+/// The notifications never get smaller than this: past it the whole panel scrolls.
+const NOTES_MIN: f32 = 190.0;
+const NOTES_EMPTY: f32 = 96.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Main,
-    More,
     Mic,
     Power,
     Awake,
     Project,
+    Rate,
+    Off,
     Bright,
     Wifi,
     Bluetooth,
@@ -38,22 +59,39 @@ pub enum Act {
     Open(Page),
     Back,
     Mic,
+    MicLevel,
     Awake,
     AwakeFor(usize),
     Power(usize),
     Project(usize),
+    /// One of the rates of the list.
+    Rate(usize),
+    /// Shut down (false) or sleep (true), in one of [`OFF`].
+    Off(bool, usize),
+    OffCancel,
     Volume,
+    Mute,
     Bright(usize),
-    Capture,
-    Lock,
+    /// One of the apps with sound.
+    AppVolume(usize),
+    AppMute(usize),
+    /// The screens of Windows that show a TV without a cable and that record.
+    Cast,
+    Record,
+    ScreenOff,
     ClearAll,
-    /// An app of the list: opens its menu.
+    /// An app in the background, its menu, and what is in the menu.
     App(usize),
+    AppMenu(usize),
     AppOpen,
+    AppPlace,
+    AppRestart,
+    AppQuiet,
     AppHide,
     AppUp,
     AppDown,
     AppClose,
+    CloseAll,
     /// A copied text: goes back to the clipboard.
     Clip(usize),
     ClipClear,
@@ -69,16 +107,26 @@ pub enum Act {
     /// A sound device that comes out / goes in.
     Output(usize),
     Input(usize),
-    /// Another month, before (-1) or after (+1).
-    Month(i32),
     ClearGroup(usize),
     /// Group, then note.
     Remove(usize, usize),
     OpenNote(usize, usize),
 }
 
+impl Act {
+    /// It follows the mouse while the button is down.
+    pub fn drags(self) -> bool {
+        matches!(
+            self,
+            Act::Volume | Act::MicLevel | Act::Bright(_) | Act::AppVolume(_)
+        )
+    }
+}
+
 /// How long to keep the PC awake, for each choice of the page.
 pub const AWAKE: [&str; 4] = ["Até eu desligar", "30 minutos", "1 hora", "3 horas"];
+/// In how long the PC shuts down or sleeps.
+pub const OFF: [&str; 3] = ["30 minutos", "1 hora", "2 horas"];
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Rect {
@@ -89,8 +137,29 @@ pub struct Rect {
 }
 
 impl Rect {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Rect { x, y, w, h }
+    }
+
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    pub fn inset(&self, by: f32) -> Rect {
+        Rect::new(
+            self.x + by,
+            self.y + by,
+            (self.w - 2.0 * by).max(0.0),
+            (self.h - 2.0 * by).max(0.0),
+        )
+    }
+
+    /// What is inside both; with no height when they do not touch.
+    pub fn cut(&self, by: &Rect) -> Rect {
+        let (x, y) = (self.x.max(by.x), self.y.max(by.y));
+        let right = (self.x + self.w).min(by.x + by.w);
+        let bottom = (self.y + self.h).min(by.y + by.h);
+        Rect::new(x, y, (right - x).max(0.0), (bottom - y).max(0.0))
     }
 }
 
@@ -103,28 +172,51 @@ pub struct Awake {
     pub until: Option<String>,
 }
 
+/// The PC goes off by itself.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Off {
+    /// It sleeps instead of shutting down.
+    pub sleep: bool,
+    /// "14:30".
+    pub at: String,
+    pub time: std::time::SystemTime,
+    /// It is the last minute, and the panel opened to say so.
+    pub soon: bool,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Model {
     pub page: Page,
     /// Level 0–1 and muted, when there is a sound device.
     pub volume: Option<(f32, bool)>,
-    /// The microphone is muted.
-    pub mic: Option<bool>,
+    /// The same for the microphone.
+    pub mic: Option<(f32, bool)>,
+    pub uses: Uses,
+    pub mix: Mix,
     pub power: Option<usize>,
     pub project: Option<usize>,
+    /// What Windows would take now, and whether it has just refused a change of the screens.
+    pub allowed: [bool; 4],
+    pub refused: bool,
+    /// The rate of the screen with the panel, and the ones it has.
+    pub rate: Option<u32>,
+    pub rates: Vec<u32>,
     pub screens: Vec<Screen>,
     pub awake: Awake,
+    pub off: Option<Off>,
     /// What Windows keeps, by app, and whether someone is seeing the screen (then no text).
     pub notes: Vec<Group>,
     pub hide: bool,
-    /// How far the list is scrolled, in pixels.
+    /// How far the list of the notifications, or the page, is scrolled, in pixels.
     pub scroll: f32,
-    /// Today, and the month that the calendar shows.
+    /// How far the whole main page is scrolled.
+    pub slide: f32,
     pub apps: Vec<App>,
     pub prefs: Prefs,
-    /// The app whose menu is open, and whether "Fechar" was already tapped once.
+    /// The app whose menu is open.
     pub sel: Option<usize>,
-    pub sure: bool,
+    /// What was tapped once and only happens at the second tap.
+    pub sure: Option<Act>,
     pub clips: Vec<String>,
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
@@ -134,8 +226,6 @@ pub struct Model {
     pub bts: Vec<Bt>,
     pub outs: Vec<Device>,
     pub ins: Vec<Device>,
-    pub today: (i32, u32, u32),
-    pub month: (i32, u32),
 }
 
 impl Model {
@@ -144,21 +234,29 @@ impl Model {
             page: Page::Main,
             volume: None,
             mic: None,
+            uses: Uses::default(),
+            mix: Mix::default(),
             power: None,
             project: None,
+            allowed: [true; 4],
+            refused: false,
+            rate: None,
+            rates: Vec::new(),
             screens: Vec::new(),
             awake: Awake {
                 on: false,
                 choice: 0,
                 until: None,
             },
+            off: None,
             notes: Vec::new(),
             hide: false,
             scroll: 0.0,
+            slide: 0.0,
             apps: Vec::new(),
             prefs: Prefs::default(),
             sel: None,
-            sure: false,
+            sure: None,
             clips: Vec::new(),
             wifi: None,
             bluetooth: None,
@@ -168,43 +266,85 @@ impl Model {
             bts: Vec::new(),
             outs: Vec::new(),
             ins: Vec::new(),
-            today: (2026, 1, 1),
-            month: (2026, 1),
         }
     }
+
+    /// The app with sound that is this app of the background.
+    pub fn sound_of(&self, app: &App) -> Option<usize> {
+        let key = app.path.to_lowercase();
+        self.mix.apps.iter().position(|s| s.key == key)
+    }
+}
+
+/// What is drawn in a round button.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Mark {
+    Glyph(char),
+    /// A short number, like the rate of the screen.
+    Text(String),
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Look {
-    /// The title of the page, with its button to go back (or none on the main page).
-    Header {
-        title: &'static str,
-        back: bool,
-    },
-    Pill(&'static str),
-    Tile {
-        glyph: char,
-        title: &'static str,
-        sub: String,
+    /// The title of a page, with its button to go back.
+    Header(&'static str),
+    /// The name of a block.
+    Title(&'static str),
+    Pill(String),
+    Round {
+        mark: Mark,
         on: bool,
     },
-    Arrow,
+    /// The name under a round button.
+    Tag(String),
+    /// A bar that fills from the bottom, as a block of its own.
+    Pillar {
+        level: f32,
+        label: String,
+    },
+    /// Only a picture, that lights up under the mouse.
+    Spot(char),
     Slider {
         glyph: char,
         label: String,
         level: f32,
     },
+    /// The bar of one app.
+    Sound {
+        icon: Option<Arc<Icon>>,
+        name: String,
+        level: f32,
+        muted: bool,
+    },
+    AppIcon {
+        icon: Option<Arc<Icon>>,
+        name: String,
+        open: bool,
+    },
+    /// One choice of the menu of an app.
+    Cell {
+        text: String,
+        danger: bool,
+    },
+    /// The ground of that menu.
+    Tray,
     /// One line of a page: a choice (with a check) or a switch.
     Choice {
         label: String,
         checked: bool,
     },
+    /// An app in the list, with its weight.
+    AppRow {
+        icon: Option<Arc<Icon>>,
+        name: String,
+        side: String,
+    },
     Switch {
-        label: &'static str,
-        sub: &'static str,
+        label: String,
+        sub: String,
         on: bool,
     },
-    Note(&'static str),
+    Note(String),
     /// The colour behind the notifications of one app.
     Block([u8; 3]),
     Group {
@@ -219,15 +359,6 @@ pub enum Look {
     },
     /// The small cross that takes away one notification or all of an app.
     Cross,
-    /// The month, with its days.
-    Month {
-        year: i32,
-        month: u32,
-        today: Option<u32>,
-        holidays: Vec<u32>,
-    },
-    /// A small arrow to the left (true) or to the right.
-    Chevron(bool),
     /// Said in the middle of the list.
     Empty(&'static str),
 }
@@ -238,7 +369,26 @@ pub struct Item {
     pub clip: Option<Rect>,
     pub rect: Rect,
     pub act: Option<Act>,
+    /// What the right button does.
+    pub alt: Option<Act>,
     pub look: Look,
+}
+
+impl Item {
+    pub fn new(rect: Rect, act: Option<Act>, look: Look) -> Self {
+        Item {
+            clip: None,
+            rect,
+            act,
+            alt: None,
+            look,
+        }
+    }
+
+    pub fn alt(mut self, act: Option<Act>) -> Self {
+        self.alt = act;
+        self
+    }
 }
 
 pub const MIC: char = '\u{E720}';
@@ -248,777 +398,460 @@ pub const VOLUME_OFF: char = '\u{E74F}';
 pub const SUN: char = '\u{E706}';
 pub const POWER: char = '\u{E945}';
 pub const AWAKE_GLYPH: char = '\u{E7B3}';
-pub const PROJECT: char = '\u{EE71}';
-pub const CAPTURE: char = '\u{E924}';
-pub const LOCK: char = '\u{E72E}';
+pub const PROJECT: char = '\u{EBC6}';
 pub const BACK: char = '\u{E72B}';
-pub const GO: char = '\u{E76C}';
+/// An app with no picture.
+pub const APP: char = '\u{ECAA}';
 pub const CHECK: char = '\u{E73E}';
-pub const APPS: char = '\u{E71D}';
 pub const CLIP: char = '\u{E8C8}';
 pub const WIFI: char = '\u{E701}';
 pub const BLUETOOTH: char = '\u{E702}';
 pub const DARK: char = '\u{E708}';
 pub const NIGHT: char = '\u{F08C}';
+pub const CAST: char = '\u{EC15}';
+pub const RECORD: char = '\u{E714}';
+pub const SCREEN_OFF: char = '\u{E7F4}';
+pub const OFF_GLYPH: char = '\u{E7E8}';
 
-fn power_sub(m: &Model) -> String {
-    m.power.map_or("—", |i| crate::power::MODES[i]).to_string()
-}
-
-fn project_sub(m: &Model) -> String {
-    m.project
-        .map_or("—", |i| crate::project::MODES[i])
-        .to_string()
-}
-
-fn awake_sub(a: &Awake) -> String {
-    match (&a.until, a.on) {
-        (_, false) => "Desligado".into(),
-        (Some(t), true) => format!("Até às {t}"),
-        (None, true) => "Tela não apaga".into(),
-    }
-}
-
-/// What the main page needs in height (without the title line of the area): for the layout.
-pub fn main_height(m: &Model, u: f32) -> f32 {
-    let tiles = tile_rows(m) * TILE_H + (tile_rows(m) - 1.0) * GAP;
-    let sliders = (m.volume.is_some() as u32 + !m.screens.is_empty() as u32) as f32;
-    (HEADER_H + GAP + tiles + sliders * (GAP + SLIDER_H)) * u
-}
-
-/// How many rows of buttons: one for each two that exist on this PC.
-fn tile_rows(m: &Model) -> f32 {
-    (tiles_of(m).len() as f32 / 2.0).ceil()
-}
-
-struct Tile {
-    glyph: char,
-    title: &'static str,
-    sub: String,
+/// One round button of a block.
+struct Cell {
+    mark: Mark,
+    text: String,
     on: bool,
     act: Act,
-    /// The page of the arrow; no arrow when there is none.
+    /// The page that its name opens; the name does the same as the button when there is none.
     page: Option<Page>,
 }
 
-fn onoff(v: Option<bool>) -> String {
-    match v {
-        Some(true) => "Ligado".into(),
-        Some(false) => "Desligado".into(),
-        None => "—".into(),
+fn cell(glyph: char, text: &str, on: bool, act: Act, page: Option<Page>) -> Cell {
+    Cell {
+        mark: Mark::Glyph(glyph),
+        text: text.into(),
+        on,
+        act,
+        page,
     }
 }
 
-/// The buttons of the main page. What the PC does not have is not there.
-fn tiles_of(m: &Model) -> Vec<Tile> {
-    let mut t = Vec::new();
-    if m.wifi.is_some() {
-        let sub = match m.nets.iter().find(|n| n.connected) {
-            Some(n) if m.wifi == Some(true) => n.ssid.clone(),
-            _ => onoff(m.wifi),
-        };
-        t.push(Tile {
-            glyph: WIFI,
-            title: "Wi-Fi",
-            sub,
-            on: m.wifi == Some(true),
-            act: Act::Wifi,
-            page: Some(Page::Wifi),
+/// What the PC does not have is not there.
+fn link_cells(m: &Model) -> Vec<Cell> {
+    let mut c = Vec::new();
+    if let Some(on) = m.wifi {
+        c.push(cell(WIFI, "Wi-Fi", on, Act::Wifi, Some(Page::Wifi)));
+    }
+    if let Some(on) = m.bluetooth {
+        let page = Some(Page::Bluetooth);
+        c.push(cell(BLUETOOTH, "Bluetooth", on, Act::Bluetooth, page));
+    }
+    c.push(cell(CAST, "TV sem fio", false, Act::Cast, None));
+    c
+}
+
+fn screen_cells(m: &Model) -> Vec<Cell> {
+    let mut c = Vec::new();
+    if let Some(on) = m.dark {
+        c.push(cell(DARK, "Escuro", on, Act::Dark, None));
+    }
+    if let Some(on) = m.night {
+        c.push(cell(NIGHT, "Luz noturna", on, Act::Night, None));
+    }
+    let page = Page::Project;
+    c.push(cell(
+        PROJECT,
+        "Projetar",
+        false,
+        Act::Open(page),
+        Some(page),
+    ));
+    if let Some(hz) = m.rate {
+        c.push(Cell {
+            mark: Mark::Text(hz.to_string()),
+            text: "Hz".into(),
+            on: false,
+            act: Act::Open(Page::Rate),
+            page: Some(Page::Rate),
         });
     }
-    if m.bluetooth.is_some() {
-        let sub = match m.bts.iter().find(|b| b.connected) {
-            Some(b) if m.bluetooth == Some(true) => b.name.clone(),
-            _ => onoff(m.bluetooth),
-        };
-        t.push(Tile {
-            glyph: BLUETOOTH,
-            title: "Bluetooth",
-            sub,
-            on: m.bluetooth == Some(true),
-            act: Act::Bluetooth,
-            page: Some(Page::Bluetooth),
-        });
-    }
-    t.push(Tile {
-        glyph: if m.mic == Some(true) { MIC_OFF } else { MIC },
-        title: "Microfone",
-        sub: match m.mic {
-            Some(true) => "Mudo".into(),
-            Some(false) => "Aberto".into(),
-            None => "—".into(),
-        },
-        on: m.mic == Some(true),
-        act: Act::Mic,
-        page: Some(Page::Mic),
-    });
-    t.push(Tile {
-        glyph: POWER,
-        title: "Energia",
-        sub: power_sub(m),
-        on: false,
-        act: Act::Open(Page::Power),
-        page: Some(Page::Power),
-    });
-    t.push(Tile {
-        glyph: AWAKE_GLYPH,
-        title: "Acordado",
-        sub: awake_sub(&m.awake),
-        on: m.awake.on,
-        act: Act::Awake,
-        page: Some(Page::Awake),
-    });
-    t.push(Tile {
-        glyph: PROJECT,
-        title: "Projetar",
-        sub: project_sub(m),
-        on: false,
-        act: Act::Open(Page::Project),
-        page: Some(Page::Project),
-    });
-    if m.dark.is_some() {
-        t.push(Tile {
-            glyph: DARK,
-            title: "Modo escuro",
-            sub: onoff(m.dark),
-            on: m.dark == Some(true),
-            act: Act::Dark,
-            page: None,
-        });
-    }
-    if m.night.is_some() {
-        t.push(Tile {
-            glyph: NIGHT,
-            title: "Luz noturna",
-            sub: onoff(m.night),
-            on: m.night == Some(true),
-            act: Act::Night,
-            page: None,
-        });
-    }
-    t
+    c.push(cell(RECORD, "Gravar tela", false, Act::Record, None));
+    c.push(cell(SCREEN_OFF, "Apagar tela", false, Act::ScreenOff, None));
+    c
 }
 
-/// The items of the current page, inside the area `at` (the first one is the header).
-pub fn items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
-    let mut out = Vec::new();
-    let (x, w) = (at.x, at.w);
-    let mut y = at.y;
-    let header = |title: &'static str, back: bool, y: f32| Item {
-        clip: None,
-        rect: Rect {
-            x,
-            y,
-            w: if back { w } else { w * 0.5 },
-            h: HEADER_H * u,
-        },
-        act: back.then_some(Act::Back),
-        look: Look::Header { title, back },
-    };
-    match m.page {
-        Page::Main => {
-            out.push(header("Controles", false, y));
-            let more_w = 76.0 * u;
-            out.push(Item {
-                clip: None,
-                rect: Rect {
-                    x: x + w - more_w,
-                    y: y + 1.0 * u,
-                    w: more_w,
-                    h: 32.0 * u,
-                },
-                act: Some(Act::Open(Page::More)),
-                look: Look::Pill("Mais"),
-            });
-            y += (HEADER_H + GAP) * u;
-            let col = ((w - GAP * u) / 2.0).floor();
-            let tiles = tiles_of(m);
-            for (i, t) in tiles.into_iter().enumerate() {
-                let (cx, cy) = (i % 2, i / 2);
-                let r = Rect {
-                    x: x + cx as f32 * (col + GAP * u),
-                    y: y + cy as f32 * (TILE_H + GAP) * u,
-                    w: col,
-                    h: TILE_H * u,
-                };
-                out.push(Item {
-                    clip: None,
-                    rect: r,
-                    act: Some(t.act),
-                    look: Look::Tile {
-                        glyph: t.glyph,
-                        title: t.title,
-                        sub: t.sub,
-                        on: t.on,
-                    },
-                });
-                if let Some(page) = t.page {
-                    out.push(Item {
-                        clip: None,
-                        rect: Rect {
-                            x: r.x + r.w - ARROW_W * u,
-                            w: ARROW_W * u,
-                            ..r
-                        },
-                        act: Some(Act::Open(page)),
-                        look: Look::Arrow,
-                    });
-                }
-            }
-            let rows = tile_rows(m);
-            y += (rows * TILE_H + (rows - 1.0) * GAP) * u;
-            if let Some((level, muted)) = m.volume {
-                y += GAP * u;
-                out.push(Item {
-                    clip: None,
-                    rect: Rect {
-                        x,
-                        y,
-                        w: w - (ARROW_W + 4.0) * u,
-                        h: SLIDER_H * u,
-                    },
-                    act: Some(Act::Volume),
-                    look: Look::Slider {
-                        glyph: if muted { VOLUME_OFF } else { VOLUME },
-                        label: "Volume".into(),
-                        level,
-                    },
-                });
-                out.push(Item {
-                    clip: None,
-                    rect: Rect {
-                        x: x + w - ARROW_W * u,
-                        y,
-                        w: ARROW_W * u,
-                        h: SLIDER_H * u,
-                    },
-                    act: Some(Act::Open(Page::Sound)),
-                    look: Look::Arrow,
-                });
-                y += SLIDER_H * u;
-            }
-            if let Some(s) = m.screens.first() {
-                y += GAP * u;
-                let many = m.screens.len() > 1;
-                let sw = if many { w - (ARROW_W + 4.0) * u } else { w };
-                out.push(Item {
-                    clip: None,
-                    rect: Rect {
-                        x,
-                        y,
-                        w: sw,
-                        h: SLIDER_H * u,
-                    },
-                    act: Some(Act::Bright(0)),
-                    look: Look::Slider {
-                        glyph: SUN,
-                        label: if many {
-                            format!("Brilho · {}", short(&s.name))
-                        } else {
-                            "Brilho".into()
-                        },
-                        level: s.level,
-                    },
-                });
-                if many {
-                    out.push(Item {
-                        clip: None,
-                        rect: Rect {
-                            x: x + sw + 4.0 * u,
-                            y,
-                            w: ARROW_W * u,
-                            h: SLIDER_H * u,
-                        },
-                        act: Some(Act::Open(Page::Bright)),
-                        look: Look::Arrow,
-                    });
-                }
-            }
-        }
-        Page::More => {
-            out.push(header("Mais controles", true, y));
-            y += (HEADER_H + GAP) * u;
-            let col = ((w - GAP * u) / 2.0).floor();
-            let tiles = [
-                (CAPTURE, "Capturar a tela", "Recortar a tela", Act::Capture),
-                (LOCK, "Bloquear o PC", "Win + L", Act::Lock),
-                (
-                    APPS,
-                    "Apps ao fundo",
-                    "Abrir, esconder, fechar",
-                    Act::Open(Page::Apps),
-                ),
-                (CLIP, "Copiados", "Os últimos textos", Act::Open(Page::Clip)),
-            ];
-            for (i, (glyph, title, sub, act)) in tiles.into_iter().enumerate() {
-                out.push(Item {
-                    clip: None,
-                    rect: Rect {
-                        x: x + (i % 2) as f32 * (col + GAP * u),
-                        y: y + (i / 2) as f32 * (TILE_H + GAP) * u,
-                        w: col,
-                        h: TILE_H * u,
-                    },
-                    act: Some(act),
-                    look: Look::Tile {
-                        glyph,
-                        title,
-                        sub: sub.into(),
-                        on: false,
-                    },
-                });
-            }
-        }
-        Page::Mic => {
-            out.push(header("Microfone", true, y));
-            y += (HEADER_H + GAP) * u;
-            out.push(Item {
-                clip: None,
-                rect: Rect {
-                    x,
-                    y,
-                    w,
-                    h: ROW_H * u,
-                },
-                act: Some(Act::Mic),
-                look: Look::Switch {
-                    label: "Mudo",
-                    sub: "Corta o microfone no Windows inteiro",
-                    on: m.mic == Some(true),
-                },
-            });
-        }
-        Page::Power => {
-            out.push(header("Modo de energia", true, y));
-            y += (HEADER_H + GAP) * u;
-            for (i, label) in crate::power::MODES.iter().enumerate() {
-                out.push(choice(
-                    x,
-                    y,
-                    w,
-                    u,
-                    *label,
-                    Act::Power(i),
-                    m.power == Some(i),
-                ));
-                y += ROW_H * u;
-            }
-        }
-        Page::Awake => {
-            out.push(header("Manter acordado", true, y));
-            y += (HEADER_H + GAP) * u;
-            out.push(Item {
-                clip: None,
-                rect: Rect {
-                    x,
-                    y,
-                    w,
-                    h: ROW_H * u,
-                },
-                act: Some(Act::Awake),
-                look: Look::Switch {
-                    label: "Manter o PC acordado",
-                    sub: "A tela não apaga",
-                    on: m.awake.on,
-                },
-            });
-            y += (ROW_H + 10.0) * u;
-            out.push(Item {
-                clip: None,
-                rect: Rect {
-                    x,
-                    y,
-                    w,
-                    h: 24.0 * u,
-                },
-                act: None,
-                look: Look::Note("Por quanto tempo"),
-            });
-            y += 24.0 * u;
-            for (i, label) in AWAKE.iter().enumerate() {
-                out.push(choice(
-                    x,
-                    y,
-                    w,
-                    u,
-                    *label,
-                    Act::AwakeFor(i),
-                    m.awake.choice == i,
-                ));
-                y += ROW_H * u;
-            }
-        }
-        Page::Project => {
-            out.push(header("Projetar", true, y));
-            y += (HEADER_H + GAP) * u;
-            for (i, label) in crate::project::MODES.iter().enumerate() {
-                out.push(choice(
-                    x,
-                    y,
-                    w,
-                    u,
-                    *label,
-                    Act::Project(i),
-                    m.project == Some(i),
-                ));
-                y += ROW_H * u;
-            }
-            out.push(Item {
-                clip: None,
-                rect: Rect {
-                    x,
-                    y: y + 6.0 * u,
-                    w,
-                    h: 24.0 * u,
-                },
-                act: None,
-                look: Look::Note("O mesmo que o Win + P"),
-            });
-        }
-        Page::Apps => {
-            let sel = m.sel.and_then(|i| m.apps.get(i).map(|a| (i, a)));
-            out.push(header("Apps ao fundo", true, y));
-            y += (HEADER_H + GAP) * u;
-            match sel {
-                Some((i, a)) => {
-                    let hidden = !m.prefs.shown(&a.exe);
-                    let mut row = |label: String, act: Act, on: bool, y: &mut f32| {
-                        out.push(choice(x, *y, w, u, label, act, on));
-                        *y += ROW_H * u;
-                    };
-                    row(format!("Abrir {}", a.name), Act::AppOpen, false, &mut y);
-                    row(
-                        if hidden {
-                            "Mostrar na lista"
-                        } else {
-                            "Esconder da lista"
-                        }
-                        .into(),
-                        Act::AppHide,
-                        false,
-                        &mut y,
-                    );
-                    if i > 0 {
-                        row("Subir".into(), Act::AppUp, false, &mut y);
-                    }
-                    if i + 1 < m.apps.len() {
-                        row("Descer".into(), Act::AppDown, false, &mut y);
-                    }
-                    let label = if m.sure {
-                        "Toque de novo para fechar mesmo"
-                    } else {
-                        "Fechar o app"
-                    };
-                    row(label.into(), Act::AppClose, m.sure, &mut y);
-                    out.push(note_row(
-                        x,
-                        y + 6.0 * u,
-                        w,
-                        u,
-                        "Fechar encerra o app: o que não foi salvo se perde",
-                    ));
-                }
-                None => {
-                    let mut any = false;
-                    for (i, a) in m.apps.iter().enumerate() {
-                        any = true;
-                        let tag = if m.prefs.shown(&a.exe) {
-                            ""
-                        } else {
-                            "  ·  escondido"
-                        };
-                        out.push(choice(
-                            x,
-                            y,
-                            w,
-                            u,
-                            format!("{}{tag}", a.name),
-                            Act::App(i),
-                            false,
-                        ));
-                        y += ROW_H * u;
-                    }
-                    if !any {
-                        out.push(note_row(
-                            x,
-                            y,
-                            w,
-                            u,
-                            "Nenhum app com ícone perto do relógio",
-                        ));
-                    }
-                }
-            }
-        }
-        Page::Clip => {
-            out.push(header("Copiados", true, y));
-            y += (HEADER_H + GAP) * u;
-            if m.clips.is_empty() {
-                out.push(note_row(
-                    x,
-                    y,
-                    w,
-                    u,
-                    "Nada copiado desde que o Kraken abriu",
-                ));
-            }
-            for (i, c) in m.clips.iter().enumerate() {
-                let line: String = c.split_whitespace().collect::<Vec<_>>().join(" ");
-                let mut short: String = line.chars().take(40).collect();
-                if line.chars().count() > 40 {
-                    short.push('…');
-                }
-                out.push(choice(x, y, w, u, short, Act::Clip(i), false));
-                y += ROW_H * u;
-            }
-            if !m.clips.is_empty() {
-                out.push(Item {
-                    clip: None,
-                    rect: Rect {
-                        x,
-                        y: y + 8.0 * u,
-                        w: 130.0 * u,
-                        h: 32.0 * u,
-                    },
-                    act: Some(Act::ClipClear),
-                    look: Look::Pill("Limpar"),
-                });
-                y += 48.0 * u;
-            }
-            out.push(note_row(
-                x,
-                y + 6.0 * u,
-                w,
-                u,
-                "Fica só na memória; some ao fechar o Kraken",
-            ));
-        }
-        Page::Wifi => {
-            out.push(header("Wi-Fi", true, y));
-            y += (HEADER_H + GAP) * u;
-            out.push(Item {
-                clip: None,
-                rect: Rect {
-                    x,
-                    y,
-                    w,
-                    h: ROW_H * u,
-                },
-                act: Some(Act::Wifi),
-                look: Look::Switch {
-                    label: "Wi-Fi",
-                    sub: "Liga e desliga o adaptador",
-                    on: m.wifi == Some(true),
-                },
-            });
-            y += (ROW_H + 10.0) * u;
-            if m.wifi == Some(true) {
-                out.push(note_row(x, y, w, u, "Redes por perto"));
-                y += 24.0 * u;
-                for (i, n) in m.nets.iter().enumerate() {
-                    let tag = match (n.connected, &n.profile) {
-                        (true, _) => "  ·  conectada",
-                        (false, Some(_)) => "  ·  salva",
-                        (false, None) if n.secured => "  ·  pede senha",
-                        _ => "",
-                    };
-                    out.push(choice(
-                        x,
-                        y,
-                        w,
-                        u,
-                        format!("{}{tag}", n.ssid),
-                        Act::Network(i),
-                        n.connected,
-                    ));
-                    y += ROW_H * u;
-                }
-                if m.nets.iter().any(|n| n.connected) {
-                    out.push(Item {
-                        clip: None,
-                        rect: Rect {
-                            x,
-                            y: y + 8.0 * u,
-                            w: 130.0 * u,
-                            h: 32.0 * u,
-                        },
-                        act: Some(Act::Disconnect),
-                        look: Look::Pill("Desconectar"),
-                    });
-                    y += 48.0 * u;
-                }
-                out.push(note_row(
-                    x,
-                    y + 6.0 * u,
-                    w,
-                    u,
-                    "Rede nova: o Windows pede a senha",
-                ));
-            }
-        }
-        Page::Bluetooth => {
-            out.push(header("Bluetooth", true, y));
-            y += (HEADER_H + GAP) * u;
-            out.push(Item {
-                clip: None,
-                rect: Rect {
-                    x,
-                    y,
-                    w,
-                    h: ROW_H * u,
-                },
-                act: Some(Act::Bluetooth),
-                look: Look::Switch {
-                    label: "Bluetooth",
-                    sub: "Liga e desliga o adaptador",
-                    on: m.bluetooth == Some(true),
-                },
-            });
-            y += (ROW_H + 10.0) * u;
-            if m.bluetooth == Some(true) {
-                out.push(note_row(x, y, w, u, "Dispositivos pareados"));
-                y += 24.0 * u;
-                for (i, b) in m.bts.iter().enumerate() {
-                    let tag = if b.connected { "  ·  conectado" } else { "" };
-                    let act = if b.audio {
-                        Act::Device(i)
-                    } else {
-                        Act::Open(Page::Bluetooth)
-                    };
-                    let mut it = choice(x, y, w, u, format!("{}{tag}", b.name), act, b.connected);
-                    if !b.audio {
-                        it.act = None;
-                    }
-                    out.push(it);
-                    y += ROW_H * u;
-                }
-                out.push(note_row(
-                    x,
-                    y + 6.0 * u,
-                    w,
-                    u,
-                    "Toque num fone ou caixa para conectar ou soltar",
-                ));
-            }
-        }
-        Page::Sound => {
-            out.push(header("Som", true, y));
-            y += (HEADER_H + GAP) * u;
-            out.push(note_row(x, y, w, u, "Sai por"));
-            y += 24.0 * u;
-            for (i, d) in m.outs.iter().enumerate() {
-                out.push(choice(
-                    x,
-                    y,
-                    w,
-                    u,
-                    d.name.clone(),
-                    Act::Output(i),
-                    d.default,
-                ));
-                y += ROW_H * u;
-            }
-            y += 10.0 * u;
-            out.push(note_row(x, y, w, u, "Entra por"));
-            y += 24.0 * u;
-            for (i, d) in m.ins.iter().enumerate() {
-                out.push(choice(x, y, w, u, d.name.clone(), Act::Input(i), d.default));
-                y += ROW_H * u;
-            }
-            let audio: Vec<(usize, &Bt)> =
-                m.bts.iter().enumerate().filter(|(_, b)| b.audio).collect();
-            if !audio.is_empty() {
-                y += 10.0 * u;
-                out.push(note_row(x, y, w, u, "Fones e caixas Bluetooth"));
-                y += 24.0 * u;
-                for (i, b) in audio {
-                    let tag = if b.connected { "  ·  conectado" } else { "" };
-                    out.push(choice(
-                        x,
-                        y,
-                        w,
-                        u,
-                        format!("{}{tag}", b.name),
-                        Act::Device(i),
-                        b.connected,
-                    ));
-                    y += ROW_H * u;
-                }
-            }
-        }
-        Page::Bright => {
-            out.push(header("Brilho", true, y));
-            y += (HEADER_H + GAP) * u;
-            for (i, s) in m.screens.iter().enumerate() {
-                out.push(Item {
-                    clip: None,
-                    rect: Rect {
-                        x,
-                        y,
-                        w,
-                        h: SLIDER_H * u,
-                    },
-                    act: Some(Act::Bright(i)),
-                    look: Look::Slider {
-                        glyph: SUN,
-                        label: short(&s.name).to_string(),
-                        level: s.level,
-                    },
-                });
-                y += (SLIDER_H + GAP) * u;
-            }
-        }
+fn pc_cells(m: &Model) -> Vec<Cell> {
+    let mut c = Vec::new();
+    let page = Page::Power;
+    c.push(cell(POWER, "Energia", false, Act::Open(page), Some(page)));
+    let page = Some(Page::Awake);
+    let text = m.awake.until.as_deref().unwrap_or("Acordado");
+    c.push(cell(AWAKE_GLYPH, text, m.awake.on, Act::Awake, page));
+    if let Some((_, muted)) = m.mic {
+        // Lit while it is closed: that is what the person turned on.
+        let glyph = if muted { MIC_OFF } else { MIC };
+        let text = if muted { "Mic mudo" } else { "Microfone" };
+        c.push(cell(glyph, text, muted, Act::Mic, Some(Page::Mic)));
     }
-    out
+    let page = Page::Clip;
+    c.push(cell(CLIP, "Copiados", false, Act::Open(page), Some(page)));
+    let page = Page::Off;
+    let text = m.off.as_ref().map_or("Desligar", |o| o.at.as_str());
+    let on = m.off.is_some();
+    c.push(cell(OFF_GLYPH, text, on, Act::Open(page), Some(page)));
+    c
 }
 
-fn note_row(x: f32, y: f32, w: f32, u: f32, text: &'static str) -> Item {
-    Item {
-        clip: None,
-        rect: Rect {
-            x,
-            y,
-            w,
-            h: 24.0 * u,
-        },
-        act: None,
-        look: Look::Note(text),
+fn rows_h(rows: usize) -> f32 {
+    let n = rows as f32;
+    n * (CIRCLE + TAG_H) + (n - 1.0).max(0.0) * CELL_GAP
+}
+
+/// The height of a block with `rows` lines of round buttons.
+fn block_h(rows: usize) -> f32 {
+    2.0 * PAD + TITLE_H + GAP + rows_h(rows)
+}
+
+fn title(at: &Rect, u: f32, name: &'static str) -> Item {
+    let r = Rect::new(
+        at.x + (PAD + 4.0) * u,
+        at.y + PAD * u,
+        at.w - 2.0 * (PAD + 4.0) * u,
+        TITLE_H * u,
+    );
+    Item::new(r, None, Look::Title(name))
+}
+
+/// The button at the right of the name of a block.
+fn title_pill(at: &Rect, u: f32, text: String, act: Act) -> Item {
+    // About 7 px a letter at 100%; what does not fit is cut by the drawing.
+    let w = ((text.chars().count() as f32 * 7.0 + 26.0).clamp(64.0, 230.0) * u).round();
+    let r = Rect::new(
+        at.x + at.w - w - PAD * u,
+        at.y + (PAD - 2.0) * u,
+        w,
+        30.0 * u,
+    );
+    Item::new(r, Some(act), Look::Pill(text))
+}
+
+/// The round buttons of a block, two in a line.
+fn cells(out: &mut Vec<Item>, at: &Rect, u: f32, list: Vec<Cell>) {
+    let inner = at.w - 2.0 * PAD * u;
+    let w = inner / 2.0;
+    let top = at.y + (PAD + TITLE_H + GAP) * u;
+    for (i, c) in list.into_iter().enumerate() {
+        let x = at.x + PAD * u + (i % 2) as f32 * w;
+        let y = top + (i / 2) as f32 * (CIRCLE + TAG_H + CELL_GAP) * u;
+        let side = CIRCLE * u;
+        let alt = c.page.map(Act::Open);
+        out.push(
+            Item::new(
+                Rect::new((x + (w - side) / 2.0).round(), y.round(), side, side),
+                Some(c.act),
+                Look::Round {
+                    mark: c.mark,
+                    on: c.on,
+                },
+            )
+            .alt(alt),
+        );
+        out.push(
+            Item::new(
+                Rect::new(x, y + side, w, TAG_H * u),
+                Some(alt.unwrap_or(c.act)),
+                // The arrow says that the name opens a page.
+                Look::Tag(if c.page.is_some() {
+                    format!("{} ›", c.text)
+                } else {
+                    c.text
+                }),
+            )
+            .alt(alt),
+        );
     }
 }
 
-#[allow(dead_code)]
-fn tiles_page(i: usize) -> Page {
-    [Page::Mic, Page::Power, Page::Awake, Page::Project][i]
-}
-
-fn choice(
-    x: f32,
-    y: f32,
-    w: f32,
+/// A bar in the height of its block, with a button at the bottom.
+fn pillar(
+    out: &mut Vec<Item>,
+    at: Rect,
     u: f32,
-    label: impl Into<String>,
-    act: Act,
-    checked: bool,
-) -> Item {
-    Item {
-        clip: None,
-        rect: Rect {
-            x,
-            y,
-            w,
-            h: ROW_H * u,
+    bar: (f32, String, Act),
+    foot: (char, Option<Act>),
+) {
+    let (level, label, act) = bar;
+    out.push(Item::new(at, Some(act), Look::Pillar { level, label }));
+    let side = 44.0 * u;
+    let r = Rect::new(
+        at.x + (at.w - side) / 2.0,
+        at.y + at.h - side - 8.0 * u,
+        side,
+        side,
+    );
+    out.push(Item::new(r, foot.1, Look::Spot(foot.0)));
+}
+
+pub fn percent(level: f32) -> String {
+    format!("{}%", (level * 100.0).round() as i32)
+}
+
+/// The bar of the app number `i` of the mix, with its mute at the left end.
+pub fn sound_row(out: &mut Vec<Item>, r: Rect, i: usize, a: &AppSound) {
+    out.push(Item::new(
+        r,
+        Some(Act::AppVolume(i)),
+        Look::Sound {
+            icon: a.icon.clone(),
+            name: a.name.clone(),
+            level: a.level,
+            muted: a.muted,
         },
-        act: Some(act),
-        look: Look::Choice {
-            label: label.into(),
-            checked,
-        },
+    ));
+    let mute = Rect::new(r.x, r.y, r.h * 1.1, r.h);
+    out.push(Item::new(mute, Some(Act::AppMute(i)), Look::Spot(' ')));
+}
+
+/// The main page: its blocks, everything in them, and how far each thing scrolls.
+pub struct Main {
+    pub areas: Vec<Rect>,
+    pub items: Vec<Item>,
+    /// Where the wheel is for the list of the notifications.
+    pub notes: Rect,
+    pub note_max: f32,
+    pub max: f32,
+}
+
+pub fn main_page(m: &Model, inside: Rect, u: f32) -> Main {
+    let gap = (GAP * u).round();
+    let half = ((inside.w - gap) / 2.0).floor();
+    let (x, w) = (inside.x, inside.w);
+    let mut areas = Vec::new();
+    let mut out = Vec::new();
+    let mut y = inside.y;
+
+    if let Some(o) = m.off.as_ref().filter(|o| o.soon) {
+        let at = Rect::new(x, y, w, ((2.0 * PAD + TITLE_H + GAP + CELL_H) * u).round());
+        out.push(title(
+            &at,
+            u,
+            if o.sleep {
+                "O PC vai suspender em 1 minuto"
+            } else {
+                "O PC vai desligar em 1 minuto"
+            },
+        ));
+        let cw = (w - 2.0 * PAD * u - gap) / 2.0;
+        let cy = at.y + (PAD + TITLE_H + GAP) * u;
+        for (i, (text, act)) in [
+            ("Cancelar", Act::OffCancel),
+            ("Mais 30 minutos", Act::Off(o.sleep, 0)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = Rect::new(x + PAD * u + i as f32 * (cw + gap), cy, cw, CELL_H * u);
+            out.push(Item::new(r, Some(act), Look::Pill(text.into())));
+        }
+        y += at.h + gap;
+        areas.push(at);
+    }
+
+    // What connects, and the two bars.
+    let h = (block_h(2) * u).round();
+    let bars = m.volume.is_some() as usize + !m.screens.is_empty() as usize;
+    let at = Rect::new(x, y, if bars == 0 { w } else { half }, h);
+    out.push(title(&at, u, "Conexão"));
+    cells(&mut out, &at, u, link_cells(m));
+    areas.push(at);
+    let mut bx = x + half + gap;
+    let bw = if bars == 2 {
+        ((w - half - 2.0 * gap) / 2.0).floor()
+    } else {
+        w - half - gap
+    };
+    if let Some((level, muted)) = m.volume {
+        let at = Rect::new(bx, y, bw, h);
+        let label = if muted { "Mudo".into() } else { percent(level) };
+        let glyph = if muted { VOLUME_OFF } else { VOLUME };
+        let shown = if muted { 0.0 } else { level };
+        let foot = (glyph, Some(Act::Mute));
+        pillar(&mut out, at, u, (shown, label, Act::Volume), foot);
+        areas.push(at);
+        bx += bw + gap;
+    }
+    if let Some(s) = m.screens.first() {
+        let at = Rect::new(bx, y, x + w - bx, h);
+        let more = (m.screens.len() > 1).then_some(Act::Open(Page::Bright));
+        let bar = (s.level, percent(s.level), Act::Bright(0));
+        pillar(&mut out, at, u, bar, (SUN, more));
+        areas.push(at);
+    }
+    y += h + gap;
+
+    // The sound of each app.
+    let shown = m.mix.apps.len().min(SOUNDS);
+    let lines = shown.max(1) as f32;
+    let inner = lines * SOUND_H + (lines - 1.0) * CELL_GAP;
+    let at = Rect::new(x, y, w, ((2.0 * PAD + TITLE_H + GAP + inner) * u).round());
+    out.push(title(&at, u, "Som"));
+    // "Fones de ouvido (WH-1000XM4)": the first part is enough here.
+    let place = m.mix.out.split(" (").next().unwrap_or_default();
+    let place = if place.is_empty() { "Saída" } else { place };
+    out.push(title_pill(&at, u, place.into(), Act::Open(Page::Sound)));
+    let row = |i: usize| {
+        Rect::new(
+            x + PAD * u,
+            at.y + (PAD + TITLE_H + GAP + i as f32 * (SOUND_H + CELL_GAP)) * u,
+            w - 2.0 * PAD * u,
+            SOUND_H * u,
+        )
+    };
+    for (i, a) in m.mix.apps.iter().take(SOUNDS).enumerate() {
+        sound_row(&mut out, row(i), i, a);
+    }
+    if shown == 0 {
+        let text = "Nenhum app com som agora";
+        out.push(Item::new(row(0), None, Look::Empty(text)));
+    }
+    y += at.h + gap;
+    areas.push(at);
+
+    // The screen and the PC, side by side.
+    let (left, right) = (screen_cells(m), pc_cells(m));
+    let rows = left.len().max(right.len()).div_ceil(2);
+    let h = (block_h(rows) * u).round();
+    let at = Rect::new(x, y, half, h);
+    out.push(title(&at, u, "Tela"));
+    cells(&mut out, &at, u, left);
+    areas.push(at);
+    let at = Rect::new(x + half + gap, y, w - half - gap, h);
+    out.push(title(&at, u, "PC"));
+    cells(&mut out, &at, u, right);
+    areas.push(at);
+    y += h + gap;
+
+    // The apps in the background, and the menu of the chosen one.
+    let at = apps_block(&mut out, m, Rect::new(x, y, w, 0.0), u);
+    y += at.h + gap;
+    areas.push(at);
+
+    // The notifications take what is left, and never less than a little.
+    let least = if total(m) == 0 {
+        NOTES_EMPTY
+    } else {
+        NOTES_MIN
+    };
+    let h = (inside.y + inside.h - y).max((least * u).round());
+    let notes = Rect::new(x, y, w, h);
+    let (more, note_max) = note_items(m, notes, u);
+    out.extend(more);
+    areas.push(notes);
+    y += h;
+
+    let max = (y - inside.y - inside.h).max(0.0);
+    let up = m.slide.clamp(0.0, max).round();
+    let lift = |r: Rect| Rect::new(r.x, r.y - up, r.w, r.h);
+    for i in &mut out {
+        i.rect = lift(i.rect);
+        i.clip = Some(i.clip.map_or(inside, |c| lift(c).cut(&inside)));
+    }
+    Main {
+        areas: areas.into_iter().map(|a| lift(a).cut(&inside)).collect(),
+        items: out,
+        notes: lift(notes).cut(&inside),
+        note_max,
+        max,
     }
 }
 
-/// Windows names a notebook panel "Tela do notebook" and a monitor by its model; both fit.
-fn short(name: &str) -> &str {
-    name
+/// The apps in the background; gives back the block, now with its height.
+fn apps_block(out: &mut Vec<Item>, m: &Model, mut at: Rect, u: f32) -> Rect {
+    let shown: Vec<(usize, &App)> = m
+        .apps
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| m.prefs.shown(&a.exe))
+        .collect();
+    out.push(title(&at, u, "Apps ao fundo"));
+    let x = at.x + PAD * u;
+    let w = at.w - 2.0 * PAD * u;
+    let mut y = at.y + (PAD + TITLE_H + GAP) * u;
+    if !m.apps.is_empty() {
+        out.push(title_pill(&at, u, "Todos".into(), Act::Open(Page::Apps)));
+    }
+    if shown.is_empty() {
+        let r = Rect::new(x, y, w, 28.0 * u);
+        out.push(Item::new(r, None, Look::Empty("Nenhum app ao fundo agora")));
+        y += r.h;
+    }
+    let cw = w / APPS_IN_ROW as f32;
+    for (n, (i, a)) in shown.iter().enumerate() {
+        let r = Rect::new(
+            x + (n % APPS_IN_ROW) as f32 * cw,
+            y + (n / APPS_IN_ROW) as f32 * (APP_H + CELL_GAP) * u,
+            cw,
+            APP_H * u,
+        );
+        let look = Look::AppIcon {
+            icon: a.icon.clone(),
+            name: a.name.clone(),
+            open: m.sel == Some(*i),
+        };
+        out.push(Item::new(r, Some(Act::App(*i)), look).alt(Some(Act::AppMenu(*i))));
+    }
+    let rows = shown.len().div_ceil(APPS_IN_ROW) as f32;
+    if rows > 0.0 {
+        y += (rows * APP_H + (rows - 1.0) * CELL_GAP) * u;
+    }
+    if let Some(a) = m.sel.and_then(|i| m.apps.get(i)) {
+        let choices = menu_of(m, a);
+        let lines = choices.len().div_ceil(2) as f32;
+        let (pad, gap) = (7.0 * u, 5.0 * u);
+        y += GAP * u;
+        let h = 2.0 * pad + lines * CELL_H * u + (lines - 1.0) * gap;
+        out.push(Item::new(Rect::new(x, y, w, h), None, Look::Tray));
+        let cw = (w - 2.0 * pad - gap) / 2.0;
+        for (n, (text, act, danger)) in choices.into_iter().enumerate() {
+            let r = Rect::new(
+                x + pad + (n % 2) as f32 * (cw + gap),
+                y + pad + (n / 2) as f32 * (CELL_H * u + gap),
+                cw,
+                CELL_H * u,
+            );
+            out.push(Item::new(r, Some(act), Look::Cell { text, danger }));
+        }
+        y += h;
+    }
+    at.h = (y + PAD * u - at.y).round();
+    at
+}
+
+/// What can be done to an app in the background: text, act, and whether it is in red.
+pub fn menu_of(m: &Model, a: &App) -> Vec<(String, Act, bool)> {
+    let again = |act: Act, text: &str| {
+        if m.sure == Some(act) {
+            "Toque de novo".to_string()
+        } else {
+            text.to_string()
+        }
+    };
+    let mut c = vec![(format!("Abrir {}", a.name), Act::AppOpen, false)];
+    if let Some(i) = m.sound_of(a) {
+        let text = if m.mix.apps[i].muted {
+            "Tirar do mudo"
+        } else {
+            "Silenciar"
+        };
+        c.push((text.into(), Act::AppQuiet, false));
+    }
+    c.push(("Local do arquivo".into(), Act::AppPlace, false));
+    c.push((again(Act::AppRestart, "Reiniciar"), Act::AppRestart, false));
+    let text = if m.prefs.shown(&a.exe) {
+        "Esconder daqui"
+    } else {
+        "Mostrar no painel"
+    };
+    c.push((text.into(), Act::AppHide, false));
+    c.push((again(Act::AppClose, "Fechar o app"), Act::AppClose, true));
+    c
 }
 
 /// The item under the point, from the last one (what is on top) to the first.
@@ -1028,51 +861,8 @@ pub fn hit(items: &[Item], x: f32, y: f32) -> Option<usize> {
     })
 }
 
-/// The calendar takes the lower place only while there is little to read above it.
-pub fn calendar_shown(m: &Model) -> bool {
-    m.notes.iter().map(|g| g.notes.len()).sum::<usize>() <= 2
-}
-
 fn total(m: &Model) -> usize {
     m.notes.iter().map(|g| g.notes.len()).sum()
-}
-
-/// The calendar inside its area: the month and the two arrows.
-pub fn calendar_items(m: &Model, at: Rect, u: f32) -> Vec<Item> {
-    let (year, month) = m.month;
-    let side = 30.0 * u;
-    let top = 4.0 * u + 34.0 * u;
-    let arrow = |left: bool, x: f32| Item {
-        clip: None,
-        rect: Rect {
-            x,
-            y: at.y + 6.0 * u,
-            w: side,
-            h: 30.0 * u,
-        },
-        act: Some(Act::Month(if left { -1 } else { 1 })),
-        look: Look::Chevron(left),
-    };
-    vec![
-        arrow(true, at.x + at.w - 2.0 * side - 14.0 * u),
-        arrow(false, at.x + at.w - side - 8.0 * u),
-        Item {
-            clip: None,
-            rect: Rect {
-                x: at.x + 12.0 * u,
-                y: at.y + top,
-                w: at.w - 24.0 * u,
-                h: (at.h - top - 10.0 * u).max(0.0),
-            },
-            act: None,
-            look: Look::Month {
-                year,
-                month,
-                today: (m.today.0 == year && m.today.1 == month).then_some(m.today.2),
-                holidays: crate::calendar::holidays(year, month),
-            },
-        },
-    ]
 }
 
 const BLOCK_GAP: f32 = 8.0;
@@ -1083,35 +873,21 @@ const GROUP_H: f32 = 30.0;
 /// The items of the notifications, inside the area `at` of the panel, scrolled by `m.scroll`.
 /// Also how far it can be scrolled.
 pub fn note_items(m: &Model, at: Rect, u: f32) -> (Vec<Item>, f32) {
-    let mut out = Vec::new();
-    let (pad, head) = (10.0 * u, (4.0 + 34.0) * u);
+    let mut out = vec![title(&at, u, "Notificações")];
+    let (pad, head) = (PAD * u, (PAD + TITLE_H + GAP) * u);
     if total(m) > 0 {
-        let w = 84.0 * u;
-        out.push(Item {
-            clip: None,
-            rect: Rect {
-                x: at.x + at.w - w - 12.0 * u,
-                y: at.y + 5.0 * u,
-                w,
-                h: 32.0 * u,
-            },
-            act: Some(Act::ClearAll),
-            look: Look::Pill("Limpar tudo"),
-        });
+        out.push(title_pill(&at, u, "Limpar tudo".into(), Act::ClearAll));
     }
-    let list = Rect {
-        x: at.x + pad,
-        y: at.y + head,
-        w: at.w - 2.0 * pad,
-        h: (at.h - head - pad).max(0.0),
-    };
+    let list = Rect::new(
+        at.x + pad,
+        at.y + head,
+        at.w - 2.0 * pad,
+        (at.h - head - pad).max(0.0),
+    );
     if total(m) == 0 {
-        out.push(Item {
-            clip: Some(list),
-            rect: list,
-            act: None,
-            look: Look::Empty("Nada novo por aqui"),
-        });
+        let mut none = Item::new(list, None, Look::Empty("Nada novo por aqui"));
+        none.clip = Some(list);
+        out.push(none);
         return (out, 0.0);
     }
     // Width of the text of a notification: the block, its two margins and the cross.
@@ -1135,21 +911,13 @@ pub fn note_items(m: &Model, at: Rect, u: f32) -> (Vec<Item>, f32) {
     let max = (content - list.h).max(0.0);
     let top = list.y - m.scroll.clamp(0.0, max);
     let mut add = |rect: Rect, act: Option<Act>, look: Look| {
-        out.push(Item {
-            clip: Some(list),
-            rect,
-            act,
-            look,
-        })
+        let mut item = Item::new(rect, act, look);
+        item.clip = Some(list);
+        out.push(item);
     };
     for (g, start, height, rows) in layout {
         let group = &m.notes[g];
-        let block = Rect {
-            x: list.x,
-            y: top + start,
-            w: list.w,
-            h: height,
-        };
+        let block = Rect::new(list.x, top + start, list.w, height);
         add(block, None, Look::Block(group.colour));
         add(
             Rect {
@@ -1164,23 +932,18 @@ pub fn note_items(m: &Model, at: Rect, u: f32) -> (Vec<Item>, f32) {
             },
         );
         add(
-            Rect {
-                x: block.x + block.w - CROSS * u - 6.0 * u,
-                y: block.y + 4.0 * u,
-                w: CROSS * u,
-                h: CROSS * u,
-            },
+            Rect::new(
+                block.x + block.w - CROSS * u - 6.0 * u,
+                block.y + 4.0 * u,
+                CROSS * u,
+                CROSS * u,
+            ),
             Some(Act::ClearGroup(g)),
             Look::Cross,
         );
         for (g, n, ry, rh) in rows {
             let note = &group.notes[n];
-            let row = Rect {
-                x: block.x + 10.0 * u,
-                y: top + ry,
-                w: block.w - 20.0 * u,
-                h: rh,
-            };
+            let row = Rect::new(block.x + 10.0 * u, top + ry, block.w - 20.0 * u, rh);
             add(
                 row,
                 Some(Act::OpenNote(g, n)),
@@ -1195,12 +958,12 @@ pub fn note_items(m: &Model, at: Rect, u: f32) -> (Vec<Item>, f32) {
                 },
             );
             add(
-                Rect {
-                    x: row.x + row.w - CROSS * u + 4.0 * u,
-                    y: row.y + 4.0 * u,
-                    w: CROSS * u,
-                    h: CROSS * u,
-                },
+                Rect::new(
+                    row.x + row.w - CROSS * u + 4.0 * u,
+                    row.y + 4.0 * u,
+                    CROSS * u,
+                    CROSS * u,
+                ),
                 Some(Act::Remove(g, n)),
                 Look::Cross,
             );
@@ -1233,13 +996,9 @@ mod tests {
     use super::*;
     use crate::bright::{Kind, Screen};
 
-    fn area() -> Rect {
-        Rect {
-            x: 10.0,
-            y: 10.0,
-            w: 400.0,
-            h: 600.0,
-        }
+    /// The free part of the owner's monitor at 125%, and of a notebook at 150%.
+    fn inside(h: f32) -> Rect {
+        Rect::new(20.0, 20.0, 424.0, h)
     }
 
     fn screen(name: &str) -> Screen {
@@ -1250,71 +1009,25 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_arrow_of_a_tile_wins_over_the_tile() {
-        let m = Model::new();
-        let items = items(&m, area(), 1.0);
-        // The first tile: its arrow is at the right end, the rest is the main button.
-        let tile = items.iter().find(|i| i.act == Some(Act::Mic)).unwrap();
-        let arrow = hit(&items, tile.rect.x + tile.rect.w - 5.0, tile.rect.y + 10.0).unwrap();
-        assert_eq!(items[arrow].act, Some(Act::Open(Page::Mic)));
-        let main = hit(&items, tile.rect.x + 20.0, tile.rect.y + 10.0).unwrap();
-        assert_eq!(items[main].act, Some(Act::Mic));
-    }
-
-    #[test]
-    fn brightness_has_an_arrow_only_with_more_than_one_screen() {
-        let mut m = Model::new();
-        m.screens = vec![screen("A")];
-        let one = items(&m, area(), 1.0);
-        assert!(!one.iter().any(|i| i.act == Some(Act::Open(Page::Bright))));
-        m.screens.push(screen("B"));
-        let two = items(&m, area(), 1.0);
-        assert!(two.iter().any(|i| i.act == Some(Act::Open(Page::Bright))));
-    }
-
-    #[test]
-    fn no_slider_for_what_the_pc_does_not_have() {
-        let m = Model::new();
-        let all = items(&m, area(), 1.0);
-        assert!(!all.iter().any(|i| matches!(i.look, Look::Slider { .. })));
-    }
-
-    #[test]
-    fn the_main_page_fits_its_height() {
-        let mut m = Model::new();
-        m.volume = Some((0.5, false));
-        m.screens = vec![screen("A"), screen("B")];
-        for u in [1.0, 1.25, 1.5] {
-            let at = Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 412.0 * u,
-                h: main_height(&m, u),
-            };
-            for i in items(&m, at, u) {
-                assert!(i.rect.y + i.rect.h <= at.h + 1.0, "u={u} {:?}", i.look);
-            }
+    fn app(name: &str) -> App {
+        App {
+            exe: format!("{name}.exe"),
+            path: format!(r"C:\{name}\{name}.exe"),
+            name: name.into(),
+            icon: None,
+            pids: vec![],
+            weight: 0,
         }
     }
 
-    #[test]
-    fn every_page_has_a_way_back() {
-        let mut m = Model::new();
-        m.volume = Some((0.5, false));
-        for p in [
-            Page::More,
-            Page::Mic,
-            Page::Power,
-            Page::Awake,
-            Page::Project,
-            Page::Bright,
-            Page::Apps,
-            Page::Clip,
-        ] {
-            m.page = p;
-            let all = items(&m, area(), 1.0);
-            assert!(all.iter().any(|i| i.act == Some(Act::Back)), "{p:?}");
+    fn sound(name: &str) -> AppSound {
+        AppSound {
+            key: format!(r"c:\{name}\{name}.exe"),
+            name: name.into(),
+            icon: None,
+            level: 0.5,
+            muted: false,
+            playing: true,
         }
     }
 
@@ -1336,14 +1049,146 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_calendar_comes_only_with_at_most_two_notifications() {
+    fn full() -> Model {
         let mut m = Model::new();
-        assert!(calendar_shown(&m));
-        m.notes = vec![group("A", 1), group("B", 1)];
-        assert!(calendar_shown(&m));
-        m.notes.push(group("C", 1));
-        assert!(!calendar_shown(&m));
+        m.volume = Some((0.4, false));
+        m.mic = Some((0.8, false));
+        m.screens = vec![screen("A"), screen("B")];
+        m.wifi = Some(true);
+        m.bluetooth = Some(true);
+        m.dark = Some(true);
+        m.night = Some(false);
+        m.rate = Some(144);
+        m.mix.apps = (0..5).map(|i| sound(&format!("som{i}"))).collect();
+        m.apps = (0..8).map(|i| app(&format!("app{i}"))).collect();
+        m.notes = vec![group("A", 2), group("B", 3)];
+        m
+    }
+
+    #[test]
+    fn the_button_acts_and_its_name_opens_the_page() {
+        let m = full();
+        let p = main_page(&m, inside(1074.0), 1.0);
+        let round = p.items.iter().find(|i| i.act == Some(Act::Mic)).unwrap();
+        let r = round.rect;
+        let at = |y: f32| p.items[hit(&p.items, r.x + r.w / 2.0, y).unwrap()].act;
+        assert_eq!(at(r.y + r.h / 2.0), Some(Act::Mic));
+        assert_eq!(at(r.y + r.h + 8.0), Some(Act::Open(Page::Mic)));
+        assert_eq!(round.alt, Some(Act::Open(Page::Mic)));
+    }
+
+    #[test]
+    fn brightness_opens_a_page_only_with_more_than_one_screen() {
+        let mut m = full();
+        let opens = |m: &Model| {
+            let p = main_page(m, inside(1074.0), 1.0);
+            p.items
+                .iter()
+                .any(|i| i.act == Some(Act::Open(Page::Bright)))
+        };
+        assert!(opens(&m));
+        m.screens.pop();
+        assert!(!opens(&m));
+    }
+
+    #[test]
+    fn no_bar_for_what_the_pc_does_not_have() {
+        let p = main_page(&Model::new(), inside(1074.0), 1.0);
+        assert!(
+            !p.items
+                .iter()
+                .any(|i| matches!(i.look, Look::Pillar { .. }))
+        );
+        // What connects takes the place of the bars.
+        assert_eq!(p.areas[0].w, 424.0);
+    }
+
+    #[test]
+    fn the_blocks_do_not_touch_and_stay_inside() {
+        let m = full();
+        for (u, h) in [(1.0, 1074.0), (1.25, 1342.0), (1.5, 900.0), (1.0, 600.0)] {
+            let all = Rect::new(20.0, 20.0, 424.0 * u, h);
+            for slide in [0.0, 200.0, 9000.0] {
+                let mut m = m.clone();
+                m.slide = slide;
+                let p = main_page(&m, all, u);
+                for (i, a) in p.areas.iter().enumerate() {
+                    assert!(a.h == 0.0 || (a.y >= all.y && a.y + a.h <= all.y + all.h + 0.5));
+                    assert!(a.x >= all.x && a.x + a.w <= all.x + all.w + 0.5);
+                    for b in &p.areas[i + 1..] {
+                        let both = a.cut(b);
+                        assert!(both.w == 0.0 || both.h == 0.0, "{a:?} {b:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_screen_scrolls_to_the_end_of_the_notifications() {
+        let mut m = full();
+        let tall = main_page(&m, inside(2000.0), 1.0);
+        assert_eq!(tall.max, 0.0);
+        let short = main_page(&m, inside(600.0), 1.0);
+        assert!(short.max > 0.0);
+        m.slide = short.max;
+        let end = main_page(&m, inside(600.0), 1.0);
+        assert!((end.notes.y + end.notes.h - 620.0).abs() < 1.0);
+        assert!(end.notes.h >= NOTES_MIN - 1.0);
+    }
+
+    #[test]
+    fn what_scrolled_away_cannot_be_touched() {
+        let mut m = full();
+        m.slide = 300.0;
+        let p = main_page(&m, inside(600.0), 1.0);
+        for i in &p.items {
+            let c = i.clip.unwrap();
+            if c.w > 0.0 && c.h > 0.0 {
+                assert!(c.y >= 20.0 && c.y + c.h <= 620.5);
+            } else {
+                // Out of the panel as a whole: not even its own middle answers.
+                let (x, y) = (i.rect.x + i.rect.w / 2.0, i.rect.y + i.rect.h / 2.0);
+                assert!(!c.contains(x, y));
+            }
+        }
+        assert_eq!(hit(&p.items, 100.0, 10.0), None);
+    }
+
+    #[test]
+    fn the_menu_of_an_app_opens_under_the_icons_and_asks_twice() {
+        let mut m = full();
+        m.mix.apps.push(sound("app1"));
+        m.sel = Some(1);
+        let p = main_page(&m, inside(1074.0), 1.0);
+        let has = |p: &Main, act: Act| p.items.iter().any(|i| i.act == Some(act));
+        assert!(has(&p, Act::AppClose) && has(&p, Act::AppRestart) && has(&p, Act::AppQuiet));
+        m.sure = Some(Act::AppClose);
+        let p = main_page(&m, inside(1074.0), 1.0);
+        let twice = p
+            .items
+            .iter()
+            .filter(|i| matches!(&i.look, Look::Cell { text, .. } if text == "Toque de novo"));
+        assert_eq!(twice.count(), 1);
+        // An app with no sound has nothing to silence.
+        m.sel = Some(2);
+        assert!(!has(&main_page(&m, inside(1074.0), 1.0), Act::AppQuiet));
+    }
+
+    #[test]
+    fn the_last_minute_is_said_on_top_with_a_way_out() {
+        let mut m = full();
+        let before = main_page(&m, inside(1074.0), 1.0).areas.len();
+        m.off = Some(Off {
+            sleep: false,
+            at: "14:30".into(),
+            time: std::time::SystemTime::now(),
+            soon: true,
+        });
+        let p = main_page(&m, inside(1074.0), 1.0);
+        assert_eq!(p.areas.len(), before + 1);
+        let cancel = p.items.iter().find(|i| i.act == Some(Act::OffCancel));
+        assert!(cancel.unwrap().rect.y < 120.0);
     }
 
     #[test]
@@ -1351,13 +1196,7 @@ mod tests {
         let mut m = Model::new();
         m.notes = vec![group("Chat", 2)];
         m.hide = true;
-        let at = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 412.0,
-            h: 400.0,
-        };
-        let (items, _) = note_items(&m, at, 1.0);
+        let (items, _) = note_items(&m, Rect::new(0.0, 0.0, 412.0, 400.0), 1.0);
         for i in &items {
             if let Look::Message { title, text, .. } = &i.look {
                 assert_eq!(title, "Chat");
@@ -1371,12 +1210,7 @@ mod tests {
     fn the_list_scrolls_only_as_far_as_it_goes() {
         let mut m = Model::new();
         m.notes = (0..8).map(|i| group(&format!("App {i}"), 3)).collect();
-        let at = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 412.0,
-            h: 400.0,
-        };
+        let at = Rect::new(0.0, 0.0, 412.0, 400.0);
         let (_, max) = note_items(&m, at, 1.0);
         assert!(max > 0.0);
         m.scroll = max + 500.0;
@@ -1394,14 +1228,7 @@ mod tests {
     fn what_is_cut_by_the_list_cannot_be_touched() {
         let mut m = Model::new();
         m.notes = vec![group("A", 6)];
-        let at = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 412.0,
-            h: 300.0,
-        };
-        let (items, _) = note_items(&m, at, 1.0);
-        // The head of the area (the "Limpar tudo") is free; a cross far under the list is not.
+        let (items, _) = note_items(&m, Rect::new(0.0, 0.0, 412.0, 300.0), 1.0);
         let all = hit(&items, 380.0, 280.0).map(|i| items[i].act);
         assert!(all.is_none_or(|a| a != Some(Act::Remove(0, 5))));
     }

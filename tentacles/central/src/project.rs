@@ -6,7 +6,7 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_TOPOLOGY_EXTEND, DISPLAYCONFIG_TOPOLOGY_EXTERNAL, DISPLAYCONFIG_TOPOLOGY_ID,
     DISPLAYCONFIG_TOPOLOGY_INTERNAL, GetDisplayConfigBufferSizes, QDC_DATABASE_CURRENT,
     QueryDisplayConfig, SDC_APPLY, SDC_TOPOLOGY_CLONE, SDC_TOPOLOGY_EXTEND, SDC_TOPOLOGY_EXTERNAL,
-    SDC_TOPOLOGY_INTERNAL, SET_DISPLAY_CONFIG_FLAGS, SetDisplayConfig,
+    SDC_TOPOLOGY_INTERNAL, SDC_VALIDATE, SET_DISPLAY_CONFIG_FLAGS, SetDisplayConfig,
 };
 
 pub const MODES: [&str; 4] = [
@@ -48,15 +48,23 @@ pub fn read() -> Option<usize> {
     }
 }
 
-/// Applies one of [`MODES`] at once; false when Windows refuses (for example "only the second
-/// screen" with no second screen).
+const FLAGS: [SET_DISPLAY_CONFIG_FLAGS; 4] = [
+    SDC_TOPOLOGY_INTERNAL,
+    SDC_TOPOLOGY_CLONE,
+    SDC_TOPOLOGY_EXTEND,
+    SDC_TOPOLOGY_EXTERNAL,
+];
+
+/// Which of [`MODES`] Windows would take now. It only asks; nothing on the screens changes. With
+/// a single screen on (a notebook with the lid closed counts as off) only the first one passes.
+pub fn allowed() -> [bool; 4] {
+    FLAGS.map(|f| unsafe { SetDisplayConfig(None, None, SDC_VALIDATE | f) } == 0)
+}
+
+/// Applies one of [`MODES`] at once; false when Windows refuses. It takes as long as the screens
+/// take to change, so it is never called by the thread that draws.
 pub fn set(mode: usize) -> bool {
-    let flag: SET_DISPLAY_CONFIG_FLAGS = match mode {
-        0 => SDC_TOPOLOGY_INTERNAL,
-        1 => SDC_TOPOLOGY_CLONE,
-        2 => SDC_TOPOLOGY_EXTEND,
-        3 => SDC_TOPOLOGY_EXTERNAL,
-        _ => return false,
-    };
-    unsafe { SetDisplayConfig(None, None, SDC_APPLY | flag) == 0 }
+    FLAGS
+        .get(mode)
+        .is_some_and(|f| unsafe { SetDisplayConfig(None, None, SDC_APPLY | *f) } == 0)
 }

@@ -1,18 +1,21 @@
 //! The apps that run in the background with an icon near the clock. Windows 11 keeps a list of
 //! every program that ever put an icon there (`NotifyIconSettings`); the ones of that list that
-//! are running now are the ones shown. The person chooses which appear and in which order, and
-//! can open, hide or close one from the menu. Closing ends the process, so it is never offered
-//! for the system, for Explorer, for Kraken, or for Claude.
+//! are running now are the ones shown. The person chooses which appear and in which order. What
+//! can be done to one is what the taskbar does, with the same code. Closing ends the process, so
+//! it is never offered for the system, for Explorer, for Kraken, or for Claude.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use kraken_core::win::WideStr;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, SIZE, WPARAM};
+use kraken_dock::actions;
+use kraken_dock::apps::AppGroup;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
     RegOpenKeyExW,
@@ -23,13 +26,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
-    ShellExecuteW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_RESTORE,
-    SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
-};
-use windows::core::{BOOL, PWSTR};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::core::PWSTR;
 
 use crate::WM_APPS;
 use crate::notify::{ICON, Icon};
@@ -42,6 +41,18 @@ pub struct App {
     pub name: String,
     pub icon: Option<Arc<Icon>>,
     pub pids: Vec<u32>,
+    /// Memory that is only of this app, in bytes, all its processes together.
+    pub weight: u64,
+}
+
+/// "85 MB", "1,2 GB".
+pub fn weight(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb < 1000.0 {
+        format!("{mb:.0} MB")
+    } else {
+        format!("{:.1} GB", mb / 1024.0).replace('.', ",")
+    }
 }
 
 /// What the person chose: the apps that stay out, and the order of all.
@@ -203,8 +214,23 @@ fn with_icon() -> Vec<String> {
     out
 }
 
+/// The memory that only this process uses (the total also counts files shared by all).
+fn weight_of(process: HANDLE) -> u64 {
+    let mut m = PROCESS_MEMORY_COUNTERS_EX2 {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+        ..Default::default()
+    };
+    let cb = m.cb;
+    let got = unsafe { K32GetProcessMemoryInfo(process, &mut m as *mut _ as *mut _, cb) };
+    if got.as_bool() {
+        m.PrivateWorkingSetSize as u64
+    } else {
+        0
+    }
+}
+
 /// Every process of the person, as (file name in lower case, id, full path).
-fn processes() -> Vec<(String, u32, String)> {
+pub(crate) fn processes() -> Vec<(String, u32, String)> {
     let mut out = Vec::new();
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
@@ -251,9 +277,20 @@ pub fn running() -> Vec<App> {
         if !wanted.contains(&file) || protected(&path) {
             continue;
         }
+        let own = unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_or(0, |h| {
+                let own = weight_of(h);
+                let _ = CloseHandle(h);
+                own
+            })
+        };
         match apps.iter_mut().find(|a| a.exe == file) {
-            Some(a) => a.pids.push(pid),
+            Some(a) => {
+                a.pids.push(pid);
+                a.weight += own;
+            }
             None => apps.push(App {
+                weight: own,
                 name: kraken_core::names::of(&path),
                 icon: icon(&path),
                 exe: file,
@@ -266,7 +303,7 @@ pub fn running() -> Vec<App> {
     apps
 }
 
-fn icon(path: &str) -> Option<Arc<Icon>> {
+pub(crate) fn icon(path: &str) -> Option<Arc<Icon>> {
     unsafe {
         let item: IShellItemImageFactory =
             SHCreateItemFromParsingName(WideStr::new(path).pcwstr(), None).ok()?;
@@ -289,47 +326,34 @@ fn icon(path: &str) -> Option<Arc<Icon>> {
 
 // ---------------------------------------------------------------- acting
 
-struct Search {
-    pids: Vec<u32>,
-    found: Option<HWND>,
-}
-
-unsafe extern "system" fn each_window(hwnd: HWND, lp: LPARAM) -> BOOL {
-    let s = unsafe { &mut *(lp.0 as *mut Search) };
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    if s.pids.contains(&pid) && unsafe { IsWindowVisible(hwnd) }.as_bool() {
-        s.found = Some(hwnd);
-        return BOOL(0);
+/// The app as the taskbar knows it.
+fn group(app: &App) -> AppGroup {
+    AppGroup {
+        exe: app.path.clone(),
+        pids: app.pids.clone(),
+        windows: kraken_dock::apps::windows_of(&app.path),
     }
-    BOOL(1)
 }
 
 /// Brings the window of the app to the front; an app that has none open is started again, which
 /// most of them take as "show yourself".
 pub fn open(app: &App) {
-    let mut s = Search {
-        pids: app.pids.clone(),
-        found: None,
-    };
-    unsafe {
-        let _ = EnumWindows(Some(each_window), LPARAM(&mut s as *mut _ as isize));
-        match s.found {
-            Some(w) => {
-                let _ = ShowWindow(w, SW_RESTORE);
-                let _ = SetForegroundWindow(w);
-            }
-            None => {
-                ShellExecuteW(
-                    None,
-                    WideStr::new("open").pcwstr(),
-                    WideStr::new(&app.path).pcwstr(),
-                    None,
-                    None,
-                    SW_SHOWNORMAL,
-                );
-            }
-        }
+    actions::activate(&group(app), false);
+}
+
+/// Opens the folder where the program is.
+pub fn place(app: &App) {
+    actions::open_file_location(&group(app));
+}
+
+/// Closes the app and opens it again. One with no window cannot be asked to close: it is ended,
+/// which is why the menu asks twice.
+pub fn restart(app: &App) {
+    let g = group(app);
+    if !g.windows.is_empty() {
+        actions::restart(&g);
+    } else if close(app) {
+        actions::open(&g);
     }
 }
 
@@ -384,6 +408,7 @@ mod tests {
             name: e.into(),
             icon: None,
             pids: vec![],
+            weight: 0,
         };
         let mut apps = vec![mk("a.exe"), mk("b.exe"), mk("c.exe")];
         let prefs = Prefs {
@@ -393,6 +418,12 @@ mod tests {
         sort(&mut apps, &prefs);
         let names: Vec<_> = apps.iter().map(|a| a.exe.as_str()).collect();
         assert_eq!(names, ["c.exe", "a.exe", "b.exe"]);
+    }
+
+    #[test]
+    fn the_weight_is_short_to_read() {
+        assert_eq!(weight(85 * 1024 * 1024), "85 MB");
+        assert_eq!(weight(1_288_490_189), "1,2 GB");
     }
 
     /// Closes a copy of a harmless program that this test started itself.
@@ -415,6 +446,7 @@ mod tests {
             name: "fakeapp".into(),
             icon: None,
             pids: vec![child.id()],
+            weight: 0,
         };
         assert!(close(&app));
         assert!(child.wait().is_ok());

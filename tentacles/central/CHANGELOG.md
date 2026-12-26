@@ -2,6 +2,27 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.9.0 (2026-12-26)
+
+### Novo
+- O painel virou blocos por assunto: Conexão, Som, Tela, PC, Apps ao fundo e Notificações. O volume e o brilho são duas barras em pé, ao lado da Conexão.
+- Volume de cada app, com mudo no ícone. Os três primeiros ficam no painel e o resto na página Som. O Windows avisa quando um app começa a tocar ou muda de volume.
+- Página do microfone: mudo, volume, e quem está usando o microfone e a câmera agora.
+- TV sem fio: abre a lista de telas sem fio do Windows.
+- Gravar tela: abre o gravador do Windows, que pede o pedaço da tela.
+- Taxa da tela: troca os Hz do monitor onde o painel está.
+- Apagar tela: desliga só a imagem, e o PC segue ligado.
+- Desligar ou suspender daqui a 30 minutos, 1 hora ou 2 horas. Um minuto antes o painel abre, com som, e deixa cancelar ou adiar 30 minutos. Se o PC dormiu e a hora passou, não desliga.
+- Apps ao fundo com bloco próprio: um clique abre, o botão direito mostra o menu (abrir, mudo, local do arquivo, reiniciar, esconder e fechar). A página mostra a memória de cada um e tem Fechar todos. Reiniciar e fechar pedem dois toques.
+
+### Corrigido
+- Projetar mostra só os modos que o Windows aceita com as telas ligadas agora, e diz quando ele recusa. Antes o toque não fazia nada e não dizia por quê.
+- Abrir um app pela Central não abre mais ele como administrador.
+- O brilho do painel é o da tela onde ele está. A tela do notebook com a tampa fechada não aparece mais.
+
+### Tirado
+- Calendário (a ilha já tem um), a página Mais, capturar a tela e bloquear o PC.
+
 ## 0.8.1 (2026-12-23)
 
 ### Mudado

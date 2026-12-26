@@ -27,6 +27,8 @@ pub struct Monitor {
     pub name: String,
     pub size: (i32, i32),
     pub primary: bool,
+    /// The panel of a notebook. With the lid closed it is not in the list at all.
+    pub inside: bool,
 }
 
 pub fn list() -> Vec<Monitor> {
@@ -50,23 +52,24 @@ pub fn list() -> Vec<Monitor> {
             }
             let port = from_wide(&mi.szDevice);
             let r = mi.monitorInfo.rcMonitor;
-            let (id, name) = names
+            let (id, name, inside) = names
                 .get(&port)
                 .cloned()
-                .unwrap_or_else(|| (port.clone(), "Monitor".into()));
+                .unwrap_or_else(|| (port.clone(), "Monitor".into(), false));
             Monitor {
                 handle,
                 id,
                 name,
                 size: (r.right - r.left, r.bottom - r.top),
                 primary: mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+                inside,
             }
         })
         .collect()
 }
 
-/// Port ("\\.\DISPLAY1") to permanent id and name.
-fn names() -> HashMap<String, (String, String)> {
+/// Port ("\\.\DISPLAY1") to permanent id, name and whether it is the panel of the notebook.
+fn names() -> HashMap<String, (String, String, bool)> {
     let mut found = HashMap::new();
     unsafe {
         let (mut np, mut nm) = (0, 0);
@@ -103,9 +106,9 @@ fn names() -> HashMap<String, (String, String)> {
             {
                 continue;
             }
+            let inside = to.outputTechnology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL;
             let mut name = from_wide(&to.monitorFriendlyDeviceName);
             if name.is_empty() {
-                let inside = to.outputTechnology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL;
                 name = if inside {
                     "Tela do notebook"
                 } else {
@@ -114,7 +117,7 @@ fn names() -> HashMap<String, (String, String)> {
                 .into();
             }
             let id = from_wide(&to.monitorDevicePath);
-            found.insert(from_wide(&from.viewGdiDeviceName), (id, name));
+            found.insert(from_wide(&from.viewGdiDeviceName), (id, name, inside));
         }
     }
     found

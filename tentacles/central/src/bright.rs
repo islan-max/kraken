@@ -47,8 +47,51 @@ pub struct Screen {
 
 enum Order {
     /// Ask every screen: the monitors that exist, as (handle, name).
-    Read(Vec<(isize, String)>),
+    Read(Vec<Monitor>),
     Set(Kind, f32),
+}
+
+/// A screen of Windows, as the brightness needs it.
+#[derive(Clone, Debug)]
+pub struct Monitor {
+    pub handle: isize,
+    pub name: String,
+    /// The panel of the notebook.
+    pub inside: bool,
+}
+
+pub fn monitors() -> Vec<Monitor> {
+    kraken_dock::monitors::list()
+        .into_iter()
+        .map(|m| Monitor {
+            handle: m.handle.0 as isize,
+            name: m.name,
+            inside: m.inside,
+        })
+        .collect()
+}
+
+/// The screen where the panel is: its bar is the one of the main page.
+pub struct Here {
+    handle: isize,
+    inside: bool,
+}
+
+impl Here {
+    pub fn new(all: &[Monitor], handle: isize) -> Self {
+        Here {
+            handle,
+            inside: all.iter().any(|m| m.handle == handle && m.inside),
+        }
+    }
+
+    /// Puts the bar of this screen before the others.
+    pub fn first(&self, screens: &mut [Screen]) {
+        screens.sort_by_key(|s| match s.kind {
+            Kind::Internal => !self.inside,
+            Kind::Cable(h, _) => self.inside || h != self.handle,
+        });
+    }
 }
 
 /// The thread that talks to the screens, and what it found.
@@ -58,7 +101,7 @@ pub struct Bright {
 }
 
 impl Bright {
-    pub fn start(notify: HWND, monitors: Vec<(isize, String)>) -> Self {
+    pub fn start(notify: HWND, monitors: Vec<Monitor>) -> Self {
         let (orders, inbox) = channel();
         let found = Arc::new(Mutex::new(None));
         let notify = notify.0 as isize;
@@ -110,24 +153,27 @@ fn work(inbox: Receiver<Order>, found: Arc<Mutex<Option<Vec<Screen>>>>, notify: 
     }
 }
 
-fn read_all(monitors: &[(isize, String)]) -> Vec<Screen> {
+fn read_all(monitors: &[Monitor]) -> Vec<Screen> {
     let mut all = Vec::new();
-    if let Some(level) = internal_read() {
+    // The notebook answers with the lid closed too, but nobody sees that screen.
+    if monitors.iter().any(|m| m.inside)
+        && let Some(level) = internal_read()
+    {
         all.push(Screen {
             kind: Kind::Internal,
             name: "Tela do notebook".into(),
             level,
         });
     }
-    for (handle, name) in monitors {
-        with_monitors(*handle, |i, m| {
+    for screen in monitors.iter().filter(|m| !m.inside) {
+        with_monitors(screen.handle, |i, m| {
             let (mut lo, mut now, mut hi) = (0u32, 0u32, 0u32);
             if unsafe { GetMonitorBrightness(m.hPhysicalMonitor, &mut lo, &mut now, &mut hi) } != 0
                 && hi > lo
             {
                 all.push(Screen {
-                    kind: Kind::Cable(*handle, i),
-                    name: name.clone(),
+                    kind: Kind::Cable(screen.handle, i),
+                    name: screen.name.clone(),
                     level: (now - lo) as f32 / (hi - lo) as f32,
                 });
             }
@@ -248,5 +294,36 @@ fn internal_set(level: f32) {
             None,
         );
         let _ = CloseHandle(h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bar_of_this_screen_comes_first() {
+        let mk = |handle, inside| Monitor {
+            handle,
+            name: String::new(),
+            inside,
+        };
+        let all = [mk(1, true), mk(2, false), mk(3, false)];
+        let bars = || {
+            [Kind::Internal, Kind::Cable(2, 0), Kind::Cable(3, 0)].map(|kind| Screen {
+                kind,
+                name: String::new(),
+                level: 0.5,
+            })
+        };
+        for (handle, wanted) in [
+            (1, Kind::Internal),
+            (2, Kind::Cable(2, 0)),
+            (3, Kind::Cable(3, 0)),
+        ] {
+            let mut screens = bars();
+            Here::new(&all, handle).first(&mut screens);
+            assert!(screens[0].kind == wanted);
+        }
     }
 }

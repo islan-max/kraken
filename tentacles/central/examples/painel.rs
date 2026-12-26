@@ -28,6 +28,18 @@ fn main() -> windows::core::Result<()> {
         print!("{}", kraken_central::probe());
         return Ok(());
     }
+    // `--foto <arquivo.bmp> [pagina] [altura] [escala]`: a picture of the panel, with nothing on
+    // the screen.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--foto") {
+        let at = |i: usize, or: &str| args.get(i).cloned().unwrap_or_else(|| or.into());
+        let height = at(3, "1390").parse().unwrap_or(1390);
+        let scale = at(4, "1.25").parse().unwrap_or(1.25);
+        let r = kraken_central::photo(&at(1, "painel.bmp"), &at(2, ""), height, scale);
+        // Let go here: at the very end of the process Direct2D no longer takes it well (0x87A).
+        kraken_dock::gpu::Gpu::forget();
+        return r;
+    }
     let _warm = std::env::args().any(|a| a == "--com-gpu").then(|| {
         // The bars also draw text with this font, so Windows has it loaded already.
         let text = (|| -> windows::core::Result<_> {
