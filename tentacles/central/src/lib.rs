@@ -111,6 +111,8 @@ struct Open {
     /// What is on screen now, to answer the mouse.
     items: Vec<Item>,
     hover: Option<usize>,
+    /// Where the mouse is, while it is over the panel: the items change under it.
+    at: Option<(f32, f32)>,
     /// The bar being dragged.
     drag: Option<Item>,
     tracking: bool,
@@ -485,6 +487,11 @@ fn draw_open(o: &mut Open, m: &mut ui::Model) -> windows::core::Result<()> {
     let u = o.layout.u;
     let inside = o.layout.inside();
     let areas = compose(o, m, inside, u);
+    // Nothing else lights up while a bar is in the hand of the person.
+    o.hover = match (o.at, &o.drag) {
+        (Some((x, y)), None) => ui::hit(&o.items, x, y),
+        _ => None,
+    };
     if let Some((composer, glass, blocks)) = &mut o.glass {
         while blocks.len() < areas.len() {
             blocks.push(glass.inner(composer)?);
@@ -651,6 +658,7 @@ fn open_window(
             accent,
             items: Vec::new(),
             hover: None,
+            at: None,
             drag: None,
             tracking: false,
             sound,
@@ -841,6 +849,7 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
         let Some(o) = open.as_mut() else { return };
         match msg {
             WM_MOUSEMOVE => {
+                o.at = Some((x, y));
                 if !o.tracking {
                     o.tracking = true;
                     let mut t = TRACKMOUSEEVENT {
@@ -894,6 +903,7 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
             }
             _ => {
                 o.tracking = false;
+                o.at = None;
                 if o.hover.take().is_some() {
                     redraw = true;
                 }

@@ -2,6 +2,11 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.9.2 (2026-12-26)
+
+### Corrigido
+- O destaque fica sempre embaixo do mouse. Ao trocar de página ou fechar um app, ele parava num item qualquer até o mouse se mexer.
+
 ## 0.9.1 (2026-12-26)
 
 ### Corrigido
