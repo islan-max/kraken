@@ -276,7 +276,7 @@ pub struct Model {
     pub sure: Option<Act>,
     pub clips: Vec<Clip>,
     /// How the last reading of a piece of the screen went.
-    pub read: Option<bool>,
+    pub read: Option<&'static str>,
     /// What can be pulled out of the PC.
     pub drives: Vec<Drive>,
     /// The apps that open with Windows; `None` while they are being read.

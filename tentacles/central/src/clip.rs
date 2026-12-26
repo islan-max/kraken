@@ -5,13 +5,12 @@
 //! not kept either. A thread does the work: the program that copied may take long to answer.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use kraken_core::info;
 use kraken_core::win::WideStr;
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HLOCAL, HWND, LPARAM, LocalFree, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HLOCAL, HWND, LPARAM, LocalFree, RECT, WPARAM};
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
@@ -29,7 +28,7 @@ use windows::core::PCWSTR;
 
 use crate::join::Secret;
 use crate::picture::Shot;
-use crate::{WM_CLIP, reader};
+use crate::{WM_CLIP, reader, snip};
 
 /// How many are kept besides the pinned ones, and how long a text may be, in letters.
 const KEEP: usize = 10;
@@ -66,8 +65,6 @@ static LIST: Mutex<Vec<Clip>> = Mutex::new(Vec::new());
 /// One at a time with the clipboard, and the number of the last change already seen: what is put
 /// back from here also makes Windows tell that something was copied.
 static SEEN: Mutex<u32> = Mutex::new(0);
-/// The next picture is only to be read.
-static TO_READ: AtomicBool = AtomicBool::new(false);
 /// One at a time with the file of the pinned ones: the last to write is the last to have looked.
 static FILE: Mutex<()> = Mutex::new(());
 
@@ -79,6 +76,8 @@ fn hold<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
 pub const CHANGED: usize = 0;
 pub const READ: usize = 1;
 pub const NOTHING_TO_READ: usize = 2;
+/// It was read, but another program is holding the clipboard.
+pub const READ_ONLY: usize = 4;
 /// A text to put in the field of the password is waiting in [`pasted`].
 pub const PASTED: usize = 3;
 
@@ -120,7 +119,7 @@ pub fn start(notify: HWND) {
 
 /// The clipboard changed.
 pub fn changed(notify: HWND) {
-    thread(notify, |notify| {
+    thread(notify, |_| {
         let mut seen = hold(&SEEN);
         let now = unsafe { GetClipboardSequenceNumber() };
         if *seen == now {
@@ -132,30 +131,25 @@ pub fn changed(notify: HWND) {
             Raw::Png(p) => What::Picture(Arc::new(Shot::of_png(p).ok()?)),
             Raw::Dib(d) => What::Picture(Arc::new(Shot::of_dib(&d).ok()?)),
         };
-        if let What::Picture(shot) = &what
-            && TO_READ.swap(false, Ordering::Relaxed)
-        {
-            let Some(text) = reader::read(shot) else {
-                return Some(NOTHING_TO_READ);
-            };
-            let what = What::Text(text.as_str().into());
-            let copied = put_now(notify, &what);
-            *seen = unsafe { GetClipboardSequenceNumber() };
-            remember(what);
-            return Some(if copied { READ } else { CHANGED });
-        }
         remember(what);
         Some(CHANGED)
     });
 }
 
-/// The next picture is a piece of the screen to be read, not to be kept.
-pub fn read_next() {
-    TO_READ.store(true, Ordering::Relaxed);
-}
-
-pub fn read_no_more() {
-    TO_READ.store(false, Ordering::Relaxed);
+/// Reads the text in this part of the screen and copies it.
+pub fn read_screen(notify: HWND, part: RECT) {
+    thread(notify, move |notify| {
+        let text = snip::grab(part).and_then(|(w, h, px)| reader::read(w, h, &px));
+        let Some(text) = text else {
+            return Some(NOTHING_TO_READ);
+        };
+        let mut seen = hold(&SEEN);
+        let what = What::Text(text.as_str().into());
+        let copied = put_now(notify, &what);
+        *seen = unsafe { GetClipboardSequenceNumber() };
+        remember(what);
+        Some(if copied { READ } else { READ_ONLY })
+    });
 }
 
 static TO_WRITE: Mutex<Option<Secret>> = Mutex::new(None);

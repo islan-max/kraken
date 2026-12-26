@@ -5,17 +5,18 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::core::Result;
 
-use crate::picture::Shot;
+/// The largest side of a picture that can be read.
+pub fn most() -> u32 {
+    OcrEngine::MaxImageDimension().unwrap_or(2600)
+}
 
-/// The text, a line for each line. `None` when there is none, or Windows has no reader for the
-/// languages of this person.
-pub fn read(shot: &Shot) -> Option<String> {
+/// The text of BGRA pixels, a line for each line. `None` when there is none, or Windows has no
+/// reader for the languages of this person.
+pub fn read(w: u32, h: u32, px: &[u8]) -> Option<String> {
     (|| -> Result<String> {
         let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
-        let (w, h, px) = shot.pixels(OcrEngine::MaxImageDimension()?)?;
         let bytes = DataWriter::new()?;
-        bytes.WriteBytes(&px)?;
-        drop(px);
+        bytes.WriteBytes(px)?;
         let picture = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
             &bytes.DetachBuffer()?,
             BitmapPixelFormat::Bgra8,

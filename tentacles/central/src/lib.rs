@@ -74,7 +74,8 @@ const TIMER_AWAKE: usize = 2;
 /// once the mouse has had time to rest.
 const TIMER_OFF: usize = 3;
 const TIMER_DARK: usize = 4;
-pub(crate) const TIMER_SNIP: usize = 5;
+/// One shot, after the window of the whole screen is gone: the card lets go of what is left.
+pub(crate) const TIMER_REST: usize = 5;
 /// The slide is drawn by the compositor; this only says where it is.
 /// Seconds to come in and to go away (the same curve, like the plan).
 const SLIDE_SECS: f32 = 0.3;
@@ -312,7 +313,7 @@ impl Tentacle for Central {
             unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
         }
         unsafe {
-            for t in [TIMER_AWAKE, TIMER_OFF, TIMER_DARK] {
+            for t in [TIMER_AWAKE, TIMER_OFF, TIMER_DARK, TIMER_REST] {
                 let _ = KillTimer(Some(st.control), t);
             }
             let _ = DestroyWindow(st.control);
@@ -392,6 +393,7 @@ fn game_or_full_screen() -> bool {
 
 /// Starts to come in (making the window if it is not there).
 fn show() {
+    snip::stop();
     let made = with_state(|st| {
         if st.open.is_none() {
             let (gpu, composer) = match Gpu::shared() {
@@ -548,13 +550,16 @@ fn copied(what: usize) {
             });
         }
         // The piece of the screen was read: the panel comes back to say so.
-        clip::READ | clip::NOTHING_TO_READ => {
-            snip::stop();
+        clip::READ | clip::READ_ONLY | clip::NOTHING_TO_READ => {
             show();
             with_state(|st| {
                 open_page(&mut st.model, Page::Clip);
                 st.model.clips = clip::list();
-                st.model.read = Some(what == clip::READ);
+                st.model.read = Some(match what {
+                    clip::READ => "Texto da tela copiado: é só colar",
+                    clip::READ_ONLY => "Outro app travou a cópia: toque no texto",
+                    _ => "Não achei texto nessa parte da tela",
+                });
             });
         }
         _ => {
@@ -846,7 +851,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER if wp.0 == TIMER_AWAKE => awake_ended(),
         WM_TIMER if wp.0 == TIMER_OFF => off_time(),
         WM_TIMER if wp.0 == TIMER_DARK => dark_time(hwnd),
-        WM_TIMER if wp.0 == TIMER_SNIP => snip::stop(),
+        WM_TIMER if wp.0 == TIMER_REST => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_REST);
+            }
+            Gpu::rest();
+        }
         WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT | WM_NOTES | WM_NET | WM_APPS | WM_MIXER
         | WM_DEVICE | WM_USES | WM_DRIVES | WM_STARTUP => told(msg),
         WM_CLIP => copied(wp.0),
@@ -1130,8 +1140,8 @@ fn run(d: Do) {
             }
         }
         Do::Read => {
-            snip::start(CONTROL.get());
-            open_url("ms-screenclip:");
+            let accent = with_state(|st| kraken_dock::theme_for(&st.config).accent);
+            snip::start(accent.unwrap_or_default());
         }
         Do::Folder(path) => kraken_dock::actions::ask_explorer(&path.to_string_lossy()),
     }
@@ -1504,7 +1514,9 @@ fn act(
             later.extend([Do::Hide, Do::Url(list)]);
         }
         Act::Record => {
-            let recorder = "ms-screenclip://capture/video?user-agent=Kraken";
+            // As Windows itself opens it with Win+Shift+R. The documented way
+            // (`capture/video`) only opens the plain window of the tool.
+            let recorder = "ms-screenclip:?type=recording";
             later.extend([Do::Hide, Do::Url(recorder)]);
         }
         Act::ScreenOff => later.extend([Do::Hide, Do::Dark]),
@@ -1738,7 +1750,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
         let m = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
         let a = AREA.get();
         let inside = m.pt.x >= a.left && m.pt.x < a.right && m.pt.y >= a.top && m.pt.y < a.bottom;
-        if !inside && WANTED.get() {
+        if !inside && WANTED.get() && !snip::choosing() {
             unsafe {
                 let _ = PostMessageW(Some(CONTROL.get()), WM_CLOSE_PANEL, WPARAM(0), LPARAM(0));
             }
@@ -1817,7 +1829,7 @@ pub fn photo(file: &str, page: &str, height: i32, u: f32) -> windows::core::Resu
             m.route = Some(m.mix.apps[0].key.clone());
         }
         "inicio" => m.page = Page::Startup,
-        "copiados" => (m.page, m.read) = (Page::Clip, Some(true)),
+        "copiados" => (m.page, m.read) = (Page::Clip, Some("Texto da tela copiado: é só colar")),
         "pendrive" => {
             let drive = |disk, letter, name: &str, how| drives::Drive {
                 disk,
@@ -2106,7 +2118,8 @@ pub fn probe() -> String {
 /// Reads the text of a picture file (`painel --ler <arquivo>`), to try the reader without the
 /// screen or the clipboard.
 pub fn read_picture(file: &str) -> windows::core::Result<Option<String>> {
-    Ok(reader::read(&picture::open(file)?))
+    let (w, h, px) = picture::open(file)?.pixels(reader::most())?;
+    Ok(reader::read(w, h, &px))
 }
 
 #[cfg(test)]

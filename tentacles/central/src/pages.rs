@@ -476,10 +476,8 @@ fn short(text: &str) -> String {
 
 fn clip(m: &Model, at: Rect, u: f32) -> Sheet {
     let mut s = Sheet::new(at, u, "Copiados");
-    match m.read {
-        Some(true) => s.note("Texto da tela copiado: é só colar"),
-        Some(false) => s.note("Não achei texto nessa parte da tela"),
-        None => {}
+    if let Some(how) = m.read {
+        s.note(how);
     }
     s.choice("Copiar texto da tela ›", Some(Act::ScreenText), false);
     s.space(6.0);

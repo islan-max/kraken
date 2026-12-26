@@ -193,6 +193,44 @@ impl Fonts {
     }
 }
 
+/// How much darker the screen gets while a piece of it is chosen, and the line around the piece.
+const CHOOSING_ALPHA: f32 = 0.45;
+pub const EDGE: f32 = 2.0;
+/// The size of the words that explain it.
+pub const HINT: (f32, f32) = (330.0, 44.0);
+
+/// The screen while a piece of it is chosen: all of it darker, except the piece.
+pub fn choosing(
+    ctx: &ID2D1DeviceContext,
+    u: f32,
+    accent: [u8; 3],
+    piece: Option<&Rect>,
+    hint: Option<&Rect>,
+) -> Result<()> {
+    unsafe {
+        ctx.Clear(Some(&color([0, 0, 0], CHOOSING_ALPHA)));
+        if let Some(p) = piece {
+            let edge = (EDGE * u).round();
+            let around = p.inset(-edge);
+            let line = solid(ctx, accent, 1.0)?;
+            ctx.FillRectangle(&rect(around.x, around.y, around.w, around.h), &line);
+            let inside = rect(p.x, p.y, p.w, p.h);
+            ctx.PushAxisAlignedClip(&inside, D2D1_ANTIALIAS_MODE_ALIASED);
+            ctx.Clear(Some(&color([0, 0, 0], 0.0)));
+            ctx.PopAxisAlignedClip();
+        }
+        if let Some(h) = hint {
+            ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let pill = rounded(h, h.h / 2.0);
+            ctx.FillRoundedRectangle(&pill, &solid(ctx, rgb(WINDOW_DARK_SOLID), 1.0)?);
+            let words = "Arraste em volta do texto  ·  Esc cancela";
+            let ink = solid(ctx, INK, 1.0)?;
+            text(ctx, words, &Fonts::new(u)?.small_center, h, &ink);
+        }
+    }
+    Ok(())
+}
+
 /// What changes from one drawing to the next.
 pub struct View<'a> {
     pub items: &'a [Item],

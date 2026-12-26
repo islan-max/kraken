@@ -2,6 +2,15 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.10.1 (2026-12-26)
+
+### Mudado
+- Copiar texto da tela usa um recorte da própria Central: a tela escurece, a pessoa arrasta em volta do texto e ele é copiado ao soltar. Esc ou o botão direito desistem. O recorte do Windows pedia um toque a mais quando o lápis dele estava ligado, e deixava uma foto entre os copiados.
+
+### Corrigido
+- Gravar tela abria só a janela comum da Ferramenta de Captura. Agora abre direto no modo de vídeo, como o Win + Shift + R do Windows.
+- Se outro app estiver segurando a área de transferência, a Central avisa que leu o texto e deixa ele na lista para copiar.
+
 ## 0.10.0 (2026-12-26)
 
 ### Novo
