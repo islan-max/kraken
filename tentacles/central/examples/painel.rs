@@ -10,10 +10,39 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, MSG, TranslateMessage,
 };
 
+/// The memory that only this program uses.
+fn memory() -> usize {
+    use windows::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let mut m = PROCESS_MEMORY_COUNTERS_EX2::default();
+    m.cb = size_of_val(&m) as u32;
+    unsafe {
+        let _ = K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut m).cast(), m.cb);
+    }
+    m.PrivateWorkingSetSize / 1024
+}
+
 fn main() -> windows::core::Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    // A flag written wrong must not turn on a whole second Central.
+    const FLAGS: [&str; 6] = [
+        "--sair",
+        "--com-gpu",
+        "--sem-notificacoes",
+        "--sondar",
+        "--ler",
+        "--foto",
+    ];
+    if let Some(wrong) =
+        std::env::args().find(|a| a.starts_with("--") && !FLAGS.contains(&a.as_str()))
+    {
+        eprintln!("não conheço {wrong}; existem: {}", FLAGS.join(", "));
+        return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--sair") {
         kraken_central::ask_running_to_quit();
@@ -26,6 +55,20 @@ fn main() -> windows::core::Result<()> {
     }
     if std::env::args().nth(1).as_deref() == Some("--sondar") {
         print!("{}", kraken_central::probe());
+        return Ok(());
+    }
+    // `--ler <imagem>`: the text of a picture file, how long it takes and what it leaves in memory.
+    if std::env::args().nth(1).as_deref() == Some("--ler") {
+        let file = std::env::args().nth(2).unwrap_or_default();
+        println!("memória antes: {} KB", memory());
+        for _ in 0..3 {
+            let at = std::time::Instant::now();
+            let text = kraken_central::read_picture(&file)?;
+            println!("{:?}, memória {} KB", at.elapsed(), memory());
+            println!("{}", text.as_deref().unwrap_or("(sem texto)"));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        println!("memória depois de 10 s: {} KB", memory());
         return Ok(());
     }
     // `--foto <arquivo.bmp> [pagina] [altura] [escala]`: a picture of the panel, with nothing on

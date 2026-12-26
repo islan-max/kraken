@@ -405,7 +405,7 @@ fn clock(utc: i64) -> String {
 const FALLBACK: [u8; 3] = [0x70, 0x70, 0x70];
 
 /// The same icon that the app has in the start menu.
-fn icon(aumid: &str) -> Result<Arc<Icon>> {
+pub(crate) fn icon(aumid: &str) -> Result<Arc<Icon>> {
     unsafe {
         let path = WideStr::new(&format!(r"shell:AppsFolder\{aumid}"));
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(path.pcwstr(), None)?;
@@ -502,7 +502,7 @@ pub fn colour(px: &[u8]) -> [u8; 3] {
 const STORE: &str =
     r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 
-fn children(key: HKEY, path: &str) -> Vec<String> {
+pub(crate) fn children(key: HKEY, path: &str) -> Vec<String> {
     let mut out = Vec::new();
     unsafe {
         let mut k = HKEY::default();

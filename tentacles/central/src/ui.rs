@@ -6,10 +6,15 @@ use std::sync::Arc;
 
 use crate::apps::{App, Prefs};
 use crate::bright::Screen;
+use crate::clip::Clip;
 use crate::devices::Device;
+use crate::drives::{Drive, How};
+use crate::join::Secret;
 use crate::mixer::{AppSound, Mix};
 use crate::net::{Bt, Net};
 use crate::notify::{Group, Icon};
+use crate::picture::Shot;
+use crate::startup::Start;
 use crate::usage::Uses;
 
 pub const SLIDER_H: f32 = 44.0;
@@ -51,6 +56,8 @@ pub enum Page {
     Bluetooth,
     Sound,
     Apps,
+    /// The apps that open with Windows.
+    Startup,
     Clip,
 }
 
@@ -92,9 +99,17 @@ pub enum Act {
     AppDown,
     AppClose,
     CloseAll,
-    /// A copied text: goes back to the clipboard.
+    /// One of the apps that open with Windows: on or off.
+    Start(usize),
+    /// What was copied: goes back to the clipboard, or is kept for good.
     Clip(usize),
+    ClipPin(usize),
     ClipClear,
+    /// The person chooses a piece of the screen, and its text is copied.
+    ScreenText,
+    /// Opens the folder of a pen drive, and lets it be pulled out.
+    Drive(usize),
+    DriveOut(usize),
     Wifi,
     Bluetooth,
     Dark,
@@ -102,11 +117,18 @@ pub enum Act {
     /// A network of the list.
     Network(usize),
     Disconnect,
+    /// The password: writes in it, shows it, joins with it.
+    Key,
+    KeyShow,
+    KeyJoin,
     /// A Bluetooth device of the list.
     Device(usize),
     /// A sound device that comes out / goes in.
     Output(usize),
     Input(usize),
+    /// The list of where one app may come out, and one of the list (0 follows Windows).
+    Route(usize),
+    RouteTo(usize),
     ClearGroup(usize),
     /// Group, then note.
     Remove(usize, usize),
@@ -184,6 +206,41 @@ pub struct Off {
     pub soon: bool,
 }
 
+/// The network that is being joined.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Ask {
+    pub net: Net,
+    pub key: Secret,
+    pub show: bool,
+    pub step: Step,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Step {
+    Typing,
+    Joining,
+    Wrong,
+    Failed,
+}
+
+impl Ask {
+    pub fn new(net: Net) -> Self {
+        Ask {
+            net,
+            key: Secret::new(),
+            show: false,
+            step: Step::Typing,
+        }
+    }
+
+    /// There is a field to write in: the network has a password, and the one that Windows keeps
+    /// (if it keeps one) did not work.
+    pub fn writes(&self) -> bool {
+        let tried = matches!(self.step, Step::Wrong | Step::Failed);
+        self.net.lock.asks() && (self.net.profile.is_none() || tried || !self.key.text().is_empty())
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Model {
     pub page: Page,
@@ -217,7 +274,16 @@ pub struct Model {
     pub sel: Option<usize>,
     /// What was tapped once and only happens at the second tap.
     pub sure: Option<Act>,
-    pub clips: Vec<String>,
+    pub clips: Vec<Clip>,
+    /// How the last reading of a piece of the screen went.
+    pub read: Option<bool>,
+    /// What can be pulled out of the PC.
+    pub drives: Vec<Drive>,
+    /// The apps that open with Windows; `None` while they are being read.
+    pub starts: Option<Vec<Start>>,
+    pub ask: Option<Ask>,
+    /// The app whose way out is being chosen, by its key.
+    pub route: Option<String>,
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
     pub dark: Option<bool>,
@@ -258,6 +324,11 @@ impl Model {
             sel: None,
             sure: None,
             clips: Vec::new(),
+            read: None,
+            drives: Vec::new(),
+            starts: None,
+            ask: None,
+            route: None,
             wifi: None,
             bluetooth: None,
             dark: None,
@@ -267,6 +338,11 @@ impl Model {
             outs: Vec::new(),
             ins: Vec::new(),
         }
+    }
+
+    /// The keyboard is wanted here.
+    pub fn typing(&self) -> bool {
+        self.page == Page::Wifi && self.ask.as_ref().is_some_and(Ask::writes)
     }
 
     /// The app with sound that is this app of the background.
@@ -345,6 +421,30 @@ pub enum Look {
         on: bool,
     },
     Note(String),
+    /// A small line that opens something.
+    Link(String),
+    /// Where the password is written.
+    Field {
+        key: Secret,
+        show: bool,
+    },
+    /// Something with a picture, a name and a line under it.
+    Line {
+        glyph: char,
+        name: String,
+        sub: String,
+    },
+    /// An app with a switch.
+    Start {
+        icon: Option<Arc<Icon>>,
+        name: String,
+        sub: String,
+        on: bool,
+    },
+    /// A picture that was copied, with its size.
+    Shot(Arc<Shot>, String),
+    /// Keeps something for good.
+    Pin(bool),
     /// The colour behind the notifications of one app.
     Block([u8; 3]),
     Group {
@@ -412,6 +512,11 @@ pub const CAST: char = '\u{EC15}';
 pub const RECORD: char = '\u{E714}';
 pub const SCREEN_OFF: char = '\u{E7F4}';
 pub const OFF_GLYPH: char = '\u{E7E8}';
+pub const DRIVE: char = '\u{E88E}';
+pub const EYE: char = '\u{E7B3}';
+pub const EYE_OFF: char = '\u{ED1A}';
+pub const PIN: char = '\u{E718}';
+pub const PINNED: char = '\u{E840}';
 
 /// One round button of a block.
 struct Cell {
@@ -728,6 +833,15 @@ pub fn main_page(m: &Model, inside: Rect, u: f32) -> Main {
     areas.push(at);
     y += h + gap;
 
+    // A pen drive: only while there is one.
+    if !m.drives.is_empty() {
+        let h = PAD + TITLE_H + 2.0 + m.drives.len() as f32 * ROW_H + PAD - 4.0;
+        let at = Rect::new(x, y, w, (h * u).round());
+        drives_block(&mut out, m, at, u);
+        y += at.h + gap;
+        areas.push(at);
+    }
+
     // The apps in the background, and the menu of the chosen one.
     let at = apps_block(&mut out, m, Rect::new(x, y, w, 0.0), u);
     y += at.h + gap;
@@ -762,6 +876,44 @@ pub fn main_page(m: &Model, inside: Rect, u: f32) -> Main {
     }
 }
 
+fn drives_block(out: &mut Vec<Item>, m: &Model, at: Rect, u: f32) {
+    out.push(title(&at, u, "Pendrive"));
+    let top = at.y + (PAD + TITLE_H + 2.0) * u;
+    for (i, d) in m.drives.iter().enumerate() {
+        let r = Rect::new(
+            at.x + (PAD - 4.0) * u,
+            top + i as f32 * ROW_H * u,
+            at.w - 2.0 * (PAD - 4.0) * u,
+            ROW_H * u,
+        );
+        let letters: Vec<String> = d.letters.iter().map(|l| format!("{l}:")).collect();
+        let sub = match d.how {
+            How::Here => format!("{}  ·  {}", letters.join(" "), crate::drives::room(d.free)),
+            How::Leaving => "Ejetando…".into(),
+            How::Busy => "Não deu: algum programa está usando".into(),
+            How::Safe => "Pode tirar do PC".into(),
+        };
+        let look = Look::Line {
+            glyph: if d.how == How::Safe { CHECK } else { DRIVE },
+            name: d.name.clone(),
+            sub,
+        };
+        let there = matches!(d.how, How::Here | How::Busy);
+        out.push(Item::new(r, there.then_some(Act::Drive(i)), look));
+        if there {
+            let (w, h) = (84.0 * u, 30.0 * u);
+            let r = Rect::new(
+                r.x + r.w - w - 4.0 * u,
+                (r.y + (r.h - h) / 2.0).round(),
+                w,
+                h,
+            );
+            let look = Look::Pill("Ejetar".into());
+            out.push(Item::new(r, Some(Act::DriveOut(i)), look));
+        }
+    }
+}
+
 /// The apps in the background; gives back the block, now with its height.
 fn apps_block(out: &mut Vec<Item>, m: &Model, mut at: Rect, u: f32) -> Rect {
     let shown: Vec<(usize, &App)> = m
@@ -774,9 +926,13 @@ fn apps_block(out: &mut Vec<Item>, m: &Model, mut at: Rect, u: f32) -> Rect {
     let x = at.x + PAD * u;
     let w = at.w - 2.0 * PAD * u;
     let mut y = at.y + (PAD + TITLE_H + GAP) * u;
-    if !m.apps.is_empty() {
-        out.push(title_pill(&at, u, "Todos".into(), Act::Open(Page::Apps)));
-    }
+    // With none open, what is left to see there is which ones open by themselves.
+    let (text, page) = if m.apps.is_empty() {
+        ("Abrem com o Windows", Page::Startup)
+    } else {
+        ("Todos", Page::Apps)
+    };
+    out.push(title_pill(&at, u, text.into(), Act::Open(page)));
     if shown.is_empty() {
         let r = Rect::new(x, y, w, 28.0 * u);
         out.push(Item::new(r, None, Look::Empty("Nenhum app ao fundo agora")));
@@ -1028,6 +1184,8 @@ mod tests {
             level: 0.5,
             muted: false,
             playing: true,
+            pids: vec![1],
+            to: None,
         }
     }
 
@@ -1173,6 +1331,39 @@ mod tests {
         // An app with no sound has nothing to silence.
         m.sel = Some(2);
         assert!(!has(&main_page(&m, inside(1074.0), 1.0), Act::AppQuiet));
+    }
+
+    #[test]
+    fn a_pen_drive_has_its_block_only_while_it_is_there() {
+        let mut m = full();
+        let before = main_page(&m, inside(1074.0), 1.0).areas.len();
+        let drive = |how: How| Drive {
+            disk: 1,
+            letters: vec!['E', 'F'],
+            name: "FOTOS".into(),
+            free: 0,
+            how,
+        };
+        let acts = |m: &Model| {
+            let p = main_page(m, inside(1074.0), 1.0);
+            let has = |a: Act| p.items.iter().any(|i| i.act == Some(a));
+            (p.areas.len(), has(Act::Drive(0)), has(Act::DriveOut(0)))
+        };
+        m.drives = vec![drive(How::Here)];
+        assert_eq!(acts(&m), (before + 1, true, true));
+        // While it leaves, and once it left, there is nothing to ask of it.
+        for how in [How::Leaving, How::Safe] {
+            m.drives = vec![drive(how)];
+            assert_eq!(acts(&m), (before + 1, false, false));
+        }
+        m.drives = vec![drive(How::Busy)];
+        assert_eq!(acts(&m), (before + 1, true, true));
+        // The button wins over the line that it is on.
+        let p = main_page(&m, inside(1074.0), 1.0);
+        let out = p.items.iter().find(|i| i.act == Some(Act::DriveOut(0)));
+        let r = out.unwrap().rect;
+        let at = hit(&p.items, r.x + 5.0, r.y + 5.0).unwrap();
+        assert_eq!(p.items[at].act, Some(Act::DriveOut(0)));
     }
 
     #[test]

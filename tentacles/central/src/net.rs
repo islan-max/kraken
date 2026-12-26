@@ -5,7 +5,6 @@
 
 use std::sync::Mutex;
 
-use kraken_core::win::WideStr;
 use windows::Devices::Bluetooth::{
     BluetoothConnectionStatus, BluetoothDevice, BluetoothMajorClass,
 };
@@ -17,23 +16,24 @@ use windows::Win32::Devices::Bluetooth::{
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::NetworkManagement::WiFi::{
     WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
-    WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST,
-    WlanCloseHandle, WlanConnect, WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory,
-    WlanGetAvailableNetworkList, WlanOpenHandle, WlanScan, dot11_BSS_type_any,
-    wlan_connection_mode_profile,
+    WLAN_AVAILABLE_NETWORK_LIST, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanDisconnect,
+    WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanScan,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::GUID;
 
 use crate::WM_NET;
+use crate::join::{self, Joined, Lock, Secret};
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Net {
     pub ssid: String,
+    /// The name as the bytes that the network sends, which may not be a text.
+    pub raw: Vec<u8>,
     /// 0 to 100.
     pub signal: u32,
-    pub secured: bool,
+    pub lock: Lock,
     pub connected: bool,
     /// The name of the saved profile: without it Windows has to ask for a password.
     pub profile: Option<String>,
@@ -55,12 +55,15 @@ pub struct Found {
     pub radios: Option<(Option<bool>, Option<bool>)>,
     pub nets: Option<Vec<Net>>,
     pub bts: Option<Vec<Bt>>,
+    /// How the last try to join a network went.
+    pub joined: Option<(Net, Joined)>,
 }
 
 pub static FOUND: Mutex<Found> = Mutex::new(Found {
     radios: None,
     nets: None,
     bts: None,
+    joined: None,
 });
 
 pub fn take() -> Found {
@@ -77,7 +80,8 @@ pub enum Job {
     Radios,
     SetRadio(Which, bool),
     Nets,
-    Connect(String),
+    /// With the password that was typed, or by what Windows already knows.
+    Join(Net, Option<Secret>),
     Disconnect,
     Bts,
     /// Connect (true) or let go (false) of a device by its address.
@@ -121,10 +125,9 @@ fn run(job: Job) {
             put(|f| f.radios = Some(radios()));
         }
         Job::Nets => put(|f| f.nets = Some(nets(true))),
-        Job::Connect(profile) => {
-            connect(&profile);
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            put(|f| f.nets = Some(nets(false)));
+        Job::Join(net, key) => {
+            let how = join(&net, key.as_ref());
+            put(|f| (f.joined, f.nets) = (Some((net, how)), Some(nets(false))));
         }
         Job::Disconnect => {
             disconnect();
@@ -182,17 +185,17 @@ fn set_radio(which: Which, on: bool) {
 
 // ---------------------------------------------------------------- Wi-Fi
 
-struct Wlan(HANDLE);
+pub(crate) struct Wlan(pub HANDLE);
 
 impl Wlan {
-    fn open() -> Option<Self> {
+    pub fn open() -> Option<Self> {
         let mut version = 0;
         let mut h = HANDLE::default();
         (unsafe { WlanOpenHandle(2, None, &mut version, &mut h) } == 0).then_some(Wlan(h))
     }
 
     /// The first Wi-Fi adapter.
-    fn adapter(&self) -> Option<GUID> {
+    pub fn adapter(&self) -> Option<GUID> {
         unsafe {
             let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
             if WlanEnumInterfaces(self.0, None, &mut list) != 0 || list.is_null() {
@@ -234,7 +237,8 @@ pub(crate) fn nets(scan: bool) -> Vec<Net> {
         let mut out: Vec<Net> = Vec::new();
         for n in items {
             let len = (n.dot11Ssid.uSSIDLength as usize).min(32);
-            let ssid = String::from_utf8_lossy(&n.dot11Ssid.ucSSID[..len]).into_owned();
+            let raw = n.dot11Ssid.ucSSID[..len].to_vec();
+            let ssid = String::from_utf8_lossy(&raw).into_owned();
             if ssid.is_empty() {
                 continue;
             }
@@ -245,8 +249,9 @@ pub(crate) fn nets(scan: bool) -> Vec<Net> {
             });
             let net = Net {
                 ssid,
+                raw,
                 signal: n.wlanSignalQuality,
-                secured: n.bSecurityEnabled.as_bool(),
+                lock: Lock::of(n.dot11DefaultAuthAlgorithm, n.bSecurityEnabled.as_bool()),
                 connected,
                 profile,
             };
@@ -265,19 +270,17 @@ pub(crate) fn nets(scan: bool) -> Vec<Net> {
     }
 }
 
-fn connect(profile: &str) {
-    let Some(w) = Wlan::open() else { return };
-    let Some(guid) = w.adapter() else { return };
-    let name = WideStr::new(profile);
-    let params = WLAN_CONNECTION_PARAMETERS {
-        wlanConnectionMode: wlan_connection_mode_profile,
-        strProfile: name.pcwstr(),
-        pDot11Ssid: std::ptr::null_mut(),
-        pDesiredBssidList: std::ptr::null_mut(),
-        dot11BssType: dot11_BSS_type_any,
-        dwFlags: 0,
+fn join(net: &Net, key: Option<&Secret>) -> Joined {
+    let Some(w) = Wlan::open() else {
+        return Joined::No;
     };
-    unsafe { WlanConnect(w.0, &guid, &params, None) };
+    let Some(guid) = w.adapter() else {
+        return Joined::No;
+    };
+    match (&net.profile, key) {
+        (Some(p), None) => join::known(w.0, &guid, p),
+        _ => join::new(w.0, &guid, net, key),
+    }
 }
 
 fn disconnect() {

@@ -1,7 +1,8 @@
 //! The volume of each app that has sound: the audio sessions of Windows, the same ones that its
-//! volume mixer shows. A thread lives only while the panel is open. It reads the list once, then
-//! sleeps until Windows says that something changed (a new app with sound, a volume, another
-//! device) or until the panel asks for a change.
+//! volume mixer shows, in every device that plays: an app may be sent to one that is not the
+//! default. A thread lives only while the panel is open. It reads the list once, then sleeps
+//! until Windows says that something changed (a new app with sound, a volume, another device) or
+//! until the panel asks for a change.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -12,11 +13,11 @@ use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{HWND, LPARAM, PROPERTYKEY, S_OK, WPARAM};
 use windows::Win32::Media::Audio::{
     AudioSessionDisconnectReason, AudioSessionState, AudioSessionStateActive,
-    AudioSessionStateExpired, DEVICE_STATE, EDataFlow, ERole, IAudioSessionControl,
-    IAudioSessionControl2, IAudioSessionEvents, IAudioSessionEvents_Impl, IAudioSessionManager2,
-    IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDeviceEnumerator,
-    IMMNotificationClient, IMMNotificationClient_Impl, ISimpleAudioVolume, MMDeviceEnumerator,
-    eConsole, eRender,
+    AudioSessionStateExpired, DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole,
+    IAudioSessionControl, IAudioSessionControl2, IAudioSessionEvents, IAudioSessionEvents_Impl,
+    IAudioSessionManager2, IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDevice,
+    IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, ISimpleAudioVolume,
+    MMDeviceEnumerator, eConsole, eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, STGM_READ,
@@ -26,6 +27,7 @@ use windows::core::{BOOL, GUID, Interface, PCWSTR, Ref, Result};
 use windows_core::implement;
 
 use crate::notify::Icon;
+use crate::route::Routes;
 use crate::{WM_DEVICE, WM_MIXER};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -39,6 +41,10 @@ pub struct AppSound {
     pub muted: bool,
     /// It has a sound open right now.
     pub playing: bool,
+    /// The processes of it that have sound.
+    pub pids: Vec<u32>,
+    /// The device chosen only for it; `None` when it follows Windows.
+    pub to: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -46,12 +52,16 @@ pub struct Mix {
     /// Where the sound comes out.
     pub out: String,
     pub apps: Vec<AppSound>,
+    /// Windows lets each app have its own device.
+    pub routes: bool,
 }
 
 enum Order {
     Read,
-    /// The default device is another one.
+    /// The default device is another one, or one came or went.
     Device,
+    /// The device of one app, by its processes.
+    To(Vec<u32>, Option<String>),
     Level(String, f32),
     Mute(String, bool),
     Quit,
@@ -102,6 +112,7 @@ struct OnDevice(Sender<Order>);
 
 impl IMMNotificationClient_Impl for OnDevice_Impl {
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        let _ = self.0.send(Order::Device);
         Ok(())
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
@@ -149,6 +160,10 @@ impl Mixer {
     pub fn mute(&self, key: &str, mute: bool) {
         let _ = self.orders.send(Order::Mute(key.into(), mute));
     }
+
+    pub fn send_to(&self, app: &AppSound, device: Option<String>) {
+        let _ = self.orders.send(Order::To(app.pids.clone(), device));
+    }
 }
 
 impl Drop for Mixer {
@@ -157,21 +172,18 @@ impl Drop for Mixer {
     }
 }
 
-/// The device in use, and what Windows was asked to tell about it.
+/// One device that plays, and what Windows was asked to tell about it.
 struct Device {
     manager: IAudioSessionManager2,
     made: IAudioSessionNotification,
     name: String,
     /// The sessions already heard, by the name that Windows gives to each one.
     heard: HashMap<String, (IAudioSessionControl, IAudioSessionEvents)>,
-    /// The volumes of each app, to change them.
-    volumes: HashMap<String, Vec<ISimpleAudioVolume>>,
 }
 
 impl Device {
-    fn open(all: &IMMDeviceEnumerator, me: &Sender<Order>) -> Result<Self> {
+    fn open(device: &IMMDevice, me: &Sender<Order>) -> Result<Self> {
         unsafe {
-            let device = all.GetDefaultAudioEndpoint(eRender, eConsole)?;
             let name = device
                 .OpenPropertyStore(STGM_READ)
                 .and_then(|p| p.GetValue(&PKEY_Device_FriendlyName))
@@ -185,18 +197,12 @@ impl Device {
                 made,
                 name,
                 heard: HashMap::new(),
-                volumes: HashMap::new(),
             })
         }
     }
 
-    fn read(
-        &mut self,
-        me: &Sender<Order>,
-        icons: &mut HashMap<String, Option<Arc<Icon>>>,
-    ) -> Vec<AppSound> {
-        let mut apps: Vec<AppSound> = Vec::new();
-        self.volumes.clear();
+    /// Adds the apps of this device to the ones already found in the others.
+    fn read(&mut self, me: &Sender<Order>, icons: &mut Icons, mix: &mut Sessions) {
         let mine = std::process::id();
         let _ = (|| -> Result<()> {
             unsafe {
@@ -236,14 +242,18 @@ impl Device {
                     let muted = volume.GetMute().is_ok_and(|m| m.as_bool());
                     let playing = state == AudioSessionStateActive;
                     let key = path.to_lowercase();
-                    self.volumes.entry(key.clone()).or_default().push(volume);
-                    match apps.iter_mut().find(|a| a.key == key) {
-                        // What plays is what is heard: its numbers are the ones shown.
-                        Some(a) if playing && !a.playing => {
-                            (a.level, a.muted, a.playing) = (level, muted, true);
+                    mix.volumes.entry(key.clone()).or_default().push(volume);
+                    match mix.apps.iter_mut().find(|a| a.key == key) {
+                        Some(a) => {
+                            // What plays is what is heard: its numbers are the ones shown.
+                            if playing && !a.playing {
+                                (a.level, a.muted, a.playing) = (level, muted, true);
+                            }
+                            if !system && !a.pids.contains(&pid) {
+                                a.pids.push(pid);
+                            }
                         }
-                        Some(_) => {}
-                        None => apps.push(AppSound {
+                        None => mix.apps.push(AppSound {
                             name: if system {
                                 "Sons do Windows".into()
                             } else {
@@ -261,15 +271,48 @@ impl Device {
                             level,
                             muted,
                             playing,
+                            pids: if system { Vec::new() } else { vec![pid] },
+                            to: None,
                         }),
                     }
                 }
             }
             Ok(())
         })();
-        sort(&mut apps);
-        apps
     }
+}
+
+type Icons = HashMap<String, Option<Arc<Icon>>>;
+
+/// What was found in all the devices together.
+#[derive(Default)]
+struct Sessions {
+    apps: Vec<AppSound>,
+    /// The volumes of each app, to change them.
+    volumes: HashMap<String, Vec<ISimpleAudioVolume>>,
+}
+
+/// Every device that is on, the default one first.
+fn devices(all: &IMMDeviceEnumerator, me: &Sender<Order>) -> Vec<Device> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(first) = all.GetDefaultAudioEndpoint(eRender, eConsole) else {
+            return out;
+        };
+        let name = |d: &IMMDevice| d.GetId().map(crate::own).unwrap_or_default();
+        let default = name(&first);
+        out.extend(Device::open(&first, me));
+        if let Ok(others) = all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
+            for i in 0..others.GetCount().unwrap_or(0) {
+                if let Ok(d) = others.Item(i)
+                    && name(&d) != default
+                {
+                    out.extend(Device::open(&d, me));
+                }
+            }
+        }
+    }
+    out
 }
 
 impl Drop for Device {
@@ -302,15 +345,26 @@ fn work(inbox: Receiver<Order>, me: Sender<Order>, found: Arc<Mutex<Option<Mix>>
         unsafe {
             let _ = all.RegisterEndpointNotificationCallback(&watch);
         }
-        let mut device = Device::open(&all, &me).ok();
-        let mut icons = HashMap::new();
+        let routes = Routes::open();
+        let mut places = devices(&all, &me);
+        let mut now = Sessions::default();
+        let mut icons = Icons::new();
         let mut read = true;
         loop {
             if std::mem::take(&mut read) {
-                let mix = device.as_mut().map_or_else(Mix::default, |d| Mix {
-                    apps: d.read(&me, &mut icons),
-                    out: d.name.clone(),
-                });
+                now = Sessions::default();
+                for d in &mut places {
+                    d.read(&me, &mut icons, &mut now);
+                }
+                sort(&mut now.apps);
+                for a in &mut now.apps {
+                    a.to = a.pids.first().and_then(|p| routes.get(*p));
+                }
+                let mix = Mix {
+                    apps: now.apps.clone(),
+                    out: places.first().map(|d| d.name.clone()).unwrap_or_default(),
+                    routes: routes.works(),
+                };
                 *found.lock().unwrap_or_else(|e| e.into_inner()) = Some(mix);
                 tell(WM_MIXER);
             }
@@ -322,11 +376,18 @@ fn work(inbox: Receiver<Order>, me: Sender<Order>, found: Arc<Mutex<Option<Mix>>
                 match order {
                     Order::Read => read = true,
                     Order::Device => other = true,
+                    Order::To(pids, device) => {
+                        for pid in pids {
+                            routes.set(pid, device.as_deref());
+                        }
+                        // What Windows kept is what is shown, even if it refused.
+                        read = true;
+                    }
                     Order::Level(key, v) => {
                         levels.insert(key, v);
                     }
                     Order::Mute(key, mute) => {
-                        for v in device.iter().filter_map(|d| d.volumes.get(&key)).flatten() {
+                        for v in now.volumes.get(&key).into_iter().flatten() {
                             unsafe {
                                 let _ = v.SetMute(mute, std::ptr::null());
                             }
@@ -336,7 +397,7 @@ fn work(inbox: Receiver<Order>, me: Sender<Order>, found: Arc<Mutex<Option<Mix>>
                 }
             }
             for (key, level) in levels {
-                for v in device.iter().filter_map(|d| d.volumes.get(&key)).flatten() {
+                for v in now.volumes.get(&key).into_iter().flatten() {
                     unsafe {
                         let _ = v.SetMasterVolume(level.clamp(0.0, 1.0), std::ptr::null());
                     }
@@ -346,14 +407,16 @@ fn work(inbox: Receiver<Order>, me: Sender<Order>, found: Arc<Mutex<Option<Mix>>
                 break;
             }
             if other {
-                // The old one is let go before the new one is asked for.
-                drop(device.take());
-                device = Device::open(&all, &me).ok();
+                // The old ones are let go before the new ones are asked for.
+                now = Sessions::default();
+                places.clear();
+                places = devices(&all, &me);
                 read = true;
                 tell(WM_DEVICE);
             }
         }
-        drop(device);
+        drop(now);
+        drop(places);
         unsafe {
             let _ = all.UnregisterEndpointNotificationCallback(&watch);
         }
@@ -375,6 +438,8 @@ mod tests {
             level: 1.0,
             muted: false,
             playing,
+            pids: Vec::new(),
+            to: None,
         };
         let mut all = vec![mk("", true), mk("a", false), mk("c", true), mk("b", true)];
         sort(&mut all);

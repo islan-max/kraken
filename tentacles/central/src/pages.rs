@@ -1,11 +1,19 @@
 //! The pages behind the main one: one subject each, from top to bottom, with a way back. A page
 //! longer than the panel scrolls under its title.
 
+use crate::clip::What;
+use crate::join::Lock;
+use crate::mixer::AppSound;
 use crate::net::Bt;
 use crate::ui::{
-    AWAKE, Act, GAP, HEADER_H, Item, Look, MIC, Model, OFF, Page, ROW_H, Rect, SLIDER_H, SUN,
-    menu_of, sound_row,
+    AWAKE, Act, Ask, EYE, EYE_OFF, GAP, HEADER_H, Item, Look, MIC, Model, OFF, Page, ROW_H, Rect,
+    SLIDER_H, SUN, Step, menu_of, sound_row,
 };
+
+/// A picture that was copied.
+const SHOT_H: f32 = 76.0;
+/// The button at the end of a line.
+const END_W: f32 = 40.0;
 
 /// Puts one thing under the other.
 struct Sheet {
@@ -97,6 +105,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> (Vec<Item>, f32) {
         Page::Bluetooth => bluetooth(m, at, u),
         Page::Sound => sound(m, at, u),
         Page::Apps => apps(m, at, u),
+        Page::Startup => startup(m, at, u),
         Page::Clip => clip(m, at, u),
     };
     let max = (s.y - at.y - at.h).max(0.0);
@@ -223,12 +232,18 @@ fn wifi(m: &Model, at: Rect, u: f32) -> Sheet {
     if !on {
         return s;
     }
+    if let Some(a) = &m.ask {
+        join(&mut s, a);
+        return s;
+    }
     s.note("Redes por perto");
     for (i, n) in m.nets.iter().enumerate() {
         let tag = match (n.connected, &n.profile) {
             (true, _) => "  ·  conectada",
             (false, Some(_)) => "  ·  salva",
-            (false, None) if n.secured => "  ·  pede senha",
+            (false, None) if n.lock.asks() => "  ·  pede senha",
+            (false, None) if n.lock == Lock::Other => "  ·  abre no Windows",
+            (false, None) if !n.connected => "  ·  aberta",
             _ => "",
         };
         let label = format!("{}{tag}", n.ssid);
@@ -237,9 +252,43 @@ fn wifi(m: &Model, at: Rect, u: f32) -> Sheet {
     if m.nets.iter().any(|n| n.connected) {
         s.pill("Desconectar", Act::Disconnect);
     }
-    s.space(6.0);
-    s.note("Rede nova: o Windows pede a senha");
     s
+}
+
+/// One network: its password, and how the try is going.
+fn join(s: &mut Sheet, a: &Ask) {
+    let name = &a.net.ssid;
+    let busy = a.step == Step::Joining;
+    if a.writes() {
+        s.note(format!("Senha de {name}"));
+        let r = s.take(SLIDER_H);
+        let look = Look::Field {
+            key: a.key.clone(),
+            show: a.show,
+        };
+        s.out.push(Item::new(r, Some(Act::Key), look));
+        let w = END_W * s.u;
+        let eye = Rect::new(r.x + r.w - w - 4.0 * s.u, r.y, w, r.h);
+        let look = Look::Spot(if a.show { EYE_OFF } else { EYE });
+        s.out.push(Item::new(eye, Some(Act::KeyShow), look));
+        s.space(4.0);
+    }
+    s.note(match a.step {
+        Step::Joining => format!("Conectando em {name}…"),
+        Step::Wrong => "O Windows disse que a senha não é essa".into(),
+        Step::Failed if a.net.lock.asks() => "Não conectou: confira a senha e o sinal".into(),
+        Step::Failed => "Não conectou: confira o sinal".into(),
+        Step::Typing if a.key.fits() => "Enter também conecta".into(),
+        Step::Typing => "A senha tem 8 letras ou mais".into(),
+    });
+    let ready = if a.writes() {
+        a.key.fits()
+    } else {
+        a.step != Step::Typing
+    };
+    if !busy && ready {
+        s.pill("Conectar", Act::KeyJoin);
+    }
 }
 
 fn device(s: &mut Sheet, i: usize, b: &Bt) {
@@ -265,13 +314,45 @@ fn bluetooth(m: &Model, at: Rect, u: f32) -> Sheet {
     s
 }
 
+/// Where one app comes out.
+fn route(s: &mut Sheet, m: &Model, a: &AppSound) {
+    s.note(format!("{} sai por", a.name));
+    s.choice("A saída do Windows", Some(Act::RouteTo(0)), a.to.is_none());
+    for (i, d) in m.outs.iter().enumerate() {
+        let chosen = a.to.as_ref() == Some(&d.id);
+        s.choice(d.name.clone(), Some(Act::RouteTo(i + 1)), chosen);
+    }
+    s.space(6.0);
+    s.note("O Windows lembra desta escolha");
+    s.note("Alguns apps só mudam depois de tocar de novo");
+}
+
 fn sound(m: &Model, at: Rect, u: f32) -> Sheet {
     let mut s = Sheet::new(at, u, "Som");
+    let chosen = m.route.as_ref();
+    if let Some(a) = chosen.and_then(|k| m.mix.apps.iter().find(|a| a.key == *k)) {
+        route(&mut s, m, a);
+        return s;
+    }
     if !m.mix.apps.is_empty() {
         s.note("Volume de cada app");
         for (i, a) in m.mix.apps.iter().enumerate() {
             let r = s.take(38.0);
             sound_row(&mut s.out, r, i, a);
+            // The sounds of Windows always follow it, and with one way out there is no choice.
+            let choice = m.mix.routes && !a.pids.is_empty();
+            if choice && (m.outs.len() > 1 || a.to.is_some()) {
+                let text = match &a.to {
+                    None => "Sai pela saída do Windows ›".into(),
+                    Some(id) => match m.outs.iter().find(|d| d.id == *id) {
+                        Some(d) => format!("Sai por {} ›", d.name),
+                        None => "Sai por um aparelho desligado agora ›".into(),
+                    },
+                };
+                let r = s.take(24.0);
+                let act = Some(Act::Route(i));
+                s.out.push(Item::new(r, act, Look::Link(text)));
+            }
             s.space(6.0);
         }
         s.space(8.0);
@@ -313,6 +394,9 @@ fn apps(m: &Model, at: Rect, u: f32) -> Sheet {
         s.note("Fechar encerra o app: o que não foi salvo se perde");
         return s;
     }
+    let page = Act::Open(Page::Startup);
+    s.choice("Apps que abrem com o Windows ›", Some(page), false);
+    s.space(6.0);
     if m.apps.is_empty() {
         s.note("Nenhum app com ícone perto do relógio");
         return s;
@@ -343,32 +427,102 @@ fn apps(m: &Model, at: Rect, u: f32) -> Sheet {
     s
 }
 
+fn startup(m: &Model, at: Rect, u: f32) -> Sheet {
+    let mut s = Sheet::new(at, u, "Abrem com o Windows");
+    let Some(all) = &m.starts else {
+        s.note("Lendo a lista…");
+        return s;
+    };
+    if all.is_empty() {
+        s.note("Nenhum app abre junto com o Windows");
+        return s;
+    }
+    if m.refused {
+        s.note("O Windows não deixou mudar: precisa de administrador");
+    } else {
+        s.note("Desligado não apaga nada, só não abre sozinho");
+    }
+    for (i, a) in all.iter().enumerate() {
+        let r = s.take(ROW_H);
+        let look = Look::Start {
+            icon: a.icon.clone(),
+            name: a.name.clone(),
+            sub: a.whose().into(),
+            on: a.on,
+        };
+        let act = (!a.fixed).then_some(Act::Start(i));
+        s.out.push(Item::new(r, act, look));
+        s.space(4.0);
+    }
+    s
+}
+
+/// The start of a text, in one line.
+fn short(text: &str) -> String {
+    const MOST: usize = 60;
+    let mut out = String::new();
+    // Only its start is looked at: a text may have tens of thousands of letters.
+    for word in text.split_whitespace().take(MOST) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.extend(word.chars().take(MOST));
+        if out.chars().count() > MOST {
+            break;
+        }
+    }
+    out
+}
+
 fn clip(m: &Model, at: Rect, u: f32) -> Sheet {
     let mut s = Sheet::new(at, u, "Copiados");
+    match m.read {
+        Some(true) => s.note("Texto da tela copiado: é só colar"),
+        Some(false) => s.note("Não achei texto nessa parte da tela"),
+        None => {}
+    }
+    s.choice("Copiar texto da tela ›", Some(Act::ScreenText), false);
+    s.space(6.0);
     if m.clips.is_empty() {
         s.note("Nada copiado desde que o Kraken abriu");
     }
     for (i, c) in m.clips.iter().enumerate() {
-        let line: String = c.split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut short: String = line.chars().take(40).collect();
-        if line.chars().count() > 40 {
-            short.push('…');
-        }
-        s.choice(short, Some(Act::Clip(i)), false);
+        let (h, look) = match &c.what {
+            What::Text(t) => (
+                ROW_H,
+                Look::Choice {
+                    label: short(t),
+                    checked: false,
+                },
+            ),
+            What::Picture(p) => {
+                let size = format!("Imagem  ·  {} × {}", p.w, p.h);
+                (SHOT_H, Look::Shot(p.clone(), size))
+            }
+        };
+        let r = s.take(h);
+        s.out.push(Item::new(r, Some(Act::Clip(i)), look));
+        let w = END_W * s.u;
+        let end = Rect::new(r.x + r.w - w - 4.0 * s.u, r.y, w, r.h);
+        let pin = Look::Pin(c.pinned);
+        s.out.push(Item::new(end, Some(Act::ClipPin(i)), pin));
     }
-    if !m.clips.is_empty() {
+    if m.clips.iter().any(|c| !c.pinned) {
         s.pill("Limpar", Act::ClipClear);
     }
     s.space(6.0);
-    s.note("Fica só na memória; some ao fechar o Kraken");
+    s.note("Os fixados ficam guardados, trancados na sua conta");
+    s.note("Os outros somem ao fechar o Kraken");
     s
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clip::Clip;
+    use crate::net::Net;
 
-    const ALL: [Page; 12] = [
+    const ALL: [Page; 13] = [
         Page::Mic,
         Page::Power,
         Page::Awake,
@@ -380,8 +534,29 @@ mod tests {
         Page::Bluetooth,
         Page::Sound,
         Page::Apps,
+        Page::Startup,
         Page::Clip,
     ];
+
+    fn clips(n: usize) -> Vec<Clip> {
+        (0..n)
+            .map(|i| Clip {
+                what: What::Text(format!("texto {i}").as_str().into()),
+                pinned: i == 0,
+            })
+            .collect()
+    }
+
+    fn net(lock: Lock, profile: Option<&str>) -> Net {
+        Net {
+            ssid: "Rede".into(),
+            raw: b"Rede".to_vec(),
+            signal: 50,
+            lock,
+            connected: false,
+            profile: profile.map(Into::into),
+        }
+    }
 
     fn at() -> Rect {
         Rect::new(10.0, 10.0, 400.0, 600.0)
@@ -390,7 +565,7 @@ mod tests {
     #[test]
     fn every_page_has_a_way_back_that_does_not_scroll() {
         let mut m = Model::new();
-        m.clips = (0..40).map(|i| format!("texto {i}")).collect();
+        m.clips = clips(40);
         m.scroll = 5000.0;
         for p in ALL {
             m.page = p;
@@ -404,13 +579,96 @@ mod tests {
     fn a_long_page_scrolls_to_its_end() {
         let mut m = Model::new();
         m.page = Page::Clip;
-        m.clips = (0..40).map(|i| format!("texto {i}")).collect();
+        m.clips = clips(40);
         let (_, max) = items(&m, at(), 1.0);
         assert!(max > 0.0);
         m.scroll = max;
         let (all, _) = items(&m, at(), 1.0);
         let last = all.last().unwrap().rect;
         assert!(last.y + last.h <= 611.0);
+    }
+
+    #[test]
+    fn a_new_network_is_joined_only_with_a_password_that_can_be_one() {
+        let mut m = Model::new();
+        (m.page, m.wifi) = (Page::Wifi, Some(true));
+        let has = |m: &Model, act: Act| items(m, at(), 1.0).0.iter().any(|i| i.act == Some(act));
+        let mut ask = Ask::new(net(Lock::Wpa2, None));
+        m.ask = Some(ask.clone());
+        assert!(m.typing() && has(&m, Act::Key) && !has(&m, Act::KeyJoin));
+        ask.key.extend("inventada".chars());
+        m.ask = Some(ask.clone());
+        assert!(has(&m, Act::KeyJoin));
+        // While it is going there is nothing to press twice.
+        ask.step = Step::Joining;
+        m.ask = Some(ask);
+        assert!(!has(&m, Act::KeyJoin));
+        // The keyboard is only wanted while that page is the one open.
+        m.page = Page::Main;
+        assert!(!m.typing());
+    }
+
+    #[test]
+    fn a_known_network_asks_for_the_password_only_when_the_kept_one_fails() {
+        let mut ask = Ask::new(net(Lock::Wpa3, Some("Rede")));
+        ask.step = Step::Joining;
+        assert!(!ask.writes());
+        ask.step = Step::Wrong;
+        assert!(ask.writes());
+        // An open one never has where to write.
+        let mut open = Ask::new(net(Lock::Open, None));
+        open.step = Step::Failed;
+        assert!(!open.writes());
+    }
+
+    #[test]
+    fn the_way_out_of_an_app_is_offered_only_when_there_is_a_choice() {
+        let mut m = Model::new();
+        m.page = Page::Sound;
+        let device = |id: &str| crate::devices::Device {
+            id: id.into(),
+            name: id.into(),
+            default: false,
+        };
+        let app = |key: &str, pids: Vec<u32>| AppSound {
+            key: key.into(),
+            name: key.into(),
+            icon: None,
+            level: 1.0,
+            muted: false,
+            playing: true,
+            pids,
+            to: None,
+        };
+        m.mix.apps = vec![app("a", vec![7]), app("", Vec::new())];
+        m.mix.routes = true;
+        m.outs = vec![device("x")];
+        let links = |m: &Model| {
+            let (all, _) = items(m, at(), 1.0);
+            all.iter()
+                .filter(|i| matches!(i.act, Some(Act::Route(_))))
+                .count()
+        };
+        assert_eq!(links(&m), 0);
+        m.outs.push(device("y"));
+        // Not for the sounds of Windows.
+        assert_eq!(links(&m), 1);
+        m.mix.apps[0].to = Some("y".into());
+        m.route = Some("a".into());
+        let (all, _) = items(&m, at(), 1.0);
+        let checked: Vec<_> = all
+            .iter()
+            .filter(|i| matches!(i.look, Look::Choice { checked: true, .. }))
+            .map(|i| i.act)
+            .collect();
+        assert_eq!(checked, [Some(Act::RouteTo(2))]);
+    }
+
+    #[test]
+    fn a_long_text_is_shown_by_its_start() {
+        assert_eq!(short("  olá \n\t mundo "), "olá mundo");
+        assert!(short(&"palavra ".repeat(9000)).chars().count() < 130);
+        assert!(short(&"a".repeat(50_000)).len() <= 60);
     }
 
     #[test]

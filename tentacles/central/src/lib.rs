@@ -7,29 +7,37 @@ mod apps;
 mod bright;
 mod clip;
 mod devices;
+mod drives;
+mod join;
 mod looks;
 mod mixer;
 mod net;
 mod notify;
 mod pages;
 mod paint;
+mod picture;
 mod power;
 mod project;
 mod rate;
+mod reader;
+mod route;
+mod snip;
 mod sound;
+mod startup;
 mod ui;
 mod usage;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
+use join::{Joined, Lock};
 use kraken_core::config::Config;
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
 use kraken_dock::glass::{Composer, Glass, Inner};
 use kraken_dock::gpu::{self, Gpu, WindowTarget};
-use ui::{Act, Item, Page, Rect};
+use ui::{Act, Item, Page, Rect, Step};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::Gdi::{
@@ -66,6 +74,7 @@ const TIMER_AWAKE: usize = 2;
 /// once the mouse has had time to rest.
 const TIMER_OFF: usize = 3;
 const TIMER_DARK: usize = 4;
+pub(crate) const TIMER_SNIP: usize = 5;
 /// The slide is drawn by the compositor; this only says where it is.
 /// Seconds to come in and to go away (the same curve, like the plan).
 const SLIDE_SECS: f32 = 0.3;
@@ -92,6 +101,11 @@ pub(crate) const WM_DEVICE: u32 = WM_APP + 13;
 pub(crate) const WM_USES: u32 = WM_APP + 14;
 /// The screens took a change (1) or refused it (0).
 const WM_SCREENS: u32 = WM_APP + 15;
+/// What was copied changed; the number says how ([`clip::CHANGED`] and the others).
+pub(crate) const WM_CLIP: u32 = WM_APP + 16;
+/// What can be pulled out of the PC, and the apps that open with Windows, are read.
+pub(crate) const WM_DRIVES: u32 = WM_APP + 17;
+pub(crate) const WM_STARTUP: u32 = WM_APP + 18;
 
 /// Sizes at 100%.
 pub(crate) const WIDTH: f32 = 440.0;
@@ -146,6 +160,12 @@ enum Do {
     Project(usize),
     Rate(String, u32),
     Dark,
+    /// The person tapped where the password is written.
+    Type,
+    /// The folder of a pen drive.
+    Folder(std::path::PathBuf),
+    /// The person chooses a piece of the screen to read.
+    Read,
 }
 
 struct State {
@@ -164,6 +184,8 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// The window that had the keyboard before the panel took it to write a password.
+    static BEFORE: Cell<Option<HWND>> = const { Cell::new(None) };
 }
 
 /// What the hooks read from their own threads.
@@ -248,6 +270,7 @@ impl Tentacle for Central {
         unsafe {
             let _ = AddClipboardFormatListener(control);
         }
+        clip::start(control);
         // Win+A and Esc come from the one keyboard hook of the dock, which has its own thread.
         let keyboard_hook = kraken_dock::keys::Hook::new();
         if keyboard_hook.is_none() {
@@ -432,6 +455,7 @@ fn show() {
 
 fn hide() {
     WANTED.set(false);
+    snip::stop();
     with_state(|st| {
         if st.open.is_some() {
             st.going_in = false;
@@ -439,6 +463,121 @@ fn hide() {
             kraken_dock::pace::run(st.control, WM_PACE);
         }
     });
+    keyboard();
+}
+
+/// The panel never takes the keyboard from what the person is using, except while there is a
+/// password to write in it; then it gives it back to whoever had it.
+fn keyboard() {
+    let Some((panel, typing)) = with_state(|st| {
+        let o = st.open.as_ref()?;
+        Some((o.hwnd, st.going_in && st.model.typing()))
+    })
+    .flatten() else {
+        return;
+    };
+    if typing && BEFORE.get().is_none() {
+        BEFORE.set(Some(unsafe { GetForegroundWindow() }));
+        kraken_dock::actions::focus(panel);
+    } else if !typing && let Some(before) = BEFORE.take() {
+        // If the person already went somewhere else, that is where they want to be.
+        unsafe {
+            if GetForegroundWindow() == panel && !before.is_invalid() {
+                let _ = SetForegroundWindow(before);
+            }
+        }
+    }
+}
+
+/// A key while a password is being written.
+fn typed(key: u32) {
+    const BACKSPACE: u32 = 8;
+    const ENTER: u32 = 13;
+    const PASTE: u32 = 0x16;
+    const CTRL_BACKSPACE: u32 = 0x7f;
+    let changed = with_state(|st| {
+        if !st.model.typing() {
+            return false;
+        }
+        let Some(a) = st.model.ask.as_mut().filter(|a| a.step != Step::Joining) else {
+            return false;
+        };
+        match key {
+            BACKSPACE => a.key.pop(),
+            CTRL_BACKSPACE => a.key.clear(),
+            ENTER => return join_now(a),
+            // The program that copied may take long to answer: not here.
+            PASTE => {
+                clip::paste(CONTROL.get());
+                return false;
+            }
+            _ => a.key.extend(char::from_u32(key)),
+        }
+        a.step = Step::Typing;
+        true
+    })
+    .unwrap_or(false);
+    if changed {
+        repaint();
+    }
+}
+
+/// Asks Windows to join the network, with what is written.
+fn join_now(a: &mut ui::Ask) -> bool {
+    let key = a.writes().then(|| a.key.clone());
+    if a.step == Step::Joining || key.as_ref().is_some_and(|k| !k.fits()) {
+        return false;
+    }
+    net::spawn(CONTROL.get(), net::Job::Join(a.net.clone(), key));
+    a.step = Step::Joining;
+    true
+}
+
+/// Something about what was copied.
+fn copied(what: usize) {
+    match what {
+        clip::PASTED => {
+            let Some(text) = clip::pasted() else { return };
+            with_state(|st| {
+                if st.model.typing()
+                    && let Some(a) = st.model.ask.as_mut().filter(|a| a.step != Step::Joining)
+                {
+                    a.key.extend(text.text().chars());
+                    a.step = Step::Typing;
+                }
+            });
+        }
+        // The piece of the screen was read: the panel comes back to say so.
+        clip::READ | clip::NOTHING_TO_READ => {
+            snip::stop();
+            show();
+            with_state(|st| {
+                open_page(&mut st.model, Page::Clip);
+                st.model.clips = clip::list();
+                st.model.read = Some(what == clip::READ);
+            });
+        }
+        _ => {
+            let seen = with_state(|st| {
+                let seen = st.open.is_some() && st.model.page == Page::Clip;
+                if seen {
+                    st.model.clips = clip::list();
+                }
+                seen
+            });
+            if seen != Some(true) {
+                return;
+            }
+        }
+    }
+    repaint();
+}
+
+/// Something was plugged in or pulled out while the panel is open.
+fn plugged(event: usize) {
+    if matches!(event as u32, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) {
+        drives::spawn(CONTROL.get(), None);
+    }
 }
 
 /// One tick of the slide: moves it by the time that really passed.
@@ -474,7 +613,12 @@ fn step() {
     // Arrived: no timer from now on. Gone: no window either.
     let gone = with_state(|st| {
         kraken_dock::pace::rest(st.control);
-        if st.going_in { None } else { st.open.take() }
+        if st.going_in {
+            return None;
+        }
+        // What was only for the open panel leaves with it: the pictures, a password half written.
+        open_page(&mut st.model, Page::Main);
+        st.open.take()
     })
     .flatten();
     if let Some(o) = gone {
@@ -639,6 +783,8 @@ fn open_window(
         model.night = looks::night();
         model.nets.clear();
         model.bts.clear();
+        model.drives.clear();
+        drives::spawn(control, None);
         net::spawn(control, net::Job::Radios);
         // The last list is shown at once, and the new one takes its place in a moment.
         apps::spawn(control);
@@ -700,8 +846,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER if wp.0 == TIMER_AWAKE => awake_ended(),
         WM_TIMER if wp.0 == TIMER_OFF => off_time(),
         WM_TIMER if wp.0 == TIMER_DARK => dark_time(hwnd),
+        WM_TIMER if wp.0 == TIMER_SNIP => snip::stop(),
         WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT | WM_NOTES | WM_NET | WM_APPS | WM_MIXER
-        | WM_DEVICE | WM_USES => told(msg),
+        | WM_DEVICE | WM_USES | WM_DRIVES | WM_STARTUP => told(msg),
+        WM_CLIP => copied(wp.0),
+        WM_CHAR => typed(wp.0 as u32),
+        WM_DEVICECHANGE if hwnd != CONTROL.get() => plugged(wp.0),
         WM_SCREENS => screens_changed(wp.0 == 1),
         WM_CLIPBOARDUPDATE if hwnd == CONTROL.get() => clip::changed(hwnd),
         WM_MOUSEWHEEL => wheel(((wp.0 >> 16) & 0xffff) as i16, hi(lp)),
@@ -777,6 +927,37 @@ fn told(msg: u32) {
                 if let Some(b) = found.bts {
                     model.bts = b;
                 }
+                if let Some((net, how)) = found.joined
+                    && let Some(a) = model.ask.as_mut()
+                    && a.step == Step::Joining
+                    && a.net.raw == net.raw
+                {
+                    match how {
+                        Joined::Yes => model.ask = None,
+                        Joined::Wrong => {
+                            a.key.clear();
+                            a.step = Step::Wrong;
+                        }
+                        Joined::No => a.step = Step::Failed,
+                    }
+                }
+            }
+            WM_DRIVES => {
+                if let Some(found) = drives::take() {
+                    model.drives = drives::merge(std::mem::take(&mut model.drives), found);
+                }
+            }
+            WM_STARTUP => {
+                if let Some(mut found) = startup::take()
+                    && model.page == Page::Startup
+                {
+                    // Nothing changes place under the mouse of the person.
+                    if let Some(old) = &model.starts {
+                        startup::keep_order(&mut found.all, old);
+                    }
+                    model.starts = Some(found.all);
+                    model.refused = found.refused;
+                }
             }
             WM_NOTES => {
                 if let Some(found) = o.notify.found.lock().unwrap().take() {
@@ -800,6 +981,7 @@ fn told(msg: u32) {
     .unwrap_or(false);
     if changed {
         repaint();
+        keyboard();
     }
 }
 
@@ -916,6 +1098,9 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
     for d in later {
         run(d);
     }
+    if msg == WM_LBUTTONDOWN {
+        keyboard();
+    }
 }
 
 /// Does what a click asked for, with the state already let go.
@@ -937,6 +1122,18 @@ fn run(d: Do) {
             // The hand is still on the mouse: the smallest move would light the screen again.
             SetTimer(Some(CONTROL.get()), TIMER_DARK, 1200, None);
         },
+        Do::Type => {
+            if let Some(h) = with_state(|st| st.open.as_ref().map(|o| o.hwnd)).flatten()
+                && unsafe { GetForegroundWindow() } != h
+            {
+                kraken_dock::actions::focus(h);
+            }
+        }
+        Do::Read => {
+            snip::start(CONTROL.get());
+            open_url("ms-screenclip:");
+        }
+        Do::Folder(path) => kraken_dock::actions::ask_explorer(&path.to_string_lossy()),
     }
 }
 
@@ -997,6 +1194,8 @@ fn open_page(m: &mut ui::Model, page: Page) {
     m.page = page;
     (m.scroll, m.slide) = (0.0, 0.0);
     (m.sel, m.sure, m.refused) = (None, None, false);
+    (m.ask, m.route, m.read, m.starts) = (None, None, None, None);
+    m.clips.clear();
 }
 
 /// What a click or a drag on one item does. True when the panel has to be drawn again.
@@ -1029,6 +1228,7 @@ fn act(
                 Page::Clip => m.clips = clip::list(),
                 Page::Project => m.allowed = project::allowed(),
                 Page::Rate => m.rates = rate::list(&o.device),
+                Page::Startup => startup::spawn(control, None),
                 Page::Sound => {
                     m.outs = devices::list(true);
                     m.ins = devices::list(false);
@@ -1067,16 +1267,30 @@ fn act(
             }
         }
         Act::Network(i) => {
-            if let Some(n) = m.nets.get(i).cloned() {
-                match n.profile {
-                    Some(p) if !n.connected => net::spawn(CONTROL.get(), net::Job::Connect(p)),
-                    Some(_) => {}
-                    None => {
-                        // A network that Windows does not know asks for a password: its own
-                        // screen does that.
-                        later.extend([Do::Url("ms-settings:network-wifi"), Do::Hide]);
+            if let Some(n) = m.nets.get(i).filter(|n| !n.connected).cloned() {
+                if n.profile.is_none() && n.lock == Lock::Other {
+                    // A user and a certificate, or too old: the screen of Windows does that.
+                    later.extend([Do::Url("ms-settings:network-wifi"), Do::Hide]);
+                } else {
+                    let mut a = ui::Ask::new(n);
+                    if !a.writes() {
+                        join_now(&mut a);
                     }
+                    m.ask = Some(a);
+                    m.scroll = 0.0;
                 }
+            }
+        }
+        Act::Key => later.push(Do::Type),
+        Act::KeyShow => {
+            if let Some(a) = &mut m.ask {
+                a.show = !a.show;
+            }
+            later.push(Do::Type);
+        }
+        Act::KeyJoin => {
+            if let Some(a) = &mut m.ask {
+                join_now(a);
             }
         }
         Act::Disconnect => net::spawn(CONTROL.get(), net::Job::Disconnect),
@@ -1100,10 +1314,44 @@ fn act(
                 m.ins = devices::list(false);
             }
         }
+        Act::Route(i) => {
+            m.route = m.mix.apps.get(i).map(|a| a.key.clone());
+            m.scroll = 0.0;
+        }
+        Act::RouteTo(i) => {
+            let device = i.checked_sub(1).and_then(|i| m.outs.get(i));
+            let device = device.map(|d| d.id.clone());
+            let key = m.route.take();
+            if let Some(a) = m.mix.apps.iter_mut().find(|a| Some(&a.key) == key.as_ref()) {
+                o.mixer.send_to(a, device.clone());
+                a.to = device;
+            }
+            m.scroll = 0.0;
+        }
+        Act::Drive(i) => {
+            if let Some(folder) = m.drives.get(i).and_then(drives::folder) {
+                later.extend([Do::Hide, Do::Folder(folder)]);
+            }
+        }
+        Act::DriveOut(i) => {
+            if let Some(d) = m.drives.get_mut(i) {
+                drives::spawn(CONTROL.get(), Some(d.clone()));
+                d.how = drives::How::Leaving;
+            }
+        }
+        Act::Start(i) => {
+            if let Some(s) = m.starts.as_mut().and_then(|all| all.get_mut(i)) {
+                startup::spawn(CONTROL.get(), Some((s.clone(), !s.on)));
+                s.on = !s.on;
+            }
+        }
         Act::Back => {
-            if m.sel.is_some() {
-                m.sel = None;
+            // A step inside a page goes back to the page, and a page to the one that opened it.
+            if m.sel.is_some() || m.ask.is_some() || m.route.is_some() {
+                (m.sel, m.ask, m.route) = (None, None, None);
                 m.scroll = 0.0;
+            } else if m.page == Page::Startup && !m.apps.is_empty() {
+                open_page(m, Page::Apps);
             } else {
                 open_page(m, Page::Main);
             }
@@ -1174,15 +1422,21 @@ fn act(
             }
         }
         Act::Clip(i) => {
-            if let Some(t) = m.clips.get(i).cloned() {
-                clip::put(CONTROL.get(), &t);
-                m.clips = clip::list();
+            if let Some(c) = m.clips.get(i) {
+                clip::put(CONTROL.get(), c.what.clone());
             }
+        }
+        Act::ClipPin(i) => {
+            if let Some(c) = m.clips.get(i) {
+                clip::pin(CONTROL.get(), &c.what);
+            }
+            m.clips = clip::list();
         }
         Act::ClipClear => {
             clip::clear();
-            m.clips.clear();
+            m.clips = clip::list();
         }
+        Act::ScreenText => later.extend([Do::Hide, Do::Read]),
         Act::Volume => {
             if let Some(e) = &o.sound.out {
                 e.set_level(level);
@@ -1547,6 +1801,36 @@ pub fn photo(file: &str, page: &str, height: i32, u: f32) -> windows::core::Resu
             m.allowed = [true, false, false, false];
         }
         "taxa" => m.page = Page::Rate,
+        "wifi" => m.page = Page::Wifi,
+        "senha" | "senha-errada" => {
+            m.page = Page::Wifi;
+            let mut a = ui::Ask::new(m.nets[2].clone());
+            a.key.extend("inventada-123".chars());
+            a.show = page == "senha-errada";
+            if a.show {
+                a.step = Step::Wrong;
+            }
+            m.ask = Some(a);
+        }
+        "saida" => {
+            m.page = Page::Sound;
+            m.route = Some(m.mix.apps[0].key.clone());
+        }
+        "inicio" => m.page = Page::Startup,
+        "copiados" => (m.page, m.read) = (Page::Clip, Some(true)),
+        "pendrive" => {
+            let drive = |disk, letter, name: &str, how| drives::Drive {
+                disk,
+                letters: vec![letter],
+                name: name.into(),
+                free: (disk as u64 * 11) << 30,
+                how,
+            };
+            m.drives = vec![
+                drive(1, 'E', "FOTOS", drives::How::Here),
+                drive(2, 'F', "Kingston", drives::How::Safe),
+            ];
+        }
         _ => {}
     }
     let l = paint::Layout::new(u, (0, height));
@@ -1617,7 +1901,51 @@ fn sample() -> ui::Model {
             level,
             muted,
             playing: true,
+            pids: vec![1],
+            to: (i == 0).then(|| "2".into()),
         });
+    }
+    m.mix.routes = true;
+    for (name, signal, lock, connected, saved) in [
+        ("Casa", 90, Lock::Wpa2, true, true),
+        ("Casa 5G", 80, Lock::Wpa3, false, true),
+        ("Vizinho", 50, Lock::Wpa2, false, false),
+        ("Empresa", 40, Lock::Other, false, false),
+        ("Praça", 30, Lock::Open, false, false),
+    ] {
+        m.nets.push(net::Net {
+            ssid: name.into(),
+            raw: name.as_bytes().to_vec(),
+            signal,
+            lock,
+            connected,
+            profile: saved.then(|| name.into()),
+        });
+    }
+    m.starts = Some(
+        m.apps
+            .iter()
+            .enumerate()
+            .map(|(i, a)| startup::Start::sample(&a.name, a.icon.clone(), i < 3, i % 3 == 2))
+            .collect(),
+    );
+    let wide = picture::Shot::made_up(640, 360);
+    let tall = picture::Shot::made_up(200, 420);
+    for (i, what) in [
+        Some(clip::What::Text("Rua Exemplo, 123, apto 45".into())),
+        wide.map(clip::What::Picture),
+        Some(clip::What::Text(
+            "Um texto mais comprido, que não cabe na linha e por isso acaba em três pontos".into(),
+        )),
+        tall.map(clip::What::Picture),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        m.clips.extend(what.map(|what| clip::Clip {
+            what,
+            pinned: i == 0,
+        }));
     }
     m.mix.out = "Fones de ouvido (WH-1000XM4)".into();
     m.volume = Some((0.4, false));
@@ -1633,12 +1961,12 @@ fn sample() -> ui::Model {
     }];
     (m.wifi, m.bluetooth) = (Some(true), Some(true));
     (m.dark, m.night) = (Some(true), Some(false));
-    for (name, default) in [
-        ("Fones de ouvido (WH-1000XM4)", true),
-        ("Alto-falantes", false),
+    for (id, name, default) in [
+        ("1", "Fones de ouvido (WH-1000XM4)", true),
+        ("2", "Alto-falantes", false),
     ] {
         m.outs.push(devices::Device {
-            id: String::new(),
+            id: id.into(),
             name: name.into(),
             default,
         });
@@ -1747,6 +2075,20 @@ pub fn probe() -> String {
     let _ = writeln!(out, "wifi: {:?}", net::nets(false));
     let _ = writeln!(out, "bluetooth: {:?}", net::paired());
     let at = Instant::now();
+    let _ = writeln!(out, "para tirar: {:?} ({:?})", drives::list(), at.elapsed());
+    let at = Instant::now();
+    let starts = startup::list();
+    let _ = writeln!(out, "abrem com o Windows ({:?}):", at.elapsed());
+    for s in starts {
+        let _ = writeln!(
+            out,
+            "  {} {}  ·  {}",
+            if s.on { "✓" } else { "–" },
+            s.name,
+            s.whose()
+        );
+    }
+    let at = Instant::now();
     let outs = devices::list(true);
     let _ = writeln!(out, "saidas: {outs:?} ({:?})", at.elapsed());
     let _ = writeln!(out, "entradas: {:?}", devices::list(false));
@@ -1759,6 +2101,12 @@ pub fn probe() -> String {
         level(&s.mic)
     );
     out
+}
+
+/// Reads the text of a picture file (`painel --ler <arquivo>`), to try the reader without the
+/// screen or the clipboard.
+pub fn read_picture(file: &str) -> windows::core::Result<Option<String>> {
+    Ok(reader::read(&picture::open(file)?))
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_OPTIONS_TARGET, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_MAP_OPTIONS_READ, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    ID2D1DeviceContext,
+    ID2D1DeviceContext, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -48,6 +48,8 @@ const SWITCH_OFF: f32 = 38.0 / 255.0;
 const INK: [u8; 3] = [0xf1, 0xf1, 0xf2];
 const DIM: [u8; 3] = [0xb6, 0xb9, 0xbc];
 const DANGER: [u8; 3] = [0xa0, 0xab, 0xff];
+/// How many letters of a password are shown at once.
+const SEEN: usize = 30;
 /// What is written on the accent colour.
 const ON_ACCENT: [u8; 3] = [0x0f, 0x1b, 0x21];
 
@@ -316,7 +318,7 @@ fn text(
     s: &str,
     f: &IDWriteTextFormat,
     at: &Rect,
-    brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+    brush: &ID2D1SolidColorBrush,
 ) {
     let wide: Vec<u16> = s.encode_utf16().collect();
     unsafe {
@@ -337,7 +339,7 @@ fn glyph(
     c: char,
     at: &Rect,
     small: bool,
-    brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+    brush: &ID2D1SolidColorBrush,
 ) {
     let mut b = [0u8; 4];
     let format = if small { &f.icon_small } else { &f.icon };
@@ -357,6 +359,40 @@ fn circle(r: &Rect, radius: f32) -> D2D1_ELLIPSE {
 
 fn lighter(c: u8) -> u8 {
     c + (255 - c) / 5
+}
+
+/// A name with a smaller line under it, `left` and `right` away from the ends of the row.
+fn two_lines(
+    ctx: &ID2D1DeviceContext,
+    f: &Fonts,
+    (name, sub): (&str, &str),
+    r: &Rect,
+    (left, right): (f32, f32),
+    u: f32,
+    (ink, dim): (&ID2D1SolidColorBrush, &ID2D1SolidColorBrush),
+) {
+    let line = |y: f32, h: f32| Rect::new(r.x + left, r.y + y * u, r.w - left - right, h * u);
+    text(ctx, name, &f.row, &line(4.0, 22.0), ink);
+    text(ctx, sub, &f.note, &line(24.0, 20.0), dim);
+}
+
+/// The switch at the right end of a row.
+fn toggle(ctx: &ID2D1DeviceContext, r: &Rect, on: bool, accent: [u8; 3], u: f32) -> Result<()> {
+    let (w, h) = (42.0 * u, 24.0 * u);
+    let at = Rect::new(r.x + r.w - w - 8.0 * u, r.y + (r.h - h) / 2.0, w, h);
+    let (body, knob, x) = if on {
+        let body = solid(ctx, accent, 1.0)?;
+        (body, solid(ctx, ON_ACCENT, 1.0)?, w - 12.0 * u)
+    } else {
+        let body = solid(ctx, [255, 255, 255], SWITCH_OFF)?;
+        (body, solid(ctx, [255, 255, 255], 1.0)?, 12.0 * u)
+    };
+    let side = Rect::new(at.x + x - 9.0 * u, at.y, 18.0 * u, h);
+    unsafe {
+        ctx.FillRoundedRectangle(&rounded(&at, h / 2.0), &body);
+        ctx.FillEllipse(&circle(&side, 9.0 * u), &knob);
+    }
+    Ok(())
 }
 
 /// The icon of an app in the middle of `at`.
@@ -614,65 +650,119 @@ fn item_draw(
                 if hot {
                     ctx.FillRoundedRectangle(&rounded(r, 12.0 * u), &white(HOVER_ALPHA)?);
                 }
-                let tw = r.w - 70.0 * u;
-                text(
+                two_lines(
                     ctx,
-                    label,
-                    &f.row,
-                    &Rect {
-                        x: r.x + 8.0 * u,
-                        y: r.y + 4.0 * u,
-                        w: tw,
-                        h: 22.0 * u,
-                    },
-                    &ink,
+                    f,
+                    (label, sub),
+                    r,
+                    (8.0 * u, 70.0 * u),
+                    u,
+                    (&ink, &dim),
                 );
-                text(
+                toggle(ctx, r, *on, accent, u)?;
+            }
+            Look::Start {
+                icon,
+                name,
+                sub,
+                on,
+            } => {
+                if hot {
+                    ctx.FillRoundedRectangle(&rounded(r, 12.0 * u), &white(HOVER_ALPHA)?);
+                }
+                let g = Rect::new(r.x + 6.0 * u, r.y, 28.0 * u, r.h);
+                match icon {
+                    Some(i) => picture(ctx, i, &g, 26.0 * u),
+                    None => glyph(ctx, f, ui::APP, &g, false, &dim),
+                }
+                two_lines(
                     ctx,
-                    sub,
-                    &f.note,
-                    &Rect {
-                        x: r.x + 8.0 * u,
-                        y: r.y + 24.0 * u,
-                        w: tw,
-                        h: 20.0 * u,
-                    },
-                    &dim,
+                    f,
+                    (name, sub),
+                    r,
+                    (44.0 * u, 66.0 * u),
+                    u,
+                    (&ink, &dim),
                 );
-                let (sw, sh) = (42.0 * u, 24.0 * u);
-                let at = Rect {
-                    x: r.x + r.w - sw - 8.0 * u,
-                    y: r.y + (r.h - sh) / 2.0,
-                    w: sw,
-                    h: sh,
-                };
-                let body = if *on {
-                    solid(ctx, accent, 1.0)?
-                } else {
-                    white(SWITCH_OFF)?
-                };
-                ctx.FillRoundedRectangle(&rounded(&at, sh / 2.0), &body);
-                let knob = if *on {
-                    solid(ctx, ON_ACCENT, 1.0)?
-                } else {
-                    solid(ctx, [255, 255, 255], 1.0)?
-                };
-                let kx = if *on {
-                    at.x + sw - 12.0 * u
-                } else {
-                    at.x + 12.0 * u
-                };
-                ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: Vector2 {
-                            x: kx,
-                            y: at.y + sh / 2.0,
-                        },
-                        radiusX: 9.0 * u,
-                        radiusY: 9.0 * u,
-                    },
-                    &knob,
+                toggle(ctx, r, *on, accent, u)?;
+            }
+            Look::Line {
+                glyph: c,
+                name,
+                sub,
+            } => {
+                if hot {
+                    ctx.FillRoundedRectangle(&rounded(r, 12.0 * u), &white(HOVER_ALPHA)?);
+                }
+                let g = Rect::new(r.x + 6.0 * u, r.y, 28.0 * u, r.h);
+                glyph(ctx, f, *c, &g, false, &ink);
+                two_lines(
+                    ctx,
+                    f,
+                    (name, sub),
+                    r,
+                    (44.0 * u, 96.0 * u),
+                    u,
+                    (&ink, &dim),
                 );
+            }
+            Look::Link(t) => {
+                if hot {
+                    ctx.FillRoundedRectangle(&rounded(r, r.h / 2.0), &white(0.08)?);
+                }
+                let at = Rect::new(r.x + 10.0 * u, r.y, r.w - 20.0 * u, r.h);
+                text(ctx, t, &f.note, &at, if hot { &ink } else { &dim });
+            }
+            Look::Field { key, show } => {
+                let shape = rounded(r, TILE_RADIUS * u);
+                ctx.FillRoundedRectangle(&shape, &white(AREA_ALPHA + 0.03)?);
+                let line = Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0);
+                let rim = solid(ctx, accent, 0.55)?;
+                ctx.DrawRoundedRectangle(&rounded(&line, TILE_RADIUS * u), &rim, 1.0, None);
+                // The end of it, which is where the person is writing, and the mark of where.
+                let from = key.text().len().saturating_sub(SEEN);
+                let mut end = String::with_capacity(SEEN * 3 + 1);
+                if *show {
+                    end.push_str(&key.text()[from..]);
+                } else {
+                    end.extend(std::iter::repeat_n('•', key.text().len() - from));
+                }
+                end.push('|');
+                let at = Rect::new(r.x + 14.0 * u, r.y, r.w - 62.0 * u, r.h);
+                text(ctx, &end, &f.row, &at, &ink);
+            }
+            Look::Shot(shot, size) => {
+                if hot {
+                    ctx.FillRoundedRectangle(&rounded(r, 12.0 * u), &white(HOVER_ALPHA)?);
+                }
+                let room = Rect::new(r.x + 8.0 * u, r.y + 6.0 * u, 114.0 * u, r.h - 12.0 * u);
+                let (sw, sh) = (shot.sw as f32, shot.sh as f32);
+                let by = (room.w / sw).min(room.h / sh).min(u.max(1.0));
+                let (w, h) = ((sw * by).round(), (sh * by).round());
+                let at = Rect::new(room.x, (room.y + (room.h - h) / 2.0).round(), w, h);
+                if let Ok(b) = upload(ctx, shot.sw as usize, shot.sh as usize, &shot.small) {
+                    ctx.DrawBitmap(
+                        &b,
+                        Some(&rect(at.x, at.y, at.w, at.h)),
+                        1.0,
+                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                        None,
+                        None,
+                    );
+                }
+                let t = Rect::new(r.x + 134.0 * u, r.y, r.w - 182.0 * u, r.h);
+                text(ctx, size, &f.note, &t, &dim);
+            }
+            Look::Pin(on) => {
+                if hot {
+                    ctx.FillEllipse(&circle(r, 16.0 * u), &white(0.12)?);
+                }
+                let (c, brush) = if *on {
+                    (ui::PINNED, solid(ctx, accent, 1.0)?)
+                } else {
+                    (ui::PIN, solid(ctx, DIM, if hot { 1.0 } else { 0.6 })?)
+                };
+                glyph(ctx, f, c, r, true, &brush);
             }
             Look::Block(c) => {
                 // 15% of the colour of the app over the grey of the panel (#1b1c1e).

@@ -2,6 +2,24 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.10.0 (2026-12-26)
+
+### Novo
+- Wi-Fi novo: a senha é escrita na própria Central. Dá para mostrar, colar e conectar com Enter. Se não conectar, ela diz se o Windows recusou a senha e não deixa a rede guardada pela metade. Redes de empresa (usuário e certificado) continuam abrindo na tela do Windows.
+- Pendrive: com um ligado aparece um bloco com o nome e o espaço livre. Um clique abre a pasta e Ejetar solta ele. "Pode tirar do PC" só aparece depois que o Windows confirma.
+- Apps que abrem com o Windows: lista com liga e desliga, em Apps ao fundo. Desligar não apaga nada.
+- Copiados guardam imagens, e o alfinete fixa um item no topo. Os fixados ficam num arquivo que só a conta da pessoa no Windows abre; o resto continua só na memória. As imagens usam no máximo 6 MB.
+- Copiar texto da tela, em Copiados: a pessoa marca um pedaço da tela e o texto dele vai para a área de transferência. Quem lê é o leitor do próprio Windows, sem internet.
+- Saída de som de cada app, na página Som, quando há mais de uma. A escolha fica guardada no Windows.
+
+### Mudado
+- O volume de cada app olha todas as saídas de som, e não só a padrão.
+- O que um programa marca para não entrar no histórico do Windows (gerenciadores de senha) também não entra em Copiados.
+
+### Corrigido
+- Tocar num texto copiado muito longo colava só o começo. Agora volta inteiro, até 50 mil letras; acima disso ele não é guardado.
+- Fechar a Central solta as imagens da lista e a senha que ficou pela metade.
+
 ## 0.9.2 (2026-12-26)
 
 ### Corrigido
