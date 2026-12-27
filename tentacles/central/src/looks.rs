@@ -116,7 +116,8 @@ fn night_blob() -> Option<Vec<u8>> {
 /// Without a function for it in Windows: the state is a small block in the registry, and the
 /// settings of Windows change it by adding or taking two bytes and changing one. The two shapes
 /// are told apart by the size (43 on, 41 off) and the byte 18 (0x15 / 0x13). Anything else is
-/// left alone: the button then does not appear.
+/// left alone: the button then does not appear. The block also says when it was written, and
+/// Windows ignores one that is not newer than what it already has.
 pub fn night() -> Option<bool> {
     state_of(&night_blob()?)
 }
@@ -149,13 +150,35 @@ fn toggled(d: &[u8], on: bool) -> Option<Vec<u8>> {
     }
 }
 
+/// Where the time of the last change is: seconds since 1970, seven bits in each byte.
+const WHEN: std::ops::Range<usize> = 10..15;
+
+fn written(d: &[u8]) -> u64 {
+    let part = |(i, b): (usize, &u8)| u64::from(b & 0x7f) << (7 * i);
+    d[WHEN].iter().enumerate().map(part).sum()
+}
+
+fn stamp(d: &mut [u8], secs: u64) {
+    let last = WHEN.len() - 1;
+    for (i, b) in d[WHEN].iter_mut().enumerate() {
+        let more = if i < last { 0x80 } else { 0 };
+        *b = (secs >> (7 * i)) as u8 & 0x7f | more;
+    }
+}
+
 pub fn set_night(on: bool) -> bool {
     let Some(d) = night_blob() else { return false };
-    match toggled(&d, on) {
-        Some(n) if n != d => write(NIGHT, "Data", REG_BINARY, &n),
-        Some(_) => true,
-        None => false,
+    let Some(mut n) = toggled(&d, on) else {
+        return false;
+    };
+    if n == d {
+        return true;
     }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    // Two taps in the same second still have to be one newer than the other.
+    let now = now.map_or(0, |t| t.as_secs()).max(written(&d) + 1);
+    stamp(&mut n, now);
+    write(NIGHT, "Data", REG_BINARY, &n)
 }
 
 #[cfg(test)]
@@ -175,6 +198,33 @@ mod tests {
         let off = toggled(&ON, false).unwrap();
         assert_eq!((off.len(), state_of(&off)), (41, Some(false)));
         assert_eq!(toggled(&off, true).unwrap(), ON);
+    }
+
+    #[test]
+    fn the_time_of_the_change_is_read_and_written() {
+        assert_eq!(written(&ON), 1_797_161_541);
+        let mut d = ON;
+        stamp(&mut d, 1_797_161_541);
+        assert_eq!(d, ON);
+        stamp(&mut d, 1_798_411_270);
+        assert_eq!(written(&d), 1_798_411_270);
+        assert_eq!((d.len(), state_of(&d)), (43, Some(true)));
+    }
+
+    /// `cargo test -p kraken-central -- --ignored night_light`: the screen goes warm for four
+    /// seconds. Run it from a common terminal: a packaged app writes in a copy of the registry.
+    #[test]
+    #[ignore = "muda a cor da tela"]
+    fn the_night_light_goes_on_and_off() {
+        let before = night().unwrap();
+        for on in [false, true, false] {
+            let old = written(&night_blob().unwrap());
+            assert!(set_night(on));
+            assert_eq!(night(), Some(on));
+            println!("luz {on}, gravada {}", written(&night_blob().unwrap()));
+            assert!(on == before || written(&night_blob().unwrap()) > old);
+            std::thread::sleep(std::time::Duration::from_secs(if on { 4 } else { 1 }));
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use std::sync::Mutex;
 
 use windows::Devices::Bluetooth::{
-    BluetoothConnectionStatus, BluetoothDevice, BluetoothMajorClass,
+    BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice, BluetoothMajorClass,
 };
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
@@ -113,6 +113,16 @@ pub fn spawn(notify: HWND, job: Job) {
         });
 }
 
+/// Reads the paired devices again and tells the window. It runs in the thread that calls it.
+pub(crate) fn refresh_paired(notify: HWND) {
+    // Asked before the list is locked: the window may be waiting to read something else.
+    let all = paired();
+    put(|f| f.bts = Some(all));
+    unsafe {
+        let _ = PostMessageW(Some(notify), WM_NET, WPARAM(0), LPARAM(0));
+    }
+}
+
 fn put(f: impl FnOnce(&mut Found)) {
     f(&mut FOUND.lock().unwrap_or_else(|e| e.into_inner()));
 }
@@ -134,10 +144,14 @@ fn run(job: Job) {
             std::thread::sleep(std::time::Duration::from_millis(500));
             put(|f| f.nets = Some(nets(false)));
         }
-        Job::Bts => put(|f| f.bts = Some(paired())),
+        Job::Bts => {
+            let all = paired();
+            put(|f| f.bts = Some(all));
+        }
         Job::Link(address, on) => {
             link(address, on);
-            put(|f| f.bts = Some(paired()));
+            let all = paired();
+            put(|f| f.bts = Some(all));
         }
     }
 }
@@ -311,6 +325,28 @@ pub(crate) fn paired() -> Vec<Bt> {
                     .ConnectionStatus()
                     .is_ok_and(|s| s == BluetoothConnectionStatus::Connected),
                 audio,
+            });
+        }
+        Ok(())
+    })();
+    // The newer kind: mice, keyboards and pens. Many headphones have both, and count once.
+    let _ = (|| -> windows_core::Result<()> {
+        let selector = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)?;
+        for info in DeviceInformation::FindAllAsyncAqsFilter(&selector)?.join()? {
+            let Ok(device) = BluetoothLEDevice::FromIdAsync(&info.Id()?)?.join() else {
+                continue;
+            };
+            let (address, name) = (device.BluetoothAddress()?, info.Name()?.to_string_lossy());
+            if out.iter().any(|b| b.address == address || b.name == name) {
+                continue;
+            }
+            out.push(Bt {
+                address,
+                name,
+                connected: device
+                    .ConnectionStatus()
+                    .is_ok_and(|s| s == BluetoothConnectionStatus::Connected),
+                audio: false,
             });
         }
         Ok(())

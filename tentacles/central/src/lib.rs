@@ -15,6 +15,7 @@ mod net;
 mod notify;
 mod pages;
 mod paint;
+mod pair;
 mod picture;
 mod power;
 mod project;
@@ -37,6 +38,7 @@ use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
 use kraken_dock::glass::{Composer, Glass, Inner};
 use kraken_dock::gpu::{self, Gpu, WindowTarget};
+use kraken_dock::tray::Click;
 use ui::{Act, Item, Page, Rect, Step};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
@@ -55,7 +57,7 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetDoubleClickTime, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::Shell::{
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
@@ -76,6 +78,8 @@ const TIMER_OFF: usize = 3;
 const TIMER_DARK: usize = 4;
 /// One shot, after the window of the whole screen is gone: the card lets go of what is left.
 pub(crate) const TIMER_REST: usize = 5;
+/// One shot after a click on an app: the time in which it may still be a double click.
+const TIMER_TAP: usize = 6;
 /// The slide is drawn by the compositor; this only says where it is.
 /// Seconds to come in and to go away (the same curve, like the plan).
 const SLIDE_SECS: f32 = 0.3;
@@ -107,6 +111,8 @@ pub(crate) const WM_CLIP: u32 = WM_APP + 16;
 /// What can be pulled out of the PC, and the apps that open with Windows, are read.
 pub(crate) const WM_DRIVES: u32 = WM_APP + 17;
 pub(crate) const WM_STARTUP: u32 = WM_APP + 18;
+/// Bluetooth devices that are near, and how a pairing goes.
+pub(crate) const WM_PAIR: u32 = WM_APP + 19;
 
 /// Sizes at 100%.
 pub(crate) const WIDTH: f32 = 440.0;
@@ -130,6 +136,8 @@ struct Open {
     at: Option<(f32, f32)>,
     /// The bar being dragged.
     drag: Option<Item>,
+    /// The app that was clicked last, when, and what the person was using then.
+    tapped: Option<(String, Instant, HWND)>,
     tracking: bool,
     /// Windows tells these while the panel is open, and only then.
     sound: sound::Sound,
@@ -154,6 +162,8 @@ enum Do {
     Hide,
     Url(&'static str),
     Open(apps::App),
+    /// A click on the icon that the app has near the clock.
+    Tray(kraken_dock::tray::Icon, Click),
     Place(apps::App),
     Restart(apps::App),
     Close(Vec<apps::App>),
@@ -313,7 +323,7 @@ impl Tentacle for Central {
             unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
         }
         unsafe {
-            for t in [TIMER_AWAKE, TIMER_OFF, TIMER_DARK, TIMER_REST] {
+            for t in [TIMER_AWAKE, TIMER_OFF, TIMER_DARK, TIMER_REST, TIMER_TAP] {
                 let _ = KillTimer(Some(st.control), t);
             }
             let _ = DestroyWindow(st.control);
@@ -811,6 +821,7 @@ fn open_window(
             hover: None,
             at: None,
             drag: None,
+            tapped: None,
             tracking: false,
             sound,
             _power: power::Watch::new(control),
@@ -851,6 +862,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER if wp.0 == TIMER_AWAKE => awake_ended(),
         WM_TIMER if wp.0 == TIMER_OFF => off_time(),
         WM_TIMER if wp.0 == TIMER_DARK => dark_time(hwnd),
+        WM_TIMER if wp.0 == TIMER_TAP => tap_ended(hwnd),
         WM_TIMER if wp.0 == TIMER_REST => {
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_REST);
@@ -858,7 +870,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             Gpu::rest();
         }
         WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT | WM_NOTES | WM_NET | WM_APPS | WM_MIXER
-        | WM_DEVICE | WM_USES | WM_DRIVES | WM_STARTUP => told(msg),
+        | WM_DEVICE | WM_USES | WM_DRIVES | WM_STARTUP | WM_PAIR => told(msg),
         WM_CLIP => copied(wp.0),
         WM_CHAR => typed(wp.0 as u32),
         WM_DEVICECHANGE if hwnd != CONTROL.get() => plugged(wp.0),
@@ -930,6 +942,9 @@ fn told(msg: u32) {
                 if let Some((wifi, bt)) = found.radios {
                     model.wifi = wifi;
                     model.bluetooth = bt;
+                    if model.page == Page::Bluetooth {
+                        follow_bluetooth(model);
+                    }
                 }
                 if let Some(n) = found.nets {
                     model.nets = n;
@@ -950,6 +965,11 @@ fn told(msg: u32) {
                         }
                         Joined::No => a.step = Step::Failed,
                     }
+                }
+            }
+            WM_PAIR => {
+                if model.page == Page::Bluetooth {
+                    model.near = pair::seen();
                 }
             }
             WM_DRIVES => {
@@ -1119,6 +1139,19 @@ fn run(d: Do) {
         Do::Hide => hide(),
         Do::Url(url) => open_url(url),
         Do::Open(a) => apps::open(&a),
+        Do::Tray(icon, click) => {
+            kraken_dock::tray::click(&icon, click);
+            if click != Click::Menu {
+                unsafe {
+                    SetTimer(
+                        Some(CONTROL.get()),
+                        TIMER_TAP,
+                        GetDoubleClickTime() + 50,
+                        None,
+                    );
+                }
+            }
+        }
         Do::Place(a) => apps::place(&a),
         Do::Restart(a) => apps::restart(&a),
         Do::Close(all) => {
@@ -1206,6 +1239,37 @@ fn open_page(m: &mut ui::Model, page: Page) {
     (m.sel, m.sure, m.refused) = (None, None, false);
     (m.ask, m.route, m.read, m.starts) = (None, None, None, None);
     m.clips.clear();
+    if m.near != Default::default() {
+        pair::stop();
+        m.near = Default::default();
+    }
+}
+
+/// The page of the Bluetooth is open and the adapter answered: looks for devices when it is on.
+fn follow_bluetooth(m: &mut ui::Model) {
+    if m.bluetooth == Some(true) {
+        if !m.near.looking {
+            net::spawn(CONTROL.get(), net::Job::Bts);
+            pair::look(CONTROL.get());
+            m.near = pair::seen();
+        }
+    } else {
+        pair::stop();
+        m.near = Default::default();
+    }
+}
+
+/// The time for a second click is over. An app that came to the front takes the place of the
+/// panel; one that did nothing may be waiting for a double click, so the panel stays.
+fn tap_ended(hwnd: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_TAP);
+    }
+    let front = unsafe { GetForegroundWindow() };
+    let before = with_state(|st| st.open.as_mut()?.tapped.take()).flatten();
+    if before.is_some_and(|(_, _, h)| h != front) {
+        hide();
+    }
 }
 
 /// What a click or a drag on one item does. True when the panel has to be drawn again.
@@ -1233,7 +1297,8 @@ fn act(
             let control = CONTROL.get();
             match p {
                 Page::Wifi => net::spawn(control, net::Job::Nets),
-                Page::Bluetooth => net::spawn(control, net::Job::Bts),
+                // With the adapter on, the search starts when it answers.
+                Page::Bluetooth => net::spawn(control, net::Job::Radios),
                 Page::Mic => usage::spawn(control),
                 Page::Clip => m.clips = clip::list(),
                 Page::Project => m.allowed = project::allowed(),
@@ -1310,6 +1375,18 @@ fn act(
                 b.connected = !b.connected;
             }
         }
+        Act::Near(i) => {
+            if let Some(n) = m.near.near.get(i) {
+                pair::pair(CONTROL.get(), n);
+                m.near = pair::seen();
+                m.scroll = 0.0;
+            }
+        }
+        Act::LookNear => {
+            pair::look(CONTROL.get());
+            m.near = pair::seen();
+        }
+        Act::SameNumber(same) => pair::answer(same),
         Act::Output(i) => {
             if let Some(d) = m.outs.get(i)
                 && devices::set_default(&d.id)
@@ -1368,11 +1445,34 @@ fn act(
         }
         Act::App(i) => {
             if let Some(a) = m.apps.get(i) {
-                later.extend([Do::Open(a.clone()), Do::Hide]);
+                let Some(icon) = kraken_dock::tray::of(&a.pids) else {
+                    later.extend([Do::Open(a.clone()), Do::Hide]);
+                    return true;
+                };
+                let time = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+                match &o.tapped {
+                    Some((exe, at, _)) if *exe == a.exe && at.elapsed() < time => {
+                        later.push(Do::Tray(icon, Click::Double));
+                    }
+                    _ => {
+                        let front = unsafe { GetForegroundWindow() };
+                        o.tapped = Some((a.exe.clone(), Instant::now(), front));
+                        later.push(Do::Tray(icon, Click::Left));
+                    }
+                }
             }
         }
         // The same app again closes its menu.
-        Act::AppMenu(i) => m.sel = (m.sel != Some(i)).then_some(i),
+        Act::AppMenu(i) => {
+            m.sel = (m.sel != Some(i)).then_some(i);
+            let app = m.sel.and_then(|i| m.apps.get(i));
+            m.native = app.is_some_and(|a| kraken_dock::tray::of(&a.pids).is_some());
+        }
+        Act::AppNative => {
+            if let Some(icon) = chosen.and_then(|a| kraken_dock::tray::of(&a.pids)) {
+                later.extend([Do::Hide, Do::Tray(icon, Click::Menu)]);
+            }
+        }
         Act::AppOpen | Act::AppPlace => {
             if let Some(app) = chosen {
                 later.push(if a == Act::AppOpen {
@@ -1790,7 +1890,26 @@ static NO_NOTES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 pub fn photo(file: &str, page: &str, height: i32, u: f32) -> windows::core::Result<()> {
     let mut m = sample();
     match page {
-        "menu" => m.sel = Some(1),
+        "menu" => (m.sel, m.native) = (Some(1), true),
+        "bluetooth" | "bluetooth-numero" | "bluetooth-falha" => {
+            m.page = Page::Bluetooth;
+            m.near.near = ["Fone WH-CH520", "Teclado K380"]
+                .map(|n| pair::Near {
+                    id: n.into(),
+                    name: n.into(),
+                })
+                .into();
+            m.near.looking = page == "bluetooth";
+            let step = match page {
+                "bluetooth-numero" => Some(pair::Step::Same("482 913".into())),
+                "bluetooth-falha" => Some(pair::Step::Failed("O aparelho cansou de esperar")),
+                _ => None,
+            };
+            m.near.pairing = step.map(|step| pair::Pairing {
+                name: "Celular".into(),
+                step,
+            });
+        }
         "aviso" => {
             m.off = Some(ui::Off {
                 sleep: false,
@@ -1972,6 +2091,14 @@ fn sample() -> ui::Model {
         level: 0.85,
     }];
     (m.wifi, m.bluetooth) = (Some(true), Some(true));
+    for (name, connected, audio) in [("Caixa JBL Go 4", true, true), ("Mouse M720", false, false)] {
+        m.bts.push(net::Bt {
+            address: 0,
+            name: name.into(),
+            connected,
+            audio,
+        });
+    }
     (m.dark, m.night) = (Some(true), Some(false));
     for (id, name, default) in [
         ("1", "Fones de ouvido (WH-1000XM4)", true),

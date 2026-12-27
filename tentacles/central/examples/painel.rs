@@ -30,9 +30,10 @@ fn main() -> windows::core::Result<()> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     // A flag written wrong must not turn on a whole second Central.
-    const FLAGS: [&str; 6] = [
+    const FLAGS: [&str; 7] = [
         "--sair",
         "--com-gpu",
+        "--com-bandeja",
         "--sem-notificacoes",
         "--sondar",
         "--ler",
@@ -111,6 +112,11 @@ fn main() -> windows::core::Result<()> {
             text,
         )
     });
+    // `--com-bandeja`: hears the icons of the apps, which inside kraken the taskbar does.
+    let hears = std::env::args().any(|a| a == "--com-bandeja");
+    if hears {
+        kraken_dock::progress::start(|| {});
+    }
     let mut central = kraken_central::Central;
     central.enable()?;
     let mut msg = MSG::default();
@@ -121,6 +127,9 @@ fn main() -> windows::core::Result<()> {
         }
     }
     central.disable();
+    if hears {
+        kraken_dock::progress::stop();
+    }
     kraken_dock::gpu::Gpu::forget();
     Ok(())
 }

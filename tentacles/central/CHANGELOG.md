@@ -2,6 +2,16 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.11.0 (2026-12-27)
+
+### Novo
+- Apps ao fundo de verdade: um clique é o clique no ícone que o app tem perto do relógio, e o clique duplo também. O painel fecha quando o app vem para a frente; se o app não faz nada com um clique, ele fica aberto para o segundo. No botão direito entrou Menu do app, que abre o menu do próprio app. Um app sem ícone conhecido continua abrindo como antes.
+- Bluetooth novo: a página procura os aparelhos por perto enquanto está aberta e pareia com um toque. Quando o aparelho mostra um número, a Central pergunta se é o mesmo; quando é para digitar nele, ela mostra o número. A busca dura uns 30 segundos e para ao sair da página.
+
+### Corrigido
+- O botão da luz noturna mudava a escolha sem dizer quando, e o Windows ignorava. Agora a hora da mudança vai junto.
+- Mouses, teclados e canetas do Bluetooth mais novo (LE) não apareciam entre os pareados.
+
 ## 0.10.1 (2026-12-26)
 
 ### Mudado

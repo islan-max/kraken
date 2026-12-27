@@ -13,6 +13,7 @@ use crate::join::Secret;
 use crate::mixer::{AppSound, Mix};
 use crate::net::{Bt, Net};
 use crate::notify::{Group, Icon};
+use crate::pair::Seen;
 use crate::picture::Shot;
 use crate::startup::Start;
 use crate::usage::Uses;
@@ -91,6 +92,8 @@ pub enum Act {
     App(usize),
     AppMenu(usize),
     AppOpen,
+    /// The menu that the app itself has on its icon.
+    AppNative,
     AppPlace,
     AppRestart,
     AppQuiet,
@@ -123,6 +126,10 @@ pub enum Act {
     KeyJoin,
     /// A Bluetooth device of the list.
     Device(usize),
+    /// One that is near and not paired; looking for them again; is the number the same?
+    Near(usize),
+    LookNear,
+    SameNumber(bool),
     /// A sound device that comes out / goes in.
     Output(usize),
     Input(usize),
@@ -270,8 +277,9 @@ pub struct Model {
     pub slide: f32,
     pub apps: Vec<App>,
     pub prefs: Prefs,
-    /// The app whose menu is open.
+    /// The app whose menu is open, and whether it has a menu of its own.
     pub sel: Option<usize>,
+    pub native: bool,
     /// What was tapped once and only happens at the second tap.
     pub sure: Option<Act>,
     pub clips: Vec<Clip>,
@@ -290,6 +298,8 @@ pub struct Model {
     pub night: Option<bool>,
     pub nets: Vec<Net>,
     pub bts: Vec<Bt>,
+    /// The Bluetooth devices that are not paired, and how a pairing goes.
+    pub near: Seen,
     pub outs: Vec<Device>,
     pub ins: Vec<Device>,
 }
@@ -322,6 +332,7 @@ impl Model {
             apps: Vec::new(),
             prefs: Prefs::default(),
             sel: None,
+            native: false,
             sure: None,
             clips: Vec::new(),
             read: None,
@@ -335,6 +346,7 @@ impl Model {
             night: None,
             nets: Vec::new(),
             bts: Vec::new(),
+            near: Seen::default(),
             outs: Vec::new(),
             ins: Vec::new(),
         }
@@ -990,6 +1002,9 @@ pub fn menu_of(m: &Model, a: &App) -> Vec<(String, Act, bool)> {
         }
     };
     let mut c = vec![(format!("Abrir {}", a.name), Act::AppOpen, false)];
+    if m.native {
+        c.push(("Menu do app".into(), Act::AppNative, false));
+    }
     if let Some(i) = m.sound_of(a) {
         let text = if m.mix.apps[i].muted {
             "Tirar do mudo"

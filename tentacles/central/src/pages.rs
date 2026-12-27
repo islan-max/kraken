@@ -5,6 +5,7 @@ use crate::clip::What;
 use crate::join::Lock;
 use crate::mixer::AppSound;
 use crate::net::Bt;
+use crate::pair::{self, Pairing};
 use crate::ui::{
     AWAKE, Act, Ask, EYE, EYE_OFF, GAP, HEADER_H, Item, Look, MIC, Model, OFF, Page, ROW_H, Rect,
     SLIDER_H, SUN, Step, menu_of, sound_row,
@@ -305,13 +306,63 @@ fn bluetooth(m: &Model, at: Rect, u: f32) -> Sheet {
     if !on {
         return s;
     }
-    s.note("Dispositivos pareados");
+    if let Some(p) = &m.near.pairing {
+        pairing(&mut s, p);
+        s.space(6.0);
+    }
+    s.note("Pareados");
+    if m.bts.is_empty() {
+        s.choice("Nenhum ainda", None, false);
+    }
     for (i, b) in m.bts.iter().enumerate() {
         device(&mut s, i, b);
     }
-    s.space(6.0);
-    s.note("Toque num fone ou caixa para conectar ou soltar");
+    if m.bts.iter().any(|b| b.audio) {
+        s.note("Toque num fone ou caixa para conectar ou soltar");
+    }
+    s.space(10.0);
+    let near = &m.near;
+    s.note(if near.looking {
+        "Novos por perto  ·  procurando…"
+    } else {
+        "Novos por perto"
+    });
+    let fresh = pair::fresh(&near.near, &m.bts);
+    for (i, n) in &fresh {
+        s.choice(n.name.clone(), Some(Act::Near(*i)), false);
+    }
+    match (fresh.is_empty(), near.looking) {
+        (true, true) => s.note("Ponha o aparelho novo em modo de parear"),
+        (true, false) => s.note("Nenhum achado: ele está em modo de parear?"),
+        _ => s.note("Toque num aparelho para parear"),
+    }
+    if !near.looking {
+        s.pill("Procurar de novo", Act::LookNear);
+    }
     s
+}
+
+/// How the pairing goes, and what is asked of the person.
+fn pairing(s: &mut Sheet, p: &Pairing) {
+    let name = &p.name;
+    match &p.step {
+        pair::Step::Trying => s.note(format!("Pareando com {name}…")),
+        pair::Step::Same(number) => {
+            s.note(format!("{name} mostra este número?"));
+            s.choice(number.clone(), None, false);
+            s.pill("É o mesmo", Act::SameNumber(true));
+            s.pill("Não é", Act::SameNumber(false));
+        }
+        pair::Step::Write(number) => {
+            s.note(format!("Digite em {name} e aperte Enter nele"));
+            s.choice(number.clone(), None, false);
+        }
+        pair::Step::Done => s.note(format!("{name} pareado")),
+        pair::Step::Failed(why) => {
+            s.note(name.clone());
+            s.note(*why);
+        }
+    }
 }
 
 /// Where one app comes out.

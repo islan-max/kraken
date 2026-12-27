@@ -1,8 +1,9 @@
 //! The apps that run in the background with an icon near the clock. Windows 11 keeps a list of
 //! every program that ever put an icon there (`NotifyIconSettings`); the ones of that list that
-//! are running now are the ones shown. The person chooses which appear and in which order. What
-//! can be done to one is what the taskbar does, with the same code. Closing ends the process, so
-//! it is never offered for the system, for Explorer, for Kraken, or for Claude.
+//! are running now are the ones shown. The person chooses which appear and in which order. A
+//! click is the click on the icon of the app (`kraken_dock::tray`), and what else can be done to
+//! one is what the taskbar does, with the same code. Closing ends the process, so it is never
+//! offered for the system, for Explorer, for Kraken, or for Claude.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -151,6 +152,10 @@ pub fn spawn(notify: HWND) {
         .name("central-apps".into())
         .spawn(move || {
             let apps = running();
+            // The icons of who was already open when kraken started: asked for once, so that a
+            // click here is the click on the icon.
+            let pids: Vec<u32> = apps.iter().flat_map(|a| a.pids.iter().copied()).collect();
+            kraken_dock::tray::ask(&pids);
             *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(apps);
             unsafe {
                 let _ = PostMessageW(Some(HWND(tell as *mut _)), WM_APPS, WPARAM(0), LPARAM(0));

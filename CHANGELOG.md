@@ -4,13 +4,17 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Central | 0.10.1 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
+| Central | 0.11.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Launchpad | 1.0.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.9.1 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.6.13 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Barra de tarefas | 1.6.14 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.5.1 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+
+## 0.35.0-alpha (2026-12-27)
+- Central 0.11.0: clique, clique duplo e menu do próprio app nos apps ao fundo, busca e pareamento de Bluetooth novo, e a luz noturna corrigida.
+- Barra de tarefas 1.6.14: apps abertos depois do Kraken voltam a conseguir pôr o ícone perto do relógio.
 
 ## 0.34.1-alpha (2026-12-26)
 - Central 0.10.1: copiar texto da tela é só arrastar em volta dele, e Gravar tela abre direto no gravador.
