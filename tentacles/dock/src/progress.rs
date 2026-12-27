@@ -8,13 +8,18 @@
 //!
 //! kraken creates its own Shell_TrayWnd in front, pointing TaskbandHWND to a receiver window.
 //! Everything else sent to it (tray icons, app bars) is passed on to explorer's taskbar while
-//! explorer still runs, so nothing else changes.
+//! explorer still runs, so nothing else changes; the tray icons are also kept (see `tray`).
+//!
+//! kraken runs as administrator, and Windows blocks what a common program sends to such a window
+//! (seen on 2026-12-27: `Shell_NotifyIcon` failed with "access denied" for every app opened after
+//! kraken). The messages that apps need are let through one by one.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use kraken_core::win::WideStr;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::BOOL;
@@ -104,6 +109,9 @@ pub fn start(on_change: fn()) {
             WideStr::new("TaskbandHWND").pcwstr(),
             Some(HANDLE(recv.0)),
         );
+        for (window, msg) in [(tray, WM_COPYDATA), (recv, MSG_VALUE), (recv, MSG_STATE)] {
+            let _ = ChangeWindowMessageFilterEx(window, msg, MSGFLT_ALLOW, None);
+        }
         // Visible (off screen) and topmost so FindWindow finds ours before explorer's.
         let _ = SetWindowPos(
             tray,
@@ -123,10 +131,12 @@ pub fn start(on_change: fn()) {
             })
         });
     }
+    crate::tray::hearing(true);
     keep_in_front();
 }
 
 pub fn stop() {
+    crate::tray::hearing(false);
     if let Some(r) = RECEIVER.with(|r| r.borrow_mut().take()) {
         unsafe {
             let _ = RemovePropW(r.tray, WideStr::new("TaskbandHWND").pcwstr());
@@ -258,11 +268,11 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         if FORWARDING.with(|f| f.get()) {
             return LRESULT(0);
         }
-        if let Some(real) = explorer_tray(hwnd) {
+        let answer = explorer_tray(hwnd).and_then(|real| {
             FORWARDING.with(|f| f.set(true));
             let mut result = 0usize;
-            unsafe {
-                let _ = SendMessageTimeoutW(
+            let got = unsafe {
+                SendMessageTimeoutW(
                     real,
                     msg,
                     wp,
@@ -270,32 +280,62 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     SMTO_ABORTIFHUNG | SMTO_NORMAL,
                     200,
                     Some(&mut result),
-                );
-            }
+                )
+            };
             FORWARDING.with(|f| f.set(false));
-            return LRESULT(result as isize);
+            (got.0 != 0).then_some(result as isize)
+        });
+        if msg == WM_COPYDATA
+            && let Some(block) = unsafe { notify_block(lp) }
+        {
+            return LRESULT(crate::tray::heard(block, answer));
         }
-        return LRESULT(0);
+        return LRESULT(answer.unwrap_or(0));
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
+/// The bytes of a call of `Shell_NotifyIcon`, if that is what came. Windows copied them to this
+/// process, where they stay until the message is answered.
+unsafe fn notify_block<'a>(lp: LPARAM) -> Option<&'a [u8]> {
+    let d = unsafe { (lp.0 as *const COPYDATASTRUCT).as_ref()? };
+    (d.dwData == crate::tray::NOTIFY && !d.lpData.is_null())
+        .then(|| unsafe { std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize) })
+}
+
+/// Explorer's taskbar: the one with the clock inside, so that a second kraken (the tests open
+/// one) is not taken for it.
 fn explorer_tray(ours: HWND) -> Option<HWND> {
+    thread_local! {
+        /// Apps change their icons often: the window is only looked for again when it is gone.
+        static LAST: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+    }
+    let clock =
+        |h: HWND| unsafe { FindWindowExW(Some(h), None, windows::core::w!("TrayNotifyWnd"), None) };
+    if !LAST.get().is_invalid() && clock(LAST.get()).is_ok() {
+        return Some(LAST.get());
+    }
     struct Find {
         ours: HWND,
-        found: Option<HWND>,
+        found: Vec<HWND>,
     }
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
         let f = unsafe { &mut *(l.0 as *mut Find) };
         if h != f.ours && crate::apps::class_name(h) == "Shell_TrayWnd" {
-            f.found = Some(h);
-            return BOOL(0);
+            f.found.push(h);
         }
         BOOL(1)
     }
-    let mut f = Find { ours, found: None };
+    let mut f = Find {
+        ours,
+        found: Vec::new(),
+    };
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut _ as isize));
     }
-    f.found
+    let real = f.found.iter().copied().find(|&h| clock(h).is_ok());
+    if let Some(h) = real {
+        LAST.set(h);
+    }
+    real.or(f.found.first().copied())
 }

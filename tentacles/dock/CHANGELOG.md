@@ -2,6 +2,14 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.14 (2026-12-27)
+
+### Corrigido
+- Com o Kraken aberto como administrador, o Windows barrava o ícone perto do relógio de todo app aberto depois dele (o app recebia "acesso negado"). Agora o pedido passa e segue para o Windows. O mesmo bloqueio valia para o progresso (downloads e cópias) mandado por esses apps.
+
+### Interno
+- Os ícones perto do relógio ficam guardados em `tray`, com o jeito que cada app quer ouvir um clique, para a Central usar. `examples/bandeja` testa isso sem abrir nada na tela.
+
 ## 1.6.13 (2026-12-26)
 
 ### Interno

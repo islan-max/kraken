@@ -24,6 +24,7 @@ pub mod render;
 pub mod set;
 pub mod settings;
 mod taskbar;
+pub mod tray;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
