@@ -55,6 +55,14 @@ Vieram de uma pesquisa (Google AI e Reddit) e das decisões do dono do projeto. 
 - **Vazamento é o que não para de crescer.** Testar com 60 aberturas ou mais e esperar 20 s no fim.
 - **O teto vale para o Kraken completo.** Medir a parte sozinha serve para achar a causa, não para aprovar.
 
+## Antes de dizer que está pronto
+- **Usar de verdade cada botão e atalho novo na versão instalada**, e os vizinhos que a mudança pode ter quebrado.
+- **Testar nas duas telas:** a do notebook e a de 27 polegadas, cada uma com a sua escala, e ligar e desligar o segundo monitor com o Kraken aberto.
+- **Testar com janela maximizada, tela cheia e jogo.** Nada do Kraken fica por cima.
+- **Peça nativa substituída sai por inteiro.** Conferir por todos os caminhos (tecla, clique, segundo monitor) que a do Windows não abre junto.
+- **Janela que recebe mensagem de outros programas libera cada mensagem** (`ChangeWindowMessageFilterEx`), porque o Kraken roda como administrador e o Windows bloqueia o resto. O teste sai de um programa sem administrador.
+- **A prévia aprovada é a que se entrega:** o mesmo código e os mesmos valores.
+
 ## Dizer só o que foi conferido
 - **Antes de dizer que algo falta, sumiu ou quebrou, olhar todas as fontes:** listas de ocultos, configuração, registro e uma segunda leitura.
 - **Separar "vi funcionando" de "o teste passou" e de "deve funcionar".**
