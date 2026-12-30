@@ -2,6 +2,12 @@
 
 A barra de cima tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.10.0 (2026-12-29)
+
+### Mudou
+- O clique em rede, Bluetooth, som, tela e bateria abre a Central com a opção piscando, no lugar das páginas do Windows. Clicar de novo no mesmo ícone fecha.
+- A dica do mouse some ao clicar, para não ficar por cima do painel.
+
 ## 0.9.1 (2026-12-22)
 
 ### Corrigido

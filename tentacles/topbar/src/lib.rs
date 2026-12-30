@@ -12,6 +12,7 @@ mod watch;
 use std::cell::{Cell, RefCell};
 
 use draw::{Canvas, Ground, HEIGHT, Part, Spot, View};
+use kraken_central::Place;
 use kraken_core::config::{self, Config};
 use kraken_core::win::{WideStr, from_wide};
 use kraken_core::{Tentacle, info, names};
@@ -929,17 +930,29 @@ fn hover_step(hwnd: HWND) {
     }
 }
 
-fn click(hwnd: HWND, part: Part) {
-    match part {
-        Part::Symbol => kraken_menu(hwnd),
-        // Pages of Windows until kraken has its own.
-        Part::Network => actions::open_uri("ms-availablenetworks:"),
-        Part::Volume => actions::open_uri("ms-settings:sound"),
-        Part::Bluetooth => actions::open_uri("ms-settings:bluetooth"),
-        Part::Screen => actions::open_uri("ms-settings:display"),
-        Part::Battery => actions::open_uri("ms-settings:powersleep"),
-        Part::App | Part::Clock | Part::Alert => {}
+/// A click on the bar; `None` is where there is no piece.
+fn click(hwnd: HWND, part: Option<Part>) {
+    // The tip would stay over the panel.
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_TIP);
     }
+    hint::hide();
+    let place = match part {
+        Some(Part::Network) => Place::Network,
+        Some(Part::Volume) => Place::Volume,
+        Some(Part::Bluetooth) => Place::Bluetooth,
+        Some(Part::Screen) => Place::Screen,
+        Some(Part::Battery) => Place::Battery,
+        Some(Part::Symbol | Part::App | Part::Clock | Part::Alert) | None => {
+            kraken_central::close();
+            if part == Some(Part::Symbol) {
+                kraken_menu(hwnd);
+            }
+            return;
+        }
+    };
+    // The bar only shows: who turns things on and off is the Central.
+    kraken_central::point_to(place);
 }
 
 fn kraken_menu(hwnd: HWND) {
@@ -1070,9 +1083,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
-            if let Some(p) = part_at(hwnd, low(lp)) {
-                click(hwnd, p);
-            }
+            click(hwnd, part_at(hwnd, low(lp)));
             return LRESULT(0);
         }
         WM_MBUTTONUP => {

@@ -17,6 +17,7 @@ mod pages;
 mod paint;
 mod pair;
 mod picture;
+mod point;
 mod power;
 mod project;
 mod rate;
@@ -43,7 +44,7 @@ use ui::{Act, Item, Page, Rect, Step};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromRect,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::AddClipboardFormatListener;
@@ -64,6 +65,8 @@ use windows::Win32::UI::Shell::{
     ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub use point::Place;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -113,6 +116,12 @@ pub(crate) const WM_DRIVES: u32 = WM_APP + 17;
 pub(crate) const WM_STARTUP: u32 = WM_APP + 18;
 /// Bluetooth devices that are near, and how a pairing goes.
 pub(crate) const WM_PAIR: u32 = WM_APP + 19;
+/// The top bar asks for one of the controls, by its number.
+const WM_POINT: u32 = WM_APP + 20;
+/// A click out of the panel: whether it was with the left button, and where.
+const WM_OUTSIDE: u32 = WM_APP + 21;
+/// The bar answers its own clicks: see [`point_to`] and [`close`].
+const TOP_BAR: &str = "KrakenTopBar";
 
 /// Sizes at 100%.
 pub(crate) const WIDTH: f32 = 440.0;
@@ -154,6 +163,9 @@ struct Open {
     scroll_max: f32,
     notes: Rect,
     slide_max: f32,
+    /// What the top bar asked for, and its light while it blinks.
+    pointed: Option<Place>,
+    glow: Option<point::Glow>,
 }
 
 /// What a click asks for that has to wait until the state is let go: Windows may deliver
@@ -390,6 +402,99 @@ fn toggle() {
     }
 }
 
+/// Opens the panel with the light over `place`, or closes it when that is what it is showing
+/// already. Nothing happens while the Central is off.
+pub fn point_to(place: Place) {
+    tell(WM_POINT, place as usize);
+}
+
+/// The top bar was clicked somewhere that has nothing to do with the panel.
+pub fn close() {
+    if WANTED.get() {
+        tell(WM_CLOSE_PANEL, 0);
+    }
+}
+
+fn tell(msg: u32, what: usize) {
+    let control = CONTROL.get();
+    if !control.is_invalid() {
+        unsafe {
+            let _ = PostMessageW(Some(control), msg, WPARAM(what), LPARAM(0));
+        }
+    }
+}
+
+fn point(place: Place) {
+    let shown = with_state(|st| {
+        let o = st.open.as_ref()?;
+        st.going_in.then_some(o.pointed)
+    })
+    .flatten();
+    if shown == Some(Some(place)) {
+        return hide();
+    }
+    if shown.is_none() && game_or_full_screen() {
+        return;
+    }
+    // The bar of the other screen was clicked: the panel goes there.
+    let mut at = POINT::default();
+    let elsewhere = unsafe {
+        let _ = GetCursorPos(&mut at);
+        MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST)
+            != MonitorFromRect(&AREA.get(), MONITOR_DEFAULTTONEAREST)
+    };
+    if elsewhere && let Some(o) = with_state(|st| st.open.take()).flatten() {
+        end(o);
+    }
+    show();
+    with_state(|st| {
+        if let Some(o) = &mut st.open {
+            if st.model.page != Page::Main {
+                open_page(&mut st.model, Page::Main);
+            }
+            o.pointed = Some(place);
+            o.glow = Some(point::Glow::new(place));
+            // It may have arrived long ago, and then nothing was moving.
+            kraken_dock::pace::run(st.control, WM_PACE);
+        }
+    });
+    repaint();
+    keyboard();
+}
+
+/// One step of the light; false when it is over.
+fn glow_step() -> bool {
+    with_state(|st| {
+        let State { open, model, .. } = st;
+        let Some(o) = open.as_mut() else { return false };
+        let Some(g) = o.glow.as_mut() else {
+            return false;
+        };
+        let u = o.layout.u;
+        if let Some(by) = g.begin(&o.items, &o.layout.inside(), u) {
+            model.slide = (model.slide + by).min(o.slide_max);
+        }
+        if g.over() || model.page != Page::Main {
+            o.glow = None;
+        }
+        if draw_open(o, model).is_err() {
+            Gpu::forget();
+        }
+        kraken_dock::pace::apart(st.control, point::APART);
+        o.glow.is_some()
+    })
+    .unwrap_or(false)
+}
+
+/// The panel closes with a click out of it; the top bar decides by itself what its own do.
+fn outside(left: bool, at: POINT) {
+    let mut class = [0u16; 32];
+    let n = unsafe { GetClassNameW(WindowFromPoint(at), &mut class) } as usize;
+    if !(left && String::from_utf16_lossy(&class[..n]) == TOP_BAR) {
+        hide();
+    }
+}
+
 /// A full screen game or a presentation is in front: the panel stays out of the way. QUNS_BUSY is
 /// left out on purpose: here Windows answers it with the ordinary maximised Claude window.
 /// Asked only when Win+A is pressed, so it costs nothing the rest of the time.
@@ -438,6 +543,7 @@ fn show() {
         }
         st.going_in = true;
         st.last = Instant::now();
+        kraken_dock::pace::apart(st.control, Duration::ZERO);
         true
     })
     .unwrap_or(false);
@@ -473,6 +579,7 @@ fn hide() {
             st.going_in = false;
             st.last = Instant::now();
             kraken_dock::pace::run(st.control, WM_PACE);
+            kraken_dock::pace::apart(st.control, Duration::ZERO);
         }
     });
     keyboard();
@@ -625,6 +732,9 @@ fn step() {
     if !done {
         return;
     }
+    if with_state(|st| st.going_in) == Some(true) && glow_step() {
+        return;
+    }
     // Arrived: no timer from now on. Gone: no window either.
     let gone = with_state(|st| {
         kraken_dock::pace::rest(st.control);
@@ -667,6 +777,7 @@ fn draw_open(o: &mut Open, m: &mut ui::Model) -> windows::core::Result<()> {
         items: &o.items,
         hover: o.hover,
         areas: &areas,
+        light: o.glow.as_ref().and_then(|g| g.light(&o.items, &areas, u)),
     };
     paint::draw(
         &mut o.win,
@@ -833,6 +944,8 @@ fn open_window(
             scroll_max: 0.0,
             notes: Rect::default(),
             slide_max: 0.0,
+            pointed: None,
+            glow: None,
         };
         draw_open(&mut o, model)?;
         Ok(o)
@@ -855,6 +968,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_TOGGLE => toggle(),
         WM_CLOSE_PANEL => hide(),
+        WM_POINT => {
+            if let Some(p) = Place::of(wp.0) {
+                point(p);
+            }
+        }
+        WM_OUTSIDE => {
+            let (x, y) = (lo(lp) as i32, hi(lp) as i32);
+            outside(wp.0 == 1, POINT { x, y });
+        }
         WM_PACE => {
             kraken_dock::pace::taken(hwnd);
             step();
@@ -1086,6 +1208,8 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
                 }
             }
             WM_LBUTTONDOWN => {
+                // Found: the light has nothing more to say.
+                redraw |= o.glow.take().is_some();
                 if let Some(i) = ui::hit(&o.items, x, y) {
                     let item = o.items[i].clone();
                     if item.act.is_some_and(Act::drags) {
@@ -1852,7 +1976,12 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
         let inside = m.pt.x >= a.left && m.pt.x < a.right && m.pt.y >= a.top && m.pt.y < a.bottom;
         if !inside && WANTED.get() && !snip::choosing() {
             unsafe {
-                let _ = PostMessageW(Some(CONTROL.get()), WM_CLOSE_PANEL, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(CONTROL.get()),
+                    WM_OUTSIDE,
+                    WPARAM((wp.0 as u32 == WM_LBUTTONDOWN) as usize),
+                    LPARAM(((m.pt.y as u16 as isize) << 16) | m.pt.x as u16 as isize),
+                );
             }
         }
     }
@@ -1973,10 +2102,16 @@ pub fn photo(file: &str, page: &str, height: i32, u: f32) -> windows::core::Resu
         let at = inside.inset((ui::PAD * u).round());
         (pages::items(&m, at, u).0, vec![inside])
     };
+    // "pisca-0" to "pisca-4": the light at its strongest over each place.
+    let light = page
+        .strip_prefix("pisca-")
+        .and_then(|n| Place::of(n.parse().ok()?))
+        .and_then(|p| point::spotlight(&items, &areas, p, u, 1.0));
     let view = paint::View {
         items: &items,
         hover: None,
         areas: &areas,
+        light,
     };
     let accent = kraken_dock::theme_for(&Config::load()).accent;
     let (w, h, px) = paint::photo(&Gpu::shared()?, &l, accent, &view)?;
