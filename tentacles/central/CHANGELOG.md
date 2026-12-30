@@ -2,11 +2,21 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
-## 0.12.0 (2026-12-29)
+## 0.14.0 (2026-12-29)
 
 ### Novo
 - Aberta por um clique na barra de cima, ela mostra a tela principal e pisca três vezes por cima do que foi clicado: Wi-Fi, Bluetooth, volume, brilho ou Energia. O que o PC não tem faz piscar o bloco inteiro.
 - Com ela aberta, clicar em outro ícone da barra só muda o que pisca, e clicar no mesmo fecha. Se a barra clicada é a do outro monitor, o painel vai para lá.
+
+## 0.13.0 (2026-12-29)
+
+### Novo
+- TV sem fio tem página própria: procura as TVs por perto enquanto está aberta, conecta com um toque, pede o número quando a TV mostra um, e depois deixa escolher como usar a TV (duplicar, estender) e desconectar.
+- Gravar tela é da própria Central: a tela inteira ou um pedaço, com o som do PC e, se a pessoa ligar, o microfone. Enquanto grava, o botão vira Parar com o tempo, e o painel não aparece no vídeo. Os vídeos ficam em Vídeos, na pasta Gravações de Tela.
+- Wi-Fi de empresa e de escola: o usuário e a senha são escritos no painel. O certificado da rede continua sendo conferido antes de a senha sair do PC; se ele não é conhecido, a Central diz isso em vez de seguir.
+
+### Mudado
+- Nada na Central abre mais uma tela do Windows. Uma rede com proteção antiga demais aparece na lista como sem suporte.
 
 ## 0.11.0 (2026-12-27)
 
