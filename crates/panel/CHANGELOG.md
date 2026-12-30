@@ -2,6 +2,11 @@
 
 O painel de configurações tem versão própria, separada da do Kraken.
 
+## 0.5.1 (2026-12-23)
+
+### Interno
+- As medidas do vidro vêm da peça comum, sem mudança para quem usa.
+
 ## 0.5.0 (2026-12-21)
 
 ### Novo

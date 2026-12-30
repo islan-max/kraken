@@ -9,7 +9,7 @@ pub mod glass;
 pub mod gpu;
 pub mod icons;
 mod jumplist;
-mod keys;
+pub mod keys;
 pub mod marks;
 pub mod menu;
 mod minimize;
@@ -24,6 +24,7 @@ pub mod render;
 pub mod set;
 pub mod settings;
 mod taskbar;
+pub mod tray;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

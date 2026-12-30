@@ -4,12 +4,49 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
+| Central | 0.13.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Launchpad | 1.0.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.9.1 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
-| Barra de tarefas | 1.6.9 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
-| Painel | 0.5.0 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
+| Barra de tarefas | 1.6.14 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
+| Painel | 0.5.1 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+| Gravador | 0.1.0 | [crates/recorder/CHANGELOG.md](crates/recorder/CHANGELOG.md) |
+
+## 0.37.0-alpha (2026-12-29)
+- Central 0.13.0: TV sem fio, gravar a tela e Wi-Fi de empresa ficam no próprio painel. Nada nela abre mais uma tela do Windows.
+- Gravador 0.1.0: parte nova, um programa separado que só existe enquanto a tela é gravada.
+
+## 0.35.0-alpha (2026-12-27)
+- Central 0.11.0: clique, clique duplo e menu do próprio app nos apps ao fundo, busca e pareamento de Bluetooth novo, e a luz noturna corrigida.
+- Barra de tarefas 1.6.14: apps abertos depois do Kraken voltam a conseguir pôr o ícone perto do relógio.
+
+## 0.34.1-alpha (2026-12-26)
+- Central 0.10.1: copiar texto da tela é só arrastar em volta dele, e Gravar tela abre direto no gravador.
+
+## 0.34.0-alpha (2026-12-26)
+- Central 0.10.0: senha de Wi-Fi novo no próprio painel, ejetar pendrive, apps que abrem com o Windows, copiados com imagem e fixados, copiar texto da tela e a saída de som de cada app.
+
+## 0.33.2-alpha (2026-12-26)
+- Central 0.9.2: o destaque fica sempre embaixo do mouse, mesmo quando a página muda.
+
+## 0.33.1-alpha (2026-12-26)
+- Central 0.9.1: arrastar uma barra enquanto o painel muda continua mexendo só nela.
+
+## 0.33.0-alpha (2026-12-26)
+- Central 0.9.0: painel em blocos por assunto, volume de cada app, página do microfone, TV sem fio, gravar, taxa da tela, apagar a tela e desligar daqui a pouco. Saíram o calendário, a página Mais, capturar a tela e bloquear o PC.
+- Barra de tarefas 1.6.13: diz qual é a tela do notebook, sem mudança para quem usa.
+
+## 0.32.1-alpha (2026-12-23)
+- Central 0.8.1: o vidro das configurações aparece em volta, e a parte escura fica só nas seções.
+- Barra de tarefas 1.6.12: o vidro de dentro só é reposicionado quando muda de lugar, sem mudança para quem usa.
+
+## 0.32.0-alpha (2026-12-23)
+- Central 0.8.0: o painel usa o mesmo vidro vivo das configurações.
+- Barra de tarefas 1.6.11 e painel 0.5.1: as medidas desse vidro ficam num lugar só, sem mudança para quem usa.
+
+## 0.31.0-alpha (2026-12-22)
+- Junta a `develop` (Launchpad 1.0.0) na Central. Central 0.7.1 e barra de tarefas 1.6.10: o gancho de teclado dividido e o deslizar de lado seguem como antes.
 
 ## 0.30.0-alpha (2026-12-22)
 - Launchpad 1.0.0: primeira versão completa, aprovada no uso.
@@ -85,6 +122,22 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 ## 0.18.0-alpha (2026-12-20)
 - Launchpad 0.2.0: mostra também os apps da Loja, com os nomes em português, e guarda a lista num arquivo para abrir mais rápido.
+
+## 0.21.0-alpha (2026-12-22)
+- Central 0.7.1: a animação segue a velocidade do monitor; Win+A e Esc usam o gancho único de teclado e o gancho do mouse tem thread própria. Medido no exemplo, parado: 0,00% de processador antes e depois; memória física com o painel aberto 68 MB antes e 59 MB depois, fechado 62 e 56 MB.
+- Barra de tarefas 1.6.3: o gancho de teclado pode ser dividido com a Central.
+
+## 0.20.0-alpha (2026-12-20)
+- Junta a Central (Win+A) com a `develop`. Nesta branch ela passou pelas versões 0.13 a 0.19; o resumo de cada passo:
+- Central 0.7.0: na página Mais, apps em segundo plano (abrir, esconder, ordem, fechar) e histórico do copiado.
+- Central 0.6.0: páginas de Wi-Fi e de Bluetooth na Central: ligar e desligar o adaptador, redes por perto, conectar numa rede salva e dispositivos pareados.
+- Central 0.5.0: botões de modo escuro e luz noturna, e na página de som a escolha da saída e da entrada e conectar ou soltar um fone Bluetooth.
+- Central 0.4.0: calendário do mês no lugar reservado, com o dia de hoje marcado e os feriados nacionais, calculados no PC. Só aparece com no máximo 2 notificações.
+- Central 0.3.0: as notificações do Windows aparecem no painel, num bloco por app e na cor do app. Dá para tirar uma, tirar as de um app ou limpar tudo, e tocar numa abre o app.
+- Central 0.2.0: controles de verdade na Central. Volume e brilho em barras, microfone mudo, modo de energia, manter acordado e projetar, cada um com uma seta para a página de detalhes. O botão Mais abre capturar a tela e bloquear o PC.
+- Central 0.1.1: ao fechar, devolve à placa de vídeo a memória do painel (cerca de 10 MB).
+- Central 0.1.0: painel lateral na direita, aberto por Win+A. Por enquanto vazio, só com a divisão em Controles, Notificações e Calendário.
+- Barra de tarefas 1.6.1: nada muda para quem usa; o desenho ganhou um jeito de deslizar de lado e de soltar a memória da placa, usados pela Central.
 
 ## 0.17.0-alpha (2026-12-20)
 - Junta a `develop` (Launchpad 0.1.0) com a barra de cima nova: a barra de cima 0.9.0 e a ilha 0.6.0 passam a ir na versão instalada. A 0.19.0 da Central saiu de uma `develop` anterior a elas.

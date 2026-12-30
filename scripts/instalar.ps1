@@ -27,9 +27,13 @@ if (Test-Path $exe) {
 Get-Process kraken-vigia -ErrorAction SilentlyContinue | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
 Get-Process kraken-vigia -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-Process kraken-painel -ErrorAction SilentlyContinue | Stop-Process -Force
+# Se a tela estava sendo gravada, o gravador ainda fecha o vídeo depois que o kraken sai.
+Get-Process kraken-gravador -ErrorAction SilentlyContinue | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
+if (Get-Process kraken-gravador -ErrorAction SilentlyContinue) { throw 'O gravador ainda está salvando um vídeo. Nada foi trocado.' }
 New-Item -ItemType Directory -Force $destino | Out-Null
 Copy-Item (Join-Path $raiz 'target\release\kraken.exe') $exe -Force
 Copy-Item (Join-Path $raiz 'target\release\kraken-painel.exe') $destino -Force
+Copy-Item (Join-Path $raiz 'target\release\kraken-gravador.exe') $destino -Force
 Copy-Item (Join-Path $raiz 'target\release\kraken-vigia.exe') $vigia -Force
 
 $usuario = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name

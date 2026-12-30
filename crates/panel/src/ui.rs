@@ -6,6 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use kraken_core::config::Rgb;
 use kraken_dock::duo::{self, Duo, Glyphs};
+use kraken_dock::glass::{LINE_DARK, SHEET_DARK, WINDOW_DARK, WINDOW_DARK_SOLID};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
@@ -164,9 +165,16 @@ impl Palette {
         } else {
             Palette {
                 light,
-                window: Ink::hex(if glass { 0x0B0B0D } else { 0x1B1B1D }, veil(0.82)),
-                sheet: Ink::hex(0x000000, veil(0.32)),
-                line: Ink::hex(0xFFFFFF, 0.1),
+                window: Ink::hex(
+                    if glass {
+                        WINDOW_DARK.0
+                    } else {
+                        WINDOW_DARK_SOLID
+                    },
+                    veil(WINDOW_DARK.1),
+                ),
+                sheet: Ink::hex(SHEET_DARK.0, veil(SHEET_DARK.1)),
+                line: Ink::hex(LINE_DARK.0, LINE_DARK.1),
                 text: Ink::hex(0xEDEDED, 1.0),
                 dim: Ink::hex(0xFFFFFF, 0.66),
                 off: Ink::hex(0xFFFFFF, 0.42),

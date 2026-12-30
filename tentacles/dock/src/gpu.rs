@@ -84,6 +84,23 @@ impl Gpu {
         SHARED.with(|s| *s.borrow_mut() = None);
     }
 
+    /// Lets the card free what a closed window left behind: Direct3D only frees a picture after
+    /// its commands ran, and the driver keeps a pool of its own until it is told to trim.
+    pub fn trim(&self) {
+        unsafe {
+            if let Ok(context) = self.d3d.GetImmediateContext() {
+                context.ClearState();
+                context.Flush();
+            }
+            if let Ok(dxgi) = self
+                .d3d
+                .cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>()
+            {
+                dxgi.Trim();
+            }
+        }
+    }
+
     pub fn new() -> Result<Self> {
         unsafe {
             let mut d3d = None;
@@ -270,6 +287,19 @@ impl WindowTarget {
                 let _ = e.SetOpacity2(opacity);
                 let _ = self.visual.SetEffect(&e);
             }
+            let _ = self.visual.SetOffsetY2(down);
+            let _ = self.dcomp.Commit();
+        }
+    }
+
+    /// Like [`WindowTarget::place`], also sliding the picture sideways (`right` pixels).
+    pub fn place_at(&self, opacity: f32, right: f32, down: f32) {
+        unsafe {
+            if let Ok(e) = self.dcomp.CreateEffectGroup() {
+                let _ = e.SetOpacity2(opacity);
+                let _ = self.visual.SetEffect(&e);
+            }
+            let _ = self.visual.SetOffsetX2(right);
             let _ = self.visual.SetOffsetY2(down);
             let _ = self.dcomp.Commit();
         }

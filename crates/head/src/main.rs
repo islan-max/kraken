@@ -38,6 +38,7 @@ fn main() {
         println!("dock {}", kraken_dock::VERSION);
         println!("barra de cima {}", kraken_topbar::VERSION);
         println!("ilha {}", kraken_island::VERSION);
+        println!("central {}", kraken_central::VERSION);
         println!("launchpad {}", kraken_launchpad::VERSION);
         return;
     }
@@ -91,16 +92,18 @@ fn main() {
     }
 
     info!(
-        "kraken {} iniciando (barra de tarefas {}, barra de cima {}, ilha {})",
+        "kraken {} iniciando (barra de tarefas {}, barra de cima {}, ilha {}, central {})",
         env!("CARGO_PKG_VERSION"),
         kraken_dock::VERSION,
         kraken_topbar::VERSION,
-        kraken_island::VERSION
+        kraken_island::VERSION,
+        kraken_central::VERSION
     );
     let mut tentacles: Vec<Box<dyn Tentacle>> = vec![
         Box::new(kraken_dock::Dock::new()),
         Box::new(kraken_topbar::TopBar),
         Box::new(kraken_island::Island),
+        Box::new(kraken_central::Central),
         Box::new(kraken_launchpad::Launchpad::new()),
     ];
     for t in tentacles.iter_mut() {
