@@ -15,6 +15,8 @@ if (Test-Path $exe) {
     & $exe --restaurar
 }
 Get-Process kraken-painel -ErrorAction SilentlyContinue | Stop-Process -Force
+# Deixa terminar o vídeo de uma gravação.
+Get-Process kraken-gravador -ErrorAction SilentlyContinue | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName 'kraken' -Confirm:$false -ErrorAction SilentlyContinue
 Remove-Item $destino -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host 'kraken removido. A barra do Windows voltou.'

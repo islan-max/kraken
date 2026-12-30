@@ -1,11 +1,13 @@
 //! The pages behind the main one: one subject each, from top to bottom, with a way back. A page
 //! longer than the panel scrolls under its title.
 
+use crate::cast;
 use crate::clip::What;
 use crate::join::Lock;
 use crate::mixer::AppSound;
 use crate::net::Bt;
 use crate::pair::{self, Pairing};
+use crate::record;
 use crate::ui::{
     AWAKE, Act, Ask, EYE, EYE_OFF, GAP, HEADER_H, Item, Look, MIC, Model, OFF, Page, ROW_H, Rect,
     SLIDER_H, SUN, Step, menu_of, sound_row,
@@ -104,6 +106,8 @@ pub fn items(m: &Model, at: Rect, u: f32) -> (Vec<Item>, f32) {
         Page::Bright => bright(m, at, u),
         Page::Wifi => wifi(m, at, u),
         Page::Bluetooth => bluetooth(m, at, u),
+        Page::Cast => tv(m, at, u),
+        Page::Record => recording(m, at, u),
         Page::Sound => sound(m, at, u),
         Page::Apps => apps(m, at, u),
         Page::Startup => startup(m, at, u),
@@ -166,11 +170,7 @@ fn awake(m: &Model, at: Rect, u: f32) -> Sheet {
 
 fn project(m: &Model, at: Rect, u: f32) -> Sheet {
     let mut s = Sheet::new(at, u, "Projetar");
-    for (i, label) in crate::project::MODES.iter().enumerate() {
-        if m.allowed[i] || m.project == Some(i) {
-            s.choice(*label, Some(Act::Project(i)), m.project == Some(i));
-        }
-    }
+    modes(&mut s, m);
     s.space(6.0);
     if m.refused {
         s.note("O Windows recusou essa opção agora");
@@ -181,6 +181,15 @@ fn project(m: &Model, at: Rect, u: f32) -> Sheet {
         s.note("O mesmo que o Win + P");
     }
     s
+}
+
+/// How the screens are used: only what Windows takes now.
+fn modes(s: &mut Sheet, m: &Model) {
+    for (i, label) in crate::project::MODES.iter().enumerate() {
+        if m.allowed[i] || m.project == Some(i) {
+            s.choice(*label, Some(Act::Project(i)), m.project == Some(i));
+        }
+    }
 }
 
 fn rate(m: &Model, at: Rect, u: f32) -> Sheet {
@@ -242,13 +251,15 @@ fn wifi(m: &Model, at: Rect, u: f32) -> Sheet {
         let tag = match (n.connected, &n.profile) {
             (true, _) => "  ·  conectada",
             (false, Some(_)) => "  ·  salva",
+            (false, None) if n.lock.company() => "  ·  pede usuário e senha",
             (false, None) if n.lock.asks() => "  ·  pede senha",
-            (false, None) if n.lock == Lock::Other => "  ·  abre no Windows",
+            (false, None) if n.lock == Lock::Other => "  ·  proteção sem suporte",
             (false, None) if !n.connected => "  ·  aberta",
             _ => "",
         };
         let label = format!("{}{tag}", n.ssid);
-        s.choice(label, Some(Act::Network(i)), n.connected);
+        let can = n.profile.is_some() || n.lock != Lock::Other;
+        s.choice(label, can.then_some(Act::Network(i)), n.connected);
     }
     if m.nets.iter().any(|n| n.connected) {
         s.pill("Desconectar", Act::Disconnect);
@@ -261,11 +272,25 @@ fn join(s: &mut Sheet, a: &Ask) {
     let name = &a.net.ssid;
     let busy = a.step == Step::Joining;
     if a.writes() {
-        s.note(format!("Senha de {name}"));
+        if let Some(user) = &a.user {
+            s.note(format!("Usuário de {name}"));
+            let r = s.take(SLIDER_H);
+            let look = Look::Field {
+                key: user.clone(),
+                show: true,
+                on: a.on_user,
+            };
+            s.out.push(Item::new(r, Some(Act::User), look));
+            s.space(4.0);
+            s.note("Senha");
+        } else {
+            s.note(format!("Senha de {name}"));
+        }
         let r = s.take(SLIDER_H);
         let look = Look::Field {
             key: a.key.clone(),
             show: a.show,
+            on: !a.on_user,
         };
         s.out.push(Item::new(r, Some(Act::Key), look));
         let w = END_W * s.u;
@@ -276,14 +301,20 @@ fn join(s: &mut Sheet, a: &Ask) {
     }
     s.note(match a.step {
         Step::Joining => format!("Conectando em {name}…"),
+        Step::Wrong if a.user.is_some() => "A rede não aceitou esse usuário e senha".into(),
         Step::Wrong => "O Windows disse que a senha não é essa".into(),
+        Step::Unknown => "O certificado dessa rede não é conhecido aqui".into(),
         Step::Failed if a.net.lock.asks() => "Não conectou: confira a senha e o sinal".into(),
         Step::Failed => "Não conectou: confira o sinal".into(),
-        Step::Typing if a.key.fits() => "Enter também conecta".into(),
+        Step::Typing if a.fits() => "Enter também conecta".into(),
+        Step::Typing if a.user.is_some() => "Os que a empresa ou a escola deu".into(),
         Step::Typing => "A senha tem 8 letras ou mais".into(),
     });
+    if a.step == Step::Unknown {
+        s.note("Peça a quem cuida da rede para instalar ele no PC");
+    }
     let ready = if a.writes() {
-        a.key.fits()
+        a.fits()
     } else {
         a.step != Step::Typing
     };
@@ -338,6 +369,122 @@ fn bluetooth(m: &Model, at: Rect, u: f32) -> Sheet {
     }
     if !near.looking {
         s.pill("Procurar de novo", Act::LookNear);
+    }
+    s
+}
+
+/// The TVs without a cable.
+fn tv(m: &Model, at: Rect, u: f32) -> Sheet {
+    let mut s = Sheet::new(at, u, "TV sem fio");
+    let c = &m.cast;
+    let mut busy = true;
+    if let Some((name, step)) = &c.trying {
+        match step {
+            cast::Step::Joining => {
+                s.note(format!("Conectando em {name}…"));
+                s.note("Se a TV perguntar, aceite nela");
+            }
+            cast::Step::Code => {
+                s.note(format!("Número que aparece em {name}"));
+                let r = s.take(SLIDER_H);
+                let look = Look::Field {
+                    key: m.code.clone(),
+                    show: true,
+                    on: true,
+                };
+                s.out.push(Item::new(r, Some(Act::Key), look));
+                s.space(4.0);
+                if !m.code.text().is_empty() {
+                    s.pill("Conectar", Act::TvCode);
+                }
+            }
+            cast::Step::Leaving => s.note(format!("Desconectando de {name}…")),
+            cast::Step::Failed(why) => {
+                s.note(name.clone());
+                s.note(*why);
+                s.space(6.0);
+                busy = false;
+            }
+        }
+    } else {
+        busy = false;
+    }
+    if busy {
+        return s;
+    }
+    if let Some(on) = &c.on {
+        s.choice(format!("{on}  ·  conectada"), None, true);
+        s.space(6.0);
+        s.note("Como usar a TV");
+        modes(&mut s, m);
+        if m.refused {
+            s.note("O Windows recusou essa opção agora");
+        }
+        s.pill("Desconectar", Act::TvLeave);
+        return s;
+    }
+    s.note(if c.looking {
+        "Por perto  ·  procurando…"
+    } else {
+        "Por perto"
+    });
+    for (i, t) in c.tvs.iter().enumerate() {
+        s.choice(t.name.clone(), Some(Act::Tv(i)), false);
+    }
+    match (c.tvs.is_empty(), c.looking) {
+        (true, true) => s.note("Ligue a TV e abra o espelhamento de tela nela"),
+        (true, false) => s.note("Nenhuma achada: o espelhamento está aberto na TV?"),
+        _ => s.note("Toque numa TV para mandar a tela do PC"),
+    }
+    if !c.looking {
+        s.pill("Procurar de novo", Act::LookTv);
+    }
+    s
+}
+
+/// Recording the screen.
+fn recording(m: &Model, at: Rect, u: f32) -> Sheet {
+    let mut s = Sheet::new(at, u, "Gravar tela");
+    let r = &m.record;
+    match r.step {
+        record::Step::Idle => {}
+        record::Step::Opening => {
+            s.note("Abrindo o gravador…");
+            return s;
+        }
+        record::Step::Saving => {
+            s.note("Salvando o vídeo…");
+            return s;
+        }
+        record::Step::On(seconds) => {
+            s.note(format!("Gravando  ·  {}", record::time(seconds)));
+            s.note(match (r.sound, r.mic) {
+                (true, true) => "Com o som do PC e o microfone",
+                (true, false) => "Com o som do PC",
+                (false, true) => "Com o microfone",
+                (false, false) => "Sem som",
+            });
+            s.pill("Parar", Act::RecordStop);
+            return s;
+        }
+    }
+    if let Some(why) = &r.why {
+        s.note(format!("A gravação parou: {why}"));
+        s.space(6.0);
+    }
+    s.choice("Gravar a tela inteira", Some(Act::Record(false)), false);
+    s.choice("Escolher um pedaço", Some(Act::Record(true)), false);
+    s.space(10.0);
+    let sub = "O que toca no PC vai junto";
+    s.switch("Som do PC", sub, Act::RecordSound, r.sound);
+    let sub = "Sua voz vai junto";
+    s.switch("Microfone", sub, Act::RecordMic, r.mic);
+    s.note("Para parar: Win+A e toque em Parar");
+    if let Some(name) = r.last.as_ref().and_then(|f| f.file_name()) {
+        s.space(10.0);
+        s.note("Último vídeo");
+        s.choice(name.to_string_lossy(), Some(Act::RecordOpen), false);
+        s.pill("Mostrar na pasta", Act::RecordFolder);
     }
     s
 }
@@ -571,7 +718,7 @@ mod tests {
     use crate::clip::Clip;
     use crate::net::Net;
 
-    const ALL: [Page; 13] = [
+    const ALL: [Page; 15] = [
         Page::Mic,
         Page::Power,
         Page::Awake,
@@ -581,6 +728,8 @@ mod tests {
         Page::Bright,
         Page::Wifi,
         Page::Bluetooth,
+        Page::Cast,
+        Page::Record,
         Page::Sound,
         Page::Apps,
         Page::Startup,

@@ -80,8 +80,9 @@ pub enum Job {
     Radios,
     SetRadio(Which, bool),
     Nets,
-    /// With the password that was typed, or by what Windows already knows.
-    Join(Net, Option<Secret>),
+    /// With the user (in a company) and the password that were typed, or by what Windows
+    /// already knows.
+    Join(Net, Option<Secret>, Option<Secret>),
     Disconnect,
     Bts,
     /// Connect (true) or let go (false) of a device by its address.
@@ -135,8 +136,8 @@ fn run(job: Job) {
             put(|f| f.radios = Some(radios()));
         }
         Job::Nets => put(|f| f.nets = Some(nets(true))),
-        Job::Join(net, key) => {
-            let how = join(&net, key.as_ref());
+        Job::Join(net, user, key) => {
+            let how = join(&net, user.as_ref(), key.as_ref());
             put(|f| (f.joined, f.nets) = (Some((net, how)), Some(nets(false))));
         }
         Job::Disconnect => {
@@ -284,15 +285,16 @@ pub(crate) fn nets(scan: bool) -> Vec<Net> {
     }
 }
 
-fn join(net: &Net, key: Option<&Secret>) -> Joined {
+fn join(net: &Net, user: Option<&Secret>, key: Option<&Secret>) -> Joined {
     let Some(w) = Wlan::open() else {
         return Joined::No;
     };
     let Some(guid) = w.adapter() else {
         return Joined::No;
     };
-    match (&net.profile, key) {
-        (Some(p), None) => join::known(w.0, &guid, p),
+    match (&net.profile, user, key) {
+        (Some(p), _, None) => join::known(w.0, &guid, p),
+        (_, Some(user), Some(key)) => join::company(w.0, &guid, net, user, key),
         _ => join::new(w.0, &guid, net, key),
     }
 }

@@ -5,6 +5,7 @@
 
 mod apps;
 mod bright;
+mod cast;
 mod clip;
 mod devices;
 mod drives;
@@ -21,6 +22,7 @@ mod power;
 mod project;
 mod rate;
 mod reader;
+mod record;
 mod route;
 mod snip;
 mod sound;
@@ -43,7 +45,7 @@ use ui::{Act, Item, Page, Rect, Step};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::AddClipboardFormatListener;
@@ -61,7 +63,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
-    ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -80,6 +81,8 @@ const TIMER_DARK: usize = 4;
 pub(crate) const TIMER_REST: usize = 5;
 /// One shot after a click on an app: the time in which it may still be a double click.
 const TIMER_TAP: usize = 6;
+/// Each second, only while the panel is open and the screen is being recorded: the time of it.
+const TIMER_RECORD: usize = 7;
 /// The slide is drawn by the compositor; this only says where it is.
 /// Seconds to come in and to go away (the same curve, like the plan).
 const SLIDE_SECS: f32 = 0.3;
@@ -113,6 +116,11 @@ pub(crate) const WM_DRIVES: u32 = WM_APP + 17;
 pub(crate) const WM_STARTUP: u32 = WM_APP + 18;
 /// Bluetooth devices that are near, and how a pairing goes.
 pub(crate) const WM_PAIR: u32 = WM_APP + 19;
+/// TVs without a cable that are near, and how it goes with one of them.
+/// (20 and 21 are of the top bar.)
+pub(crate) const WM_CAST: u32 = WM_APP + 22;
+/// The recording of the screen began or ended.
+pub(crate) const WM_RECORD: u32 = WM_APP + 23;
 
 /// Sizes at 100%.
 pub(crate) const WIDTH: f32 = 440.0;
@@ -160,7 +168,6 @@ struct Open {
 /// messages in the middle of these calls.
 enum Do {
     Hide,
-    Url(&'static str),
     Open(apps::App),
     /// A click on the icon that the app has near the clock.
     Tray(kraken_dock::tray::Icon, Click),
@@ -175,8 +182,12 @@ enum Do {
     Type,
     /// The folder of a pen drive.
     Folder(std::path::PathBuf),
-    /// The person chooses a piece of the screen to read.
-    Read,
+    /// The person chooses a piece of the screen.
+    Choose(snip::For),
+    /// Records this part of the screen.
+    Record(RECT),
+    /// Plays a video, or shows it in its folder.
+    Movie(std::path::PathBuf, bool),
 }
 
 struct State {
@@ -323,7 +334,14 @@ impl Tentacle for Central {
             unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
         }
         unsafe {
-            for t in [TIMER_AWAKE, TIMER_OFF, TIMER_DARK, TIMER_REST, TIMER_TAP] {
+            for t in [
+                TIMER_AWAKE,
+                TIMER_OFF,
+                TIMER_DARK,
+                TIMER_REST,
+                TIMER_TAP,
+                TIMER_RECORD,
+            ] {
                 let _ = KillTimer(Some(st.control), t);
             }
             let _ = DestroyWindow(st.control);
@@ -504,6 +522,7 @@ fn keyboard() {
 /// A key while a password is being written.
 fn typed(key: u32) {
     const BACKSPACE: u32 = 8;
+    const TAB: u32 = 9;
     const ENTER: u32 = 13;
     const PASTE: u32 = 0x16;
     const CTRL_BACKSPACE: u32 = 0x7f;
@@ -511,19 +530,32 @@ fn typed(key: u32) {
         if !st.model.typing() {
             return false;
         }
+        if st.model.page == Page::Cast {
+            let code = &mut st.model.code;
+            match key {
+                BACKSPACE => code.pop(),
+                CTRL_BACKSPACE => code.clear(),
+                ENTER if !code.text().is_empty() => cast::code(code.text()),
+                _ => code.extend(char::from_u32(key).filter(char::is_ascii_digit)),
+            }
+            return true;
+        }
         let Some(a) = st.model.ask.as_mut().filter(|a| a.step != Step::Joining) else {
             return false;
         };
         match key {
-            BACKSPACE => a.key.pop(),
-            CTRL_BACKSPACE => a.key.clear(),
+            BACKSPACE => a.field().pop(),
+            CTRL_BACKSPACE => a.field().clear(),
+            TAB => a.on_user = a.user.is_some() && !a.on_user,
+            // After the user comes the password.
+            ENTER if a.on_user => a.on_user = false,
             ENTER => return join_now(a),
             // The program that copied may take long to answer: not here.
             PASTE => {
                 clip::paste(CONTROL.get());
                 return false;
             }
-            _ => a.key.extend(char::from_u32(key)),
+            _ => a.field().extend(char::from_u32(key)),
         }
         a.step = Step::Typing;
         true
@@ -536,13 +568,29 @@ fn typed(key: u32) {
 
 /// Asks Windows to join the network, with what is written.
 fn join_now(a: &mut ui::Ask) -> bool {
-    let key = a.writes().then(|| a.key.clone());
-    if a.step == Step::Joining || key.as_ref().is_some_and(|k| !k.fits()) {
+    let writes = a.writes();
+    if a.step == Step::Joining || writes && !a.fits() {
         return false;
     }
-    net::spawn(CONTROL.get(), net::Job::Join(a.net.clone(), key));
+    let key = writes.then(|| a.key.clone());
+    let user = a.user.clone().filter(|_| writes);
+    net::spawn(CONTROL.get(), net::Job::Join(a.net.clone(), user, key));
     a.step = Step::Joining;
     true
+}
+
+/// The recording began or ended. When it ended by itself, or did not even begin, the panel comes
+/// to say so: the person thinks that it is still going.
+fn recorded() {
+    let seen = record::seen();
+    let closed = with_state(|st| !st.going_in).unwrap_or(false);
+    if seen.step == record::Step::Idle && seen.why.is_some() && closed && !game_or_full_screen() {
+        show();
+        with_state(|st| open_page(&mut st.model, Page::Record));
+        repaint();
+    } else {
+        told(WM_RECORD);
+    }
 }
 
 /// Something about what was copied.
@@ -554,7 +602,7 @@ fn copied(what: usize) {
                 if st.model.typing()
                     && let Some(a) = st.model.ask.as_mut().filter(|a| a.step != Step::Joining)
                 {
-                    a.key.extend(text.text().chars());
+                    a.field().extend(text.text().chars());
                     a.step = Step::Typing;
                 }
             });
@@ -711,6 +759,7 @@ fn repaint() {
 
 fn end(o: Open) {
     unsafe {
+        let _ = KillTimer(Some(CONTROL.get()), TIMER_RECORD);
         let _ = DestroyWindow(o.hwnd);
     }
     // The compositor lets go of the picture only after the next commit.
@@ -792,6 +841,11 @@ fn open_window(
         model.mic = read(&sound.mic);
         model.power = power::read();
         model.project = project::read();
+        model.cast.on = cast::connected();
+        model.record = record::seen();
+        if record::busy() {
+            follow_recording(hwnd, model);
+        }
         model.notes.clear();
         model.prefs = apps::Prefs::load();
         model.dark = looks::dark();
@@ -863,6 +917,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER if wp.0 == TIMER_OFF => off_time(),
         WM_TIMER if wp.0 == TIMER_DARK => dark_time(hwnd),
         WM_TIMER if wp.0 == TIMER_TAP => tap_ended(hwnd),
+        WM_TIMER if wp.0 == TIMER_RECORD => told(WM_RECORD),
         WM_TIMER if wp.0 == TIMER_REST => {
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_REST);
@@ -870,7 +925,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             Gpu::rest();
         }
         WM_VOLUME | WM_MIC | WM_POWER | WM_BRIGHT | WM_NOTES | WM_NET | WM_APPS | WM_MIXER
-        | WM_DEVICE | WM_USES | WM_DRIVES | WM_STARTUP | WM_PAIR => told(msg),
+        | WM_DEVICE | WM_USES | WM_DRIVES | WM_STARTUP | WM_PAIR | WM_CAST => told(msg),
+        WM_RECORD => recorded(),
         WM_CLIP => copied(wp.0),
         WM_CHAR => typed(wp.0 as u32),
         WM_DEVICECHANGE if hwnd != CONTROL.get() => plugged(wp.0),
@@ -963,6 +1019,7 @@ fn told(msg: u32) {
                             a.key.clear();
                             a.step = Step::Wrong;
                         }
+                        Joined::Unknown => a.step = Step::Unknown,
                         Joined::No => a.step = Step::Failed,
                     }
                 }
@@ -970,6 +1027,22 @@ fn told(msg: u32) {
             WM_PAIR => {
                 if model.page == Page::Bluetooth {
                     model.near = pair::seen();
+                }
+            }
+            WM_RECORD => {
+                model.record = record::seen();
+                follow_recording(o.hwnd, model);
+            }
+            WM_CAST => {
+                if model.page == Page::Cast {
+                    let seen = cast::seen();
+                    if seen.on != model.cast.on {
+                        (model.project, model.allowed) = (project::read(), project::allowed());
+                    }
+                    model.cast = seen;
+                    if !model.typing() {
+                        model.code.clear();
+                    }
                 }
             }
             WM_DRIVES => {
@@ -1137,7 +1210,6 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
 fn run(d: Do) {
     match d {
         Do::Hide => hide(),
-        Do::Url(url) => open_url(url),
         Do::Open(a) => apps::open(&a),
         Do::Tray(icon, click) => {
             kraken_dock::tray::click(&icon, click);
@@ -1172,9 +1244,15 @@ fn run(d: Do) {
                 kraken_dock::actions::focus(h);
             }
         }
-        Do::Read => {
+        Do::Choose(what) => {
             let accent = with_state(|st| kraken_dock::theme_for(&st.config).accent);
-            snip::start(accent.unwrap_or_default());
+            snip::start(accent.unwrap_or_default(), what);
+        }
+        Do::Record(area) => record::start(CONTROL.get(), area),
+        Do::Movie(file, open) => {
+            // Explorer opens it with the player of the person, without the rights of kraken.
+            let how = if open { "" } else { "/select," };
+            kraken_dock::actions::ask_explorer(&format!("{how}\"{}\"", file.display()));
         }
         Do::Folder(path) => kraken_dock::actions::ask_explorer(&path.to_string_lossy()),
     }
@@ -1234,6 +1312,14 @@ pub(crate) fn own(text: windows::core::PWSTR) -> String {
 
 /// Another page, from its top.
 fn open_page(m: &mut ui::Model, page: Page) {
+    if m.page == Page::Cast {
+        cast::stop();
+        m.cast = cast::Seen {
+            on: m.cast.on.take(),
+            ..Default::default()
+        };
+        m.code.clear();
+    }
     m.page = page;
     (m.scroll, m.slide) = (0.0, 0.0);
     (m.sel, m.sure, m.refused) = (None, None, false);
@@ -1242,6 +1328,20 @@ fn open_page(m: &mut ui::Model, page: Page) {
     if m.near != Default::default() {
         pair::stop();
         m.near = Default::default();
+    }
+}
+
+/// While it records, the panel counts the time and stays out of the video.
+fn follow_recording(panel: HWND, m: &ui::Model) {
+    let on = m.record.step != record::Step::Idle;
+    let how = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    unsafe {
+        let _ = SetWindowDisplayAffinity(panel, how);
+        if on {
+            SetTimer(Some(CONTROL.get()), TIMER_RECORD, 1000, None);
+        } else {
+            let _ = KillTimer(Some(CONTROL.get()), TIMER_RECORD);
+        }
     }
 }
 
@@ -1302,6 +1402,11 @@ fn act(
                 Page::Mic => usage::spawn(control),
                 Page::Clip => m.clips = clip::list(),
                 Page::Project => m.allowed = project::allowed(),
+                Page::Cast => {
+                    m.allowed = project::allowed();
+                    cast::look(control);
+                    m.cast = cast::seen();
+                }
                 Page::Rate => m.rates = rate::list(&o.device),
                 Page::Startup => startup::spawn(control, None),
                 Page::Sound => {
@@ -1343,20 +1448,20 @@ fn act(
         }
         Act::Network(i) => {
             if let Some(n) = m.nets.get(i).filter(|n| !n.connected).cloned() {
-                if n.profile.is_none() && n.lock == Lock::Other {
-                    // A user and a certificate, or too old: the screen of Windows does that.
-                    later.extend([Do::Url("ms-settings:network-wifi"), Do::Hide]);
-                } else {
-                    let mut a = ui::Ask::new(n);
-                    if !a.writes() {
-                        join_now(&mut a);
-                    }
-                    m.ask = Some(a);
-                    m.scroll = 0.0;
+                let mut a = ui::Ask::new(n);
+                if !a.writes() {
+                    join_now(&mut a);
                 }
+                m.ask = Some(a);
+                m.scroll = 0.0;
             }
         }
-        Act::Key => later.push(Do::Type),
+        Act::Key | Act::User => {
+            if let Some(a) = &mut m.ask {
+                a.on_user = matches!(what, Some(Act::User));
+            }
+            later.push(Do::Type);
+        }
         Act::KeyShow => {
             if let Some(a) = &mut m.ask {
                 a.show = !a.show;
@@ -1387,6 +1492,21 @@ fn act(
             m.near = pair::seen();
         }
         Act::SameNumber(same) => pair::answer(same),
+        Act::Tv(i) => {
+            if let Some(tv) = m.cast.tvs.get(i) {
+                cast::join(CONTROL.get(), tv);
+                m.cast = cast::seen();
+            }
+        }
+        Act::LookTv => {
+            cast::look(CONTROL.get());
+            m.cast = cast::seen();
+        }
+        Act::TvLeave => {
+            cast::leave(CONTROL.get());
+            m.cast = cast::seen();
+        }
+        Act::TvCode => cast::code(m.code.text()),
         Act::Output(i) => {
             if let Some(d) = m.outs.get(i)
                 && devices::set_default(&d.id)
@@ -1546,7 +1666,7 @@ fn act(
             clip::clear();
             m.clips = clip::list();
         }
-        Act::ScreenText => later.extend([Do::Hide, Do::Read]),
+        Act::ScreenText => later.extend([Do::Hide, Do::Choose(snip::For::Text)]),
         Act::Volume => {
             if let Some(e) = &o.sound.out {
                 e.set_level(level);
@@ -1608,16 +1728,31 @@ fn act(
                 later.push(Do::Rate(o.device.clone(), *hz));
             }
         }
-        // The list of TVs and the recorder are of Windows; the panel gets out of their way.
-        Act::Cast => {
-            let list = "ms-settings-connectabledevices:devicediscovery";
-            later.extend([Do::Hide, Do::Url(list)]);
+        Act::Record(piece) => {
+            let what = if piece {
+                Do::Choose(snip::For::Movie)
+            } else {
+                Do::Record(screen_of(o.hwnd))
+            };
+            later.extend([Do::Hide, what]);
         }
-        Act::Record => {
-            // As Windows itself opens it with Win+Shift+R. The documented way
-            // (`capture/video`) only opens the plain window of the tool.
-            let recorder = "ms-screenclip:?type=recording";
-            later.extend([Do::Hide, Do::Url(recorder)]);
+        Act::RecordStop => {
+            record::stop();
+            m.record = record::seen();
+        }
+        Act::RecordSound => {
+            record::sound(!m.record.sound);
+            m.record = record::seen();
+        }
+        Act::RecordMic => {
+            record::mic(!m.record.mic);
+            m.record = record::seen();
+        }
+        Act::RecordOpen | Act::RecordFolder => {
+            if let Some(f) = &m.record.last {
+                let open = matches!(a, Act::RecordOpen);
+                later.extend([Do::Hide, Do::Movie(f.clone(), open)]);
+            }
         }
         Act::ScreenOff => later.extend([Do::Hide, Do::Dark]),
         Act::Off(sleep, i) => {
@@ -1678,24 +1813,23 @@ fn act(
     true
 }
 
+/// The whole screen where this window is.
+fn screen_of(hwnd: HWND) -> RECT {
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+    }
+    mi.rcMonitor
+}
+
 /// Mutes one app, or takes the mute off.
 fn quiet(o: &Open, m: &mut ui::Model, i: usize) {
     if let Some(s) = m.mix.apps.get_mut(i) {
         s.muted = !s.muted;
         o.mixer.mute(&s.key, s.muted);
-    }
-}
-
-fn open_url(url: &str) {
-    unsafe {
-        ShellExecuteW(
-            None,
-            WideStr::new("open").pcwstr(),
-            WideStr::new(url).pcwstr(),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        );
     }
 }
 
@@ -1927,6 +2061,33 @@ pub fn photo(file: &str, page: &str, height: i32, u: f32) -> windows::core::Resu
         "mic" => m.page = Page::Mic,
         "apps" => m.page = Page::Apps,
         "desligar" => m.page = Page::Off,
+        "tv" | "tv-numero" | "tv-falha" | "tv-ligada" => {
+            m.page = Page::Cast;
+            m.allowed = [true; 4];
+            m.project = Some(2);
+            m.cast.looking = page == "tv";
+            m.cast.tvs = vec![cast::Tv {
+                id: "1".into(),
+                name: "TV da sala".into(),
+            }];
+            m.code.extend("4821".chars());
+            let step = match page {
+                "tv-numero" => Some(cast::Step::Code),
+                "tv-falha" => Some(cast::Step::Failed("A TV cansou de esperar")),
+                _ => None,
+            };
+            m.cast.trying = step.map(|s| ("TV da sala".into(), s));
+            m.cast.on = (page == "tv-ligada").then(|| "TV da sala".into());
+        }
+        "gravar" | "gravando" | "gravar-falha" => {
+            m.page = Page::Record;
+            m.record.last = Some("Gravação 2026-12-29 231805.mp4".into());
+            if page == "gravando" {
+                m.record.step = record::Step::On(72);
+            }
+            m.record.why = (page == "gravar-falha").then(|| "o gravador fechou sozinho".into());
+        }
+        "principal-gravando" => m.record.step = record::Step::On(72),
         "projetar" => {
             m.page = Page::Project;
             m.allowed = [true, false, false, false];
@@ -1940,6 +2101,17 @@ pub fn photo(file: &str, page: &str, height: i32, u: f32) -> windows::core::Resu
             a.show = page == "senha-errada";
             if a.show {
                 a.step = Step::Wrong;
+            }
+            m.ask = Some(a);
+        }
+        "empresa" | "empresa-certificado" => {
+            m.page = Page::Wifi;
+            let mut a = ui::Ask::new(m.nets[3].clone());
+            a.field().extend("EMPRESA\\joão".chars());
+            if page == "empresa-certificado" {
+                a.on_user = false;
+                a.field().extend("inventada".chars());
+                a.step = Step::Unknown;
             }
             m.ask = Some(a);
         }
@@ -2041,7 +2213,7 @@ fn sample() -> ui::Model {
         ("Casa", 90, Lock::Wpa2, true, true),
         ("Casa 5G", 80, Lock::Wpa3, false, true),
         ("Vizinho", 50, Lock::Wpa2, false, false),
-        ("Empresa", 40, Lock::Other, false, false),
+        ("Empresa", 40, Lock::Company(false), false, false),
         ("Praça", 30, Lock::Open, false, false),
     ] {
         m.nets.push(net::Net {

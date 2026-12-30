@@ -1,5 +1,5 @@
-//! The person chooses a piece of the screen to have its text copied: the screen goes darker, the
-//! piece dragged with the mouse stays clear, and letting go reads it. The cutting tool of
+//! The person chooses a piece of the screen, to have its text copied or to record it: the screen
+//! goes darker, the piece dragged with the mouse stays clear, and letting go takes it. The cutting tool of
 //! Windows does not serve: with its pencil on it waits for one more touch, and it leaves a
 //! picture among what was copied. This window never takes the keyboard, so what is open stays
 //! as it is, and Esc comes from the hook, as in the panel. It only exists while choosing.
@@ -23,16 +23,39 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetCapture;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ui::Rect;
-use crate::{CONTROL, TIMER_REST, WANTED, clip, hi, lo, paint};
+use crate::{CONTROL, TIMER_REST, WANTED, clip, hi, lo, paint, record};
 
 const CLASS: &str = "KrakenCentralRecorte";
-/// Smaller than this on a side is a click, not a piece, in pixels.
-const SMALLEST: f32 = 8.0;
+/// What the piece is for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum For {
+    Text,
+    Movie,
+}
+
+impl For {
+    fn words(self) -> &'static str {
+        match self {
+            For::Text => "Arraste em volta do texto  ·  Esc cancela",
+            For::Movie => "Arraste no que vai gravar  ·  Esc cancela",
+        }
+    }
+
+    /// Smaller than this on a side is a click, not a piece, in pixels. A video has a smallest
+    /// size.
+    fn smallest(self) -> f32 {
+        match self {
+            For::Text => 8.0,
+            For::Movie => 64.0,
+        }
+    }
+}
 
 /// The window over all the screens while a piece is being chosen.
 struct Choice {
     hwnd: HWND,
     win: WindowTarget,
+    what: For,
     ctx: ID2D1DeviceContext,
     accent: [u8; 3],
     /// The scale of the screen with the mouse.
@@ -78,9 +101,9 @@ impl Choice {
     /// Draws all of it, or only what is inside `part`.
     fn draw(&mut self, part: Option<Rect>) {
         let (piece, hint) = (self.piece(), self.hint);
-        let (u, accent) = (self.u, self.accent);
+        let (u, accent, words) = (self.u, self.accent, self.what.words());
         let ctx = &self.ctx;
-        let look = || paint::choosing(ctx, u, accent, piece.as_ref(), hint.as_ref());
+        let look = || paint::choosing(ctx, u, accent, piece.as_ref(), hint.as_ref(), words);
         let drawn = match part {
             Some(r) => {
                 // With the line around the piece.
@@ -119,9 +142,9 @@ pub fn choosing() -> bool {
 }
 
 /// Puts the window over the screens. Esc, the right button or a change of the screens give up.
-pub fn start(accent: [u8; 3]) {
+pub fn start(accent: [u8; 3], what: For) {
     stop();
-    match open(accent) {
+    match open(accent, what) {
         Ok(c) => {
             let hwnd = c.hwnd;
             CHOICE.set(Some(c));
@@ -160,7 +183,7 @@ fn close(c: Choice) {
     }
 }
 
-fn open(accent: [u8; 3]) -> windows::core::Result<Choice> {
+fn open(accent: [u8; 3], what: For) -> windows::core::Result<Choice> {
     let gpu = Gpu::shared()?;
     let class = WideStr::new(CLASS);
     let (x, y, w, h, hwnd) = unsafe {
@@ -211,6 +234,7 @@ fn open(accent: [u8; 3]) -> windows::core::Result<Choice> {
         let mut c = Choice {
             hwnd,
             win: WindowTarget::new(&gpu, hwnd, w as u32, h as u32)?,
+            what,
             ctx: gpu::context(&gpu)?,
             accent,
             u,
@@ -274,10 +298,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 fn let_go(hwnd: HWND) {
-    let Some(piece) = with_choice(|c| c.piece()).flatten() else {
+    let Some((piece, what)) = with_choice(|c| Some((c.piece()?, c.what))).flatten() else {
         return;
     };
-    if piece.w < SMALLEST || piece.h < SMALLEST {
+    if piece.w.min(piece.h) < what.smallest() {
         with_choice(|c| c.change(None, c.to));
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
@@ -291,15 +315,16 @@ fn let_go(hwnd: HWND) {
     stop();
     let left = at.left + piece.x as i32;
     let top = at.top + piece.y as i32;
-    clip::read_screen(
-        CONTROL.get(),
-        RECT {
-            left,
-            top,
-            right: left + piece.w as i32,
-            bottom: top + piece.h as i32,
-        },
-    );
+    let part = RECT {
+        left,
+        top,
+        right: left + piece.w as i32,
+        bottom: top + piece.h as i32,
+    };
+    match what {
+        For::Text => clip::read_screen(CONTROL.get(), part),
+        For::Movie => record::start(CONTROL.get(), part),
+    }
 }
 
 /// What is on this part of the screen, as BGRA. For a thread: it waits for the window of the

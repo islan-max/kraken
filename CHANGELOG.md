@@ -4,13 +4,18 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Central | 0.11.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
+| Central | 0.13.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
 | Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Launchpad | 1.0.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.9.1 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.6.14 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.5.1 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
+| Gravador | 0.1.0 | [crates/recorder/CHANGELOG.md](crates/recorder/CHANGELOG.md) |
+
+## 0.37.0-alpha (2026-12-29)
+- Central 0.13.0: TV sem fio, gravar a tela e Wi-Fi de empresa ficam no próprio painel. Nada nela abre mais uma tela do Windows.
+- Gravador 0.1.0: parte nova, um programa separado que só existe enquanto a tela é gravada.
 
 ## 0.35.0-alpha (2026-12-27)
 - Central 0.11.0: clique, clique duplo e menu do próprio app nos apps ao fundo, busca e pareamento de Bluetooth novo, e a luz noturna corrigida.

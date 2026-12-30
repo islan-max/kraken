@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/head", "crates/core", "crates/panel", "crates/watcher", "tentacles/dock", "tentacles/topbar", "tentacles/island", "tentacles/central", "tentacles/launchpad"]
+members = ["crates/head", "crates/core", "crates/panel", "crates/recorder", "crates/watcher", "tentacles/dock", "tentacles/topbar", "tentacles/island", "tentacles/central", "tentacles/launchpad"]
 
 [workspace.package]
-version = "0.35.0-alpha"
+version = "0.37.0-alpha"
 edition = "2024"
 license = "MIT"
 
@@ -45,6 +45,8 @@ windows = { version = "0.101", features = [
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_MediaFoundation",
     "Win32_Media_Audio_Endpoints",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
@@ -82,11 +84,16 @@ windows = { version = "0.101", features = [
     "Foundation_Collections",
     "Foundation_Numerics",
     "Globalization",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
     "Graphics_Effects",
     "Graphics_Imaging",
     "Media_Control",
     "Media_Ocr",
     "Networking_Connectivity",
+    "Security_Authorization_AppCapabilityAccess",
     "Storage_Streams",
     "UI_Notifications",
     "UI_Notifications_Management",
@@ -104,8 +111,11 @@ windows = { version = "0.101", features = [
     "System",
     "UI_Composition",
     "UI_Composition_Desktop",
+    "UI_ViewManagement",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
     "Win32_System_WinRT_Graphics_Direct2D",
 ] }
 

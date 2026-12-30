@@ -206,6 +206,7 @@ pub fn choosing(
     accent: [u8; 3],
     piece: Option<&Rect>,
     hint: Option<&Rect>,
+    words: &str,
 ) -> Result<()> {
     unsafe {
         ctx.Clear(Some(&color([0, 0, 0], CHOOSING_ALPHA)));
@@ -223,7 +224,6 @@ pub fn choosing(
             ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let pill = rounded(h, h.h / 2.0);
             ctx.FillRoundedRectangle(&pill, &solid(ctx, rgb(WINDOW_DARK_SOLID), 1.0)?);
-            let words = "Arraste em volta do texto  ·  Esc cancela";
             let ink = solid(ctx, INK, 1.0)?;
             text(ctx, words, &Fonts::new(u)?.small_center, h, &ink);
         }
@@ -751,21 +751,23 @@ fn item_draw(
                 let at = Rect::new(r.x + 10.0 * u, r.y, r.w - 20.0 * u, r.h);
                 text(ctx, t, &f.note, &at, if hot { &ink } else { &dim });
             }
-            Look::Field { key, show } => {
+            Look::Field { key, show, on } => {
                 let shape = rounded(r, TILE_RADIUS * u);
                 ctx.FillRoundedRectangle(&shape, &white(AREA_ALPHA + 0.03)?);
                 let line = Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0);
-                let rim = solid(ctx, accent, 0.55)?;
+                let rim = solid(ctx, accent, if *on { 0.55 } else { 0.15 })?;
                 ctx.DrawRoundedRectangle(&rounded(&line, TILE_RADIUS * u), &rim, 1.0, None);
                 // The end of it, which is where the person is writing, and the mark of where.
-                let from = key.text().len().saturating_sub(SEEN);
-                let mut end = String::with_capacity(SEEN * 3 + 1);
+                let all = key.text().chars().count();
+                let mut end = String::with_capacity(SEEN * 4 + 1);
                 if *show {
-                    end.push_str(&key.text()[from..]);
+                    end.extend(key.text().chars().skip(all.saturating_sub(SEEN)));
                 } else {
-                    end.extend(std::iter::repeat_n('•', key.text().len() - from));
+                    end.extend(std::iter::repeat_n('•', all.min(SEEN)));
                 }
-                end.push('|');
+                if *on {
+                    end.push('|');
+                }
                 let at = Rect::new(r.x + 14.0 * u, r.y, r.w - 62.0 * u, r.h);
                 text(ctx, &end, &f.row, &at, &ink);
             }

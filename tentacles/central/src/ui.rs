@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::apps::{App, Prefs};
 use crate::bright::Screen;
+use crate::cast;
 use crate::clip::Clip;
 use crate::devices::Device;
 use crate::drives::{Drive, How};
@@ -15,6 +16,7 @@ use crate::net::{Bt, Net};
 use crate::notify::{Group, Icon};
 use crate::pair::Seen;
 use crate::picture::Shot;
+use crate::record;
 use crate::startup::Start;
 use crate::usage::Uses;
 
@@ -55,6 +57,10 @@ pub enum Page {
     Bright,
     Wifi,
     Bluetooth,
+    /// The TVs without a cable.
+    Cast,
+    /// Recording the screen.
+    Record,
     Sound,
     Apps,
     /// The apps that open with Windows.
@@ -83,9 +89,21 @@ pub enum Act {
     /// One of the apps with sound.
     AppVolume(usize),
     AppMute(usize),
-    /// The screens of Windows that show a TV without a cable and that record.
-    Cast,
-    Record,
+    /// A TV without a cable of the list; looking for them again; letting go of the one that is on;
+    /// the number that it shows is written.
+    Tv(usize),
+    LookTv,
+    TvLeave,
+    TvCode,
+    /// The person taps where the user is written.
+    User,
+    /// Recording the screen: all of it or a piece, its end, what is heard, and the last video.
+    Record(bool),
+    RecordStop,
+    RecordSound,
+    RecordMic,
+    RecordOpen,
+    RecordFolder,
     ScreenOff,
     ClearAll,
     /// An app in the background, its menu, and what is in the menu.
@@ -217,6 +235,9 @@ pub struct Off {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Ask {
     pub net: Net,
+    /// Of a company; and it is the one being written now.
+    pub user: Option<Secret>,
+    pub on_user: bool,
     pub key: Secret,
     pub show: bool,
     pub step: Step,
@@ -227,24 +248,48 @@ pub enum Step {
     Typing,
     Joining,
     Wrong,
+    /// The certificate of a company is not known here.
+    Unknown,
     Failed,
 }
 
 impl Ask {
     pub fn new(net: Net) -> Self {
+        let company = net.lock.company();
         Ask {
             net,
-            key: Secret::new(),
+            user: company.then(Secret::login),
+            on_user: company,
+            key: if company {
+                Secret::login()
+            } else {
+                Secret::new()
+            },
             show: false,
             step: Step::Typing,
         }
+    }
+
+    /// Where the keys go.
+    pub fn field(&mut self) -> &mut Secret {
+        match &mut self.user {
+            Some(u) if self.on_user => u,
+            _ => &mut self.key,
+        }
+    }
+
+    /// What is written may be right.
+    pub fn fits(&self) -> bool {
+        self.key.fits() && self.user.as_ref().is_none_or(Secret::fits)
     }
 
     /// There is a field to write in: the network has a password, and the one that Windows keeps
     /// (if it keeps one) did not work.
     pub fn writes(&self) -> bool {
         let tried = matches!(self.step, Step::Wrong | Step::Failed);
-        self.net.lock.asks() && (self.net.profile.is_none() || tried || !self.key.text().is_empty())
+        let wrote =
+            !self.key.text().is_empty() || self.user.as_ref().is_some_and(|u| !u.text().is_empty());
+        self.net.lock.asks() && (self.net.profile.is_none() || tried || wrote)
     }
 }
 
@@ -300,6 +345,10 @@ pub struct Model {
     pub bts: Vec<Bt>,
     /// The Bluetooth devices that are not paired, and how a pairing goes.
     pub near: Seen,
+    /// The TVs without a cable, and the number that one of them asks for.
+    pub cast: cast::Seen,
+    pub code: Secret,
+    pub record: record::Seen,
     pub outs: Vec<Device>,
     pub ins: Vec<Device>,
 }
@@ -347,6 +396,9 @@ impl Model {
             nets: Vec::new(),
             bts: Vec::new(),
             near: Seen::default(),
+            cast: cast::Seen::default(),
+            code: Secret::new(),
+            record: record::Seen::new(),
             outs: Vec::new(),
             ins: Vec::new(),
         }
@@ -354,7 +406,11 @@ impl Model {
 
     /// The keyboard is wanted here.
     pub fn typing(&self) -> bool {
-        self.page == Page::Wifi && self.ask.as_ref().is_some_and(Ask::writes)
+        match self.page {
+            Page::Wifi => self.ask.as_ref().is_some_and(Ask::writes),
+            Page::Cast => matches!(self.cast.trying, Some((_, cast::Step::Code))),
+            _ => false,
+        }
     }
 
     /// The app with sound that is this app of the background.
@@ -439,6 +495,8 @@ pub enum Look {
     Field {
         key: Secret,
         show: bool,
+        /// The keys go here.
+        on: bool,
     },
     /// Something with a picture, a name and a line under it.
     Line {
@@ -522,6 +580,7 @@ pub const DARK: char = '\u{E708}';
 pub const NIGHT: char = '\u{F08C}';
 pub const CAST: char = '\u{EC15}';
 pub const RECORD: char = '\u{E714}';
+pub const STOP: char = '\u{E71A}';
 pub const SCREEN_OFF: char = '\u{E7F4}';
 pub const OFF_GLYPH: char = '\u{E7E8}';
 pub const DRIVE: char = '\u{E88E}';
@@ -560,7 +619,9 @@ fn link_cells(m: &Model) -> Vec<Cell> {
         let page = Some(Page::Bluetooth);
         c.push(cell(BLUETOOTH, "Bluetooth", on, Act::Bluetooth, page));
     }
-    c.push(cell(CAST, "TV sem fio", false, Act::Cast, None));
+    let page = Page::Cast;
+    let on = m.cast.on.is_some();
+    c.push(cell(CAST, "TV sem fio", on, Act::Open(page), Some(page)));
     c
 }
 
@@ -589,7 +650,17 @@ fn screen_cells(m: &Model) -> Vec<Cell> {
             page: Some(Page::Rate),
         });
     }
-    c.push(cell(RECORD, "Gravar tela", false, Act::Record, None));
+    let page = Page::Record;
+    c.push(match m.record.step {
+        record::Step::Idle => cell(RECORD, "Gravar tela", false, Act::Open(page), Some(page)),
+        record::Step::Opening => cell(RECORD, "Abrindo…", true, Act::Open(page), Some(page)),
+        record::Step::Saving => cell(RECORD, "Salvando…", true, Act::Open(page), Some(page)),
+        // The button that began it is the one that ends it.
+        record::Step::On(s) => {
+            let text = format!("Parar {}", record::time(s));
+            cell(STOP, &text, true, Act::RecordStop, Some(page))
+        }
+    });
     c.push(cell(SCREEN_OFF, "Apagar tela", false, Act::ScreenOff, None));
     c
 }

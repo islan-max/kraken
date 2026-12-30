@@ -2,7 +2,7 @@
 //! only while the page is open (it takes the radio) and tells of each one it finds; a tap pairs.
 //! Most just pair; the others show a number, which the person compares or writes on the device.
 
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, Once};
 use std::time::Duration;
 
@@ -100,7 +100,7 @@ fn shared() -> std::sync::MutexGuard<'static, Shared> {
 }
 
 /// A device that does not say its name is of no use in a list: nobody could tell which it is.
-fn named(name: &str) -> bool {
+pub(crate) fn named(name: &str) -> bool {
     let mac = |s: &str| s.len() == 17 && s.bytes().filter(|b| *b == b':').count() == 5;
     let last = name.rsplit(' ').next().unwrap_or_default();
     !name.trim().is_empty() && !mac(last)
@@ -128,18 +128,22 @@ pub fn seen() -> Seen {
     }
 }
 
-/// The window that shows the page, to say that there is something new.
+/// The window that shows the page, and the message that says that there is something new.
 #[derive(Clone, Copy)]
-struct Tell(isize);
+pub(crate) struct Tell(isize, u32);
 
 impl Tell {
+    pub fn new(window: HWND, msg: u32) -> Self {
+        Tell(window.0 as isize, msg)
+    }
+
     fn window(self) -> HWND {
         HWND(self.0 as *mut _)
     }
 
-    fn page(self) {
+    pub fn page(self) {
         unsafe {
-            let _ = PostMessageW(Some(self.window()), WM_PAIR, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(self.window()), self.1, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -147,7 +151,7 @@ impl Tell {
 /// Runs in a thread of its own, with what the calls of Windows need. What a search finds is read
 /// after its thread is gone, and Windows still calls back for a moment: were COM let go with the
 /// thread, the program would fall (seen on 2026-12-27), so from the first search on it stays.
-fn apart(name: &str, f: impl FnOnce() + Send + 'static) {
+pub(crate) fn apart(name: &str, f: impl FnOnce() + Send + 'static) {
     static STAY: Once = Once::new();
     STAY.call_once(|| unsafe {
         let _ = CoIncrementMTAUsage();
@@ -171,7 +175,7 @@ pub fn stop() {
 /// Looks for what is near, from zero.
 pub fn look(notify: HWND) {
     stop();
-    let tell = Tell(notify.0 as isize);
+    let tell = Tell::new(notify, WM_PAIR);
     let (end, ended) = channel();
     let turn = {
         let mut s = shared();
@@ -180,22 +184,21 @@ pub fn look(notify: HWND) {
         s.turn
     };
     apart("central-bluetooth", move || {
-        let started: Vec<DeviceWatcher> = [
+        let which: Vec<HSTRING> = [
             BluetoothDevice::GetDeviceSelectorFromPairingState(false),
             BluetoothLEDevice::GetDeviceSelectorFromPairingState(false),
         ]
         .into_iter()
         .flatten()
-        .filter_map(|which| watch(&which, turn, tell, end.clone()).ok())
         .collect();
-        // Each says when it has gone through everything; from then on it only costs radio.
-        let mut left = started.len();
-        while left > 0 && ended.recv() == Ok(false) {
-            left -= 1;
-        }
-        for w in &started {
-            let _ = w.Stop();
-        }
+        search(&which, &end, &ended, move |f| {
+            let mut s = shared();
+            if s.turn == turn {
+                f(&mut s.found);
+                drop(s);
+                tell.page();
+            }
+        });
         let mut s = shared();
         if s.turn == turn {
             s.looking = false;
@@ -206,35 +209,52 @@ pub fn look(notify: HWND) {
     });
 }
 
+/// What Windows found, or what became of it, in the list of a search.
+pub(crate) type Change<'a> = &'a dyn Fn(&mut Vec<DeviceInformation>);
+
+/// Looks for devices until Windows has gone through everything, or until `ended` hears a true.
+/// `change` gets each thing that is new and applies it, if its search is still the one wanted.
+pub(crate) fn search(
+    which: &[HSTRING],
+    end: &Sender<bool>,
+    ended: &Receiver<bool>,
+    change: impl Fn(Change) + Clone + Send + Sync + 'static,
+) {
+    let started: Vec<DeviceWatcher> = which
+        .iter()
+        .filter_map(|w| watch(w, end.clone(), change.clone()).ok())
+        .collect();
+    // Each says when it has gone through everything; from then on it only costs radio.
+    let mut left = started.len();
+    while left > 0 && ended.recv() == Ok(false) {
+        left -= 1;
+    }
+    for w in &started {
+        let _ = w.Stop();
+    }
+}
+
 fn watch(
     which: &HSTRING,
-    turn: u32,
-    tell: Tell,
     done: Sender<bool>,
+    change: impl Fn(Change) + Clone + Send + Sync + 'static,
 ) -> windows::core::Result<DeviceWatcher> {
     let w = DeviceInformation::CreateWatcherAqsFilter(which)?;
-    // Changes the list, if it is still the one of this search.
-    let change = move |f: &dyn Fn(&mut Vec<DeviceInformation>)| {
-        let mut s = shared();
-        if s.turn == turn {
-            f(&mut s.found);
-            drop(s);
-            tell.page();
-        }
-    };
+    let tell = change.clone();
     w.Added(&TypedEventHandler::new(
         move |_, d: Ref<DeviceInformation>| {
             let d = d.ok()?;
-            change(&|all| all.push(d.clone()));
+            tell(&|all| all.push(d.clone()));
             Ok(())
         },
     ))?;
     // The name often comes after the device.
+    let tell = change.clone();
     w.Updated(&TypedEventHandler::new(
         move |_, u: Ref<DeviceInformationUpdate>| {
             let u = u.ok()?;
             let id = u.Id()?;
-            change(&|all| {
+            tell(&|all| {
                 if let Some(d) = all.iter().find(|d| d.Id().is_ok_and(|i| i == id)) {
                     let _ = d.Update(u);
                 }
@@ -271,7 +291,7 @@ fn say(turn: u32, tell: Tell, step: Step) {
 
 /// Pairs with a device of the list.
 pub fn pair(notify: HWND, near: &Near) {
-    let tell = Tell(notify.0 as isize);
+    let tell = Tell::new(notify, WM_PAIR);
     let (turn, device) = {
         let mut s = shared();
         let busy = |p: &Pairing| !matches!(p.step, Step::Done | Step::Failed(_));
