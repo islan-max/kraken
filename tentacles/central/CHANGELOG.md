@@ -2,6 +2,12 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.14.0 (2026-12-29)
+
+### Novo
+- Aberta por um clique na barra de cima, ela mostra a tela principal e pisca três vezes por cima do que foi clicado: Wi-Fi, Bluetooth, volume, brilho ou Energia. O que o PC não tem faz piscar o bloco inteiro.
+- Com ela aberta, clicar em outro ícone da barra só muda o que pisca, e clicar no mesmo fecha. Se a barra clicada é a do outro monitor, o painel vai para lá.
+
 ## 0.13.0 (2026-12-29)
 
 ### Novo

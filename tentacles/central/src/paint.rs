@@ -32,7 +32,7 @@ const RADIUS: f32 = 25.0;
 /// The blocks, as round as the panel.
 pub const AREA_RADIUS: f32 = 25.0;
 /// The controls and the buttons inside them.
-const TILE_RADIUS: f32 = 15.0;
+pub const TILE_RADIUS: f32 = 15.0;
 const TITLE: f32 = 16.0;
 /// How much the shadow picture is shrunk before it is made (the card stretches it back).
 const SHADOW_SHRINK: f32 = 4.0;
@@ -236,7 +236,20 @@ pub struct View<'a> {
     pub items: &'a [Item],
     pub hover: Option<usize>,
     pub areas: &'a [Rect],
+    pub light: Option<Spotlight>,
 }
+
+/// The light that blinks over what the person asked for in the top bar.
+pub struct Spotlight {
+    pub rect: Rect,
+    pub radius: f32,
+    /// 0 (nothing) to 1.
+    pub level: f32,
+}
+
+/// The inside and the line of that light, at their strongest.
+const LIGHT_ALPHA: f32 = 0.34;
+const LIGHT_LINE: f32 = 2.0;
 
 /// Text cut with dots at the end of its line.
 fn dots(dw: &IDWriteFactory, f: &IDWriteTextFormat) -> Result<()> {
@@ -346,6 +359,13 @@ pub fn scene(
                 ctx.PopAxisAlignedClip();
             }
             drawn?;
+        }
+        if let Some(s) = view.light.as_ref().filter(|s| s.level > 0.0) {
+            let w = LIGHT_LINE * u;
+            let shape = rounded(&s.rect.inset(w / 2.0), s.radius - w / 2.0);
+            let fill = solid(ctx, accent, LIGHT_ALPHA * s.level)?;
+            ctx.FillRoundedRectangle(&shape, &fill);
+            ctx.DrawRoundedRectangle(&shape, &solid(ctx, accent, s.level)?, w, None);
         }
         Ok(())
     }
