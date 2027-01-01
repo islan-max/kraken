@@ -2,6 +2,14 @@
 
 A barra de tarefas tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 1.6.15 (2027-01-01)
+
+### Corrigido
+- Quando a placa de vídeo reiniciava (driver novo ou um jogo que travou a placa), a barra de tarefas podia sumir até o Kraken ser aberto de novo. Ela guardava um acesso próprio à placa, que não era trocado. Agora usa o mesmo das outras partes, que é trocado assim que o Windows avisa que ele não vale mais. Menus, prévias e a tela de energia também passam a usar esse.
+- Se o desenho falha, a barra tenta de novo sozinha depois de 0,2 s, 1 s, 3 s e 10 s, sem esperar o mouse.
+
+Os números 1.6.10 a 1.6.14 são da Central, que ainda não entrou.
+
 ## 1.6.9 (2026-12-22)
 
 ### Interno

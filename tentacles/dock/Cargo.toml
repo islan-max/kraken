@@ -1,6 +1,6 @@
 [package]
 name = "kraken-dock"
-version = "1.6.9"
+version = "1.6.15"
 edition.workspace = true
 license.workspace = true
 
@@ -9,3 +9,7 @@ kraken-core.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-numerics.workspace = true
+
+[dev-dependencies]
+# A dead graphics card, to test the recovery. Only the tests get these.
+windows = { workspace = true, features = ["Win32_Graphics_Direct3D11on12", "Win32_Graphics_Direct3D12"] }

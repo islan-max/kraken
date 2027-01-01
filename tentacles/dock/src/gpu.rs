@@ -50,9 +50,13 @@ thread_local! {
 }
 
 impl Gpu {
-    /// The card every tentacle of this thread draws with.
+    /// The card every tentacle of this thread draws with. Ask for it each time something is made
+    /// and never keep a copy: after a reset (new driver, a game that froze the card) the old one
+    /// never draws again, and here it is changed for a new one.
     pub fn shared() -> Result<Self> {
-        if let Some(g) = SHARED.with(|s| s.borrow().clone()) {
+        if let Some(g) = SHARED.with(|s| s.borrow().clone())
+            && g.alive()
+        {
             return Ok(g);
         }
         let g = Gpu::new()?;
@@ -79,6 +83,11 @@ impl Gpu {
         }
     }
 
+    /// False after the card was reset.
+    fn alive(&self) -> bool {
+        unsafe { self.d3d.GetDeviceRemovedReason() }.is_ok()
+    }
+
     /// The card was reset: whoever asks next gets a new one.
     pub fn forget() {
         SHARED.with(|s| *s.borrow_mut() = None);
@@ -98,7 +107,13 @@ impl Gpu {
                 None,
                 None,
             )?;
-            let d3d: ID3D11Device = d3d.ok_or_else(windows::core::Error::empty)?;
+            Self::on(d3d.ok_or_else(windows::core::Error::empty)?)
+        }
+    }
+
+    /// What we draw with, over a Direct3D device.
+    fn on(d3d: ID3D11Device) -> Result<Self> {
+        unsafe {
             let dxgi: IDXGIDevice = d3d.cast()?;
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             let d2f: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -1047,6 +1062,77 @@ fn bar(
 mod tests {
     use super::*;
     use std::time::Duration;
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    use windows::Win32::Graphics::Direct3D11on12::D3D11On12CreateDevice;
+    use windows::Win32::Graphics::Direct3D12::{D3D12CreateDevice, ID3D12Device5};
+    use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIFactory4};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_NOREDIRECTIONBITMAP, WS_POPUP,
+    };
+    use windows::core::w;
+
+    /// A card as Windows leaves it after a reset. It is the one made by software (WARP), so that
+    /// the real card, and whoever is using it, feels nothing.
+    fn dead() -> Gpu {
+        unsafe {
+            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+            let software: IDXGIAdapter = factory.EnumWarpAdapter().unwrap();
+            let mut d12: Option<ID3D12Device5> = None;
+            D3D12CreateDevice(&software, D3D_FEATURE_LEVEL_11_0, &mut d12).unwrap();
+            let d12 = d12.unwrap();
+            let mut d3d = None;
+            D3D11On12CreateDevice(
+                &d12,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT.0,
+                None,
+                None,
+                0,
+                Some(&mut d3d),
+                None,
+                None,
+            )
+            .unwrap();
+            let gpu = Gpu::on(d3d.unwrap()).unwrap();
+            assert!(gpu.alive());
+            d12.RemoveDevice();
+            gpu
+        }
+    }
+
+    /// The card was reset while nothing was being drawn, and a window is made after that: it has
+    /// to get a new card, not the dead one (the dock was gone until Kraken started again).
+    #[test]
+    fn a_window_made_after_a_reset_gets_a_new_card() {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP,
+                w!("STATIC"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                64,
+                64,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let dead = dead();
+        assert!(Surface::new(&dead, hwnd, 64, 64).is_err());
+
+        SHARED.with(|s| *s.borrow_mut() = Some(dead));
+        let gpu = Gpu::shared().unwrap();
+        let made = Surface::new(&gpu, hwnd, 64, 64).map(|_| ());
+        // The healthy one is kept: asking again does not make another.
+        let again = Gpu::shared().unwrap();
+        assert_eq!(gpu.d3d, again.d3d);
+
+        unsafe { DestroyWindow(hwnd) }.unwrap();
+        made.unwrap();
+    }
 
     /// Changing the way in the middle starts from where the picture is seen: what we work out has
     /// to be what Windows shows.
