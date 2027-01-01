@@ -61,6 +61,10 @@ const CLASS: &str = "KrakenDock";
 const TIMER_SOON: usize = 3;
 /// Looks again after a window opened: some get their title late, and only then they count.
 const SOON_MS: [u32; 3] = [150, 1000, 3000];
+/// Draws again after the graphics card failed. It gives up at the last one: whatever is drawn
+/// later (the mouse, a window that opens) tries again anyway.
+const TIMER_CARD: usize = 4;
+const CARD_MS: [u32; 4] = [200, 1000, 3000, 10000];
 const TIMER_SCREENS: usize = 90;
 const SCREENS_MS: u32 = 300;
 // Timings measured on MyDockFinder (2026-12-14): it shows ~250 ms after the mouse reaches the
@@ -148,6 +152,8 @@ struct DockWin {
     glass: Option<glass::Glass>,
     /// What the window shows on the GPU.
     surface: Option<gpu::Surface>,
+    /// How many times in a row it was drawn again because the graphics card failed.
+    retries: usize,
     /// Window behind the dock with its shadow.
     shadow_hwnd: HWND,
     shadow: Option<gpu::Shadow>,
@@ -243,8 +249,6 @@ struct State {
     /// Tells the dock when a window starts to minimize.
     min_hook: Option<windows::Win32::UI::Accessibility::HWINEVENTHOOK>,
     theme: render::Theme,
-    /// The graphics card (None until the first drawing, or after it was lost).
-    gpu: Option<gpu::Gpu>,
     /// None when Windows could not give us one: the panels get a plain colour.
     composer: Option<glass::Composer>,
 }
@@ -312,7 +316,6 @@ impl Tentacle for Dock {
                     (!h.is_invalid()).then_some(h)
                 },
                 theme: read_theme(),
-                gpu: None,
                 composer: glass::Composer::new()
                     .inspect_err(|e| info!("barra de tarefas: sem vidro ({e})"))
                     .ok(),
@@ -636,6 +639,7 @@ fn rebuild(quiet: bool) {
                 panel: (0.0, 0.0),
                 glass: None,
                 surface: None,
+                retries: 0,
                 shadow_hwnd,
                 shadow: None,
                 glow: HashMap::new(),
@@ -819,7 +823,6 @@ fn paint(i: usize) {
             icons,
             attention,
             theme,
-            gpu,
             composer,
             hops,
             focused,
@@ -917,21 +920,15 @@ fn paint(i: usize) {
         }
         let reshaped = set_region(d.hwnd, &d.metrics, &mut d.region, &layout, &views);
 
-        if gpu.is_none() {
-            match gpu::Gpu::shared() {
-                Ok(g) => *gpu = Some(g),
-                Err(e) => {
-                    info!("barra de tarefas: sem placa de vídeo para desenhar ({e})");
-                    return;
-                }
-            }
-        }
-        let Some(g) = gpu.as_ref() else { return };
         if d.surface.is_none() {
-            match gpu::Surface::new(g, d.hwnd, w as u32, h as u32) {
+            let made =
+                gpu::Gpu::shared().and_then(|g| gpu::Surface::new(&g, d.hwnd, w as u32, h as u32));
+            match made {
                 Ok(sf) => d.surface = Some(sf),
                 Err(e) => {
                     info!("barra de tarefas: não deu para criar a superfície ({e})");
+                    gpu::Gpu::forget();
+                    draw_later(d);
                     return;
                 }
             }
@@ -973,17 +970,19 @@ fn paint(i: usize) {
             sf.commit();
         }
         if let Some(Err(e)) = drawn {
-            // Device lost (driver update, GPU reset...): start over at the next frame.
+            // Device lost (driver update, GPU reset...): start over in a moment. The card itself is
+            // not forgotten here: another tentacle may already have asked for the new one.
             info!("barra de tarefas: placa de vídeo reiniciada ({e})");
             d.surface = None;
             d.shadow = None;
-            *gpu = None;
-            gpu::Gpu::forget();
+            draw_later(d);
+        } else {
+            d.retries = 0;
         }
-        if d.shadow.is_none() && !d.shadow_hwnd.is_invalid() {
-            d.shadow = gpu
-                .as_ref()
-                .and_then(|g| gpu::Shadow::new(g, d.shadow_hwnd, w as u32, h as u32).ok());
+        if d.surface.is_some() && d.shadow.is_none() && !d.shadow_hwnd.is_invalid() {
+            d.shadow = gpu::Gpu::shared()
+                .and_then(|g| gpu::Shadow::new(&g, d.shadow_hwnd, w as u32, h as u32))
+                .ok();
         }
         if let Some(sh) = d.shadow.as_mut()
             && sh
@@ -997,6 +996,13 @@ fn paint(i: usize) {
         d.panel = layout.panel;
         set_visible(d);
     });
+}
+
+/// The graphics card failed: the dock is drawn again soon, without waiting for the mouse.
+fn draw_later(d: &DockWin) {
+    if let Some(&ms) = CARD_MS.get(d.retries) {
+        unsafe { SetTimer(Some(d.hwnd), TIMER_CARD, ms, None) };
+    }
 }
 
 /// Only the panel and the icons take clicks; the clear space around them lets clicks through
@@ -1624,17 +1630,17 @@ fn animate() {
 }
 
 fn show_preview(i: usize, g: usize) {
+    let Ok(gpu) = gpu::Gpu::shared() else { return };
     let args = with_state(|st| {
-        let gpu = st.gpu.clone()?;
         let d = &st.docks[i];
         let windows = d.groups.get(g)?.windows.clone();
         let (x, size) = d.slots.get(g).copied().unwrap_or_default();
         let anchor = (d.pos.0 + (x + size / 2.0) as i32, panel_rect(d).top);
         let key = (d.hwnd.0 as isize, g);
-        Some((gpu, key, windows, anchor, d.mon_rect, d.scale))
+        Some((key, windows, anchor, d.mon_rect, d.scale))
     })
     .flatten();
-    if let Some((gpu, key, windows, anchor, mon, scale)) = args {
+    if let Some((key, windows, anchor, mon, scale)) = args {
         preview::show(&gpu, key, &windows, anchor, mon, scale);
     }
 }
@@ -1674,6 +1680,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER => {
             match wp.0 {
                 TIMER_SCREENS => check_screens(hwnd),
+                TIMER_CARD => {
+                    let _ = unsafe { KillTimer(Some(hwnd), TIMER_CARD) };
+                    if let Some(i) = dock_index(hwnd) {
+                        with_state(|st| st.docks[i].retries += 1);
+                        paint(i);
+                    }
+                }
                 TIMER_SOON => {
                     let next = SOON.get() + 1;
                     look_soon(hwnd, next);
@@ -1959,12 +1972,11 @@ fn open_power_screen() {
             d.mon_rect,
             (d.scale / 1.25).max(1.0),
             st.theme.light,
-            st.gpu.clone()?,
             st.composer.clone().filter(|_| settings::blur()),
         ))
     })
     .flatten();
-    let Some((rect, u, light, gpu, composer)) = place else {
+    let (Some((rect, u, light, composer)), Ok(gpu)) = (place, gpu::Gpu::shared()) else {
         return;
     };
     if let Some(choice) = power::show(&gpu, composer.as_ref(), light, u, rect) {
@@ -2126,12 +2138,12 @@ fn popup(hwnd: HWND, app: Option<icons::Image>, entries: Vec<menu::Entry>) -> us
                 d.mon_rect,
                 (d.scale / 1.25).max(1.0),
                 (st.theme.light, st.theme.accent),
-                st.gpu.clone(),
                 st.composer.clone().filter(|_| settings::blur()),
             ))
         })
         .flatten();
-        let Some((anchor, mon, u, colours, Some(gpu), composer)) = place else {
+        let (Some((anchor, mon, u, colours, composer)), Ok(gpu)) = (place, gpu::Gpu::shared())
+        else {
             return 0;
         };
         preview::hide();
