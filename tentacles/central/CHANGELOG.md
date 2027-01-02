@@ -2,6 +2,16 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.16.0 (2027-01-02)
+
+### Novo
+- Editar o painel: o botão Editar, no bloco PC, abre a própria tela principal em edição. Botões e blocos mudam de lugar arrastando, e um botão pode ir para outro bloco. O resto abre espaço na hora.
+- Tamanho: um toque num botão troca entre redondo e largo, com o estado escrito ao lado do nome. Conexão, Barras, Tela e PC podem ter meia largura ou a linha inteira.
+- Esconder: no menos de cada um, ou arrastando para Escondidos, embaixo. Dali tudo volta com um toque ou arrastando. Padrão desfaz tudo, e pergunta antes.
+- O que foi escondido não some da barra de cima: o clique nela abre a página dele.
+
+O botão Editar não dá para esconder, e as notificações ficam sempre no fim, com o espaço que sobrar. Quem não editar nada vê o painel igual ao de antes, só com o botão novo no lugar que estava vazio.
+
 ## 0.15.1 (2027-01-01)
 
 ### Corrigido

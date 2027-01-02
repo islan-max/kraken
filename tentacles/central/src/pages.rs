@@ -98,7 +98,7 @@ impl Sheet {
 /// The items of the page that is open, inside `at`, and how far it scrolls.
 pub fn items(m: &Model, at: Rect, u: f32) -> (Vec<Item>, f32) {
     let s = match m.page {
-        Page::Main => return (Vec::new(), 0.0),
+        Page::Main | Page::Edit => return (Vec::new(), 0.0),
         Page::Mic => mic(m, at, u),
         Page::Power => power(m, at, u),
         Page::Awake => awake(m, at, u),

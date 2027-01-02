@@ -4,7 +4,7 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Central | 0.15.1 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
+| Central | 0.16.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
 | Ilha | 0.6.1 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Launchpad | 1.0.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.10.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
@@ -12,6 +12,9 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 | Painel | 0.5.1 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
 | Gravador | 0.1.0 | [crates/recorder/CHANGELOG.md](crates/recorder/CHANGELOG.md) |
+
+## 0.40.0-alpha (2027-01-02)
+- Central 0.16.0: editar o painel, arrastando na própria tela. Dá para mudar a ordem, o tamanho e esconder o que não usa.
 
 ## 0.39.1-alpha (2027-01-01)
 - Central 0.15.1: um clique duplo em Desfazer não silencia mais o app para sempre.

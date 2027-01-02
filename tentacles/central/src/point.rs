@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use crate::paint::{AREA_RADIUS, Spotlight, TILE_RADIUS};
+use crate::shape::{Block, Key, Shape};
 use crate::ui::{Act, Item, Look, Page, Rect};
 
 /// What can be pointed at.
@@ -48,6 +49,29 @@ impl Place {
         }
     }
 
+    /// The person left it on the main page.
+    pub fn seen(self, s: &Shape) -> bool {
+        let block = match self {
+            Place::Network => s.place_of(Key::Wifi),
+            Place::Bluetooth => s.place_of(Key::Bluetooth),
+            Place::Battery => s.place_of(Key::Power),
+            Place::Volume | Place::Screen => Some(Block::Bars),
+        };
+        let piece = block.and_then(|b| s.piece(b));
+        piece.is_some_and(|p| !p.hidden)
+    }
+
+    /// The page about it.
+    pub fn page(self) -> Page {
+        match self {
+            Place::Network => Page::Wifi,
+            Place::Bluetooth => Page::Bluetooth,
+            Place::Volume => Page::Sound,
+            Place::Screen => Page::Bright,
+            Place::Battery => Page::Power,
+        }
+    }
+
     /// The block where it lives.
     fn block(self) -> &'static str {
         match self {
@@ -65,6 +89,11 @@ fn exact(items: &[Item], place: Place, u: f32) -> Option<(Rect, f32)> {
     let r = items[i].rect;
     if !matches!(items[i].look, Look::Round { .. }) {
         return Some((r, AREA_RADIUS * u));
+    }
+    // A wide button is under its round part, and comes right before it.
+    let under = i.checked_sub(1).map(|i| &items[i]);
+    if let Some(w) = under.filter(|w| matches!(w.look, Look::Wide { .. })) {
+        return Some((w.rect, w.rect.h / 2.0));
     }
     // A round button goes together with its name, which comes right after it.
     let tag = items.get(i + 1).map_or(r, |t| t.rect);
@@ -173,6 +202,26 @@ mod tests {
             assert_eq!(r.cut(area), r, "{p:?} sai do bloco");
             assert_eq!(r.cut(&inside), r, "{p:?} sai do painel");
         }
+    }
+
+    #[test]
+    fn what_was_hidden_is_known() {
+        let mut s = Shape::default();
+        assert!(ALL.iter().all(|p| p.seen(&s)));
+        s.hide(Key::Wifi);
+        s.hide_block(Block::Bars);
+        s.hide_block(Block::Pc);
+        let seen = ALL.map(|p| p.seen(&s));
+        assert_eq!(seen, [false, true, false, false, false]);
+    }
+
+    #[test]
+    fn a_wide_button_lights_as_a_whole() {
+        let mut m = crate::sample();
+        m.shape.widen(crate::shape::Key::Wifi);
+        let (main, _) = page(&m, 1300.0);
+        let (r, _) = exact(&main.items, Place::Network, 1.0).unwrap();
+        assert!(r.w > 150.0 && r.h < 50.0, "{r:?}");
     }
 
     #[test]

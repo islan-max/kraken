@@ -20,6 +20,7 @@ use crate::notify::{Group, Icon};
 use crate::pair::Seen;
 use crate::picture::Shot;
 use crate::record;
+use crate::shape::{self, Block, Button, Key, Line, Piece, Shape};
 use crate::startup::Start;
 use crate::usage::Uses;
 
@@ -31,17 +32,17 @@ pub const GAP: f32 = 8.0;
 /// From the edge of a block to what is in it.
 pub const PAD: f32 = 12.0;
 /// The line with the name of a block.
-const TITLE_H: f32 = 26.0;
+pub const TITLE_H: f32 = 26.0;
 /// A round button, its name under it, and the space to the next one below.
-const CIRCLE: f32 = 46.0;
-const TAG_H: f32 = 22.0;
-const CELL_GAP: f32 = 6.0;
+pub const CIRCLE: f32 = 46.0;
+pub const TAG_H: f32 = 22.0;
+pub const CELL_GAP: f32 = 6.0;
 /// The bar of one app that has sound.
-const SOUND_H: f32 = 38.0;
+pub const SOUND_H: f32 = 38.0;
 /// How many of them the main page shows; the page of the sound has them all.
 const SOUNDS: usize = 3;
 /// An app in the background: the picture and its name.
-const APP_H: f32 = 64.0;
+pub const APP_H: f32 = 64.0;
 const APPS_IN_ROW: usize = 6;
 const CELL_H: f32 = 34.0;
 /// The notifications never get smaller than this: past it the whole panel scrolls.
@@ -71,6 +72,15 @@ pub enum Page {
     Clip,
     /// No notification for a while, and the apps that are quiet.
     Quiet,
+    /// The main page while the person arranges it.
+    Edit,
+}
+
+/// What can be held and moved in the editing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Grip {
+    Block(Block),
+    Key(Key),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -172,6 +182,13 @@ pub enum Act {
     /// Group, then note.
     Remove(usize, usize),
     OpenNote(usize, usize),
+    /// The editing: holds something (by its small button or not), changes the width of a block,
+    /// hides it and brings it back, and puts everything as it was at first.
+    Grab(Grip, bool),
+    Resize(Block),
+    HideBlock(Block),
+    ShowBlock(Block),
+    EditReset,
 }
 
 impl Act {
@@ -322,6 +339,9 @@ impl Ask {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Model {
     pub page: Page,
+    pub shape: Shape,
+    /// What is in the hand of the person in the editing.
+    pub held: Option<Grip>,
     /// Level 0–1 and muted, when there is a sound device.
     pub volume: Option<(f32, bool)>,
     /// The same for the microphone.
@@ -392,6 +412,8 @@ impl Model {
     pub fn new() -> Self {
         Model {
             page: Page::Main,
+            shape: Shape::default(),
+            held: None,
             volume: None,
             mic: None,
             uses: Uses::default(),
@@ -496,6 +518,19 @@ pub enum Look {
     },
     /// The name under a round button.
     Tag(String),
+    /// A button as wide as two, with its name and how it is; the round part goes over it.
+    Wide {
+        name: String,
+        sub: String,
+    },
+    /// Where a block is held.
+    Handle,
+    /// The small button over another: takes it away (false) or brings it back (true).
+    Badge(bool),
+    /// An empty place, this round.
+    Slot(f32),
+    /// A pill that ends something.
+    Go(String),
     /// A bar that fills from the bottom, as a block of its own.
     Pillar {
         level: f32,
@@ -599,6 +634,8 @@ pub struct Item {
     /// What the right button does.
     pub alt: Option<Act>,
     pub look: Look,
+    /// Only to be seen, weaker.
+    pub faint: bool,
 }
 
 impl Item {
@@ -609,6 +646,7 @@ impl Item {
             act,
             alt: None,
             look,
+            faint: false,
         }
     }
 
@@ -646,17 +684,21 @@ pub const EYE_OFF: char = '\u{ED1A}';
 pub const PIN: char = '\u{E718}';
 pub const PINNED: char = '\u{E840}';
 pub const BELL_OFF: char = '\u{E7ED}';
+pub const EDIT: char = '\u{E70F}';
+pub const WIDEN: char = '\u{E740}';
+pub const NARROW: char = '\u{E73F}';
+pub const LESS: char = '\u{E738}';
 const DOWN: char = '\u{E70D}';
 const UP: char = '\u{E70E}';
 
-/// One round button of a block.
-struct Cell {
+/// One button of a block.
+pub struct Cell {
     mark: Mark,
     text: String,
     on: bool,
     act: Act,
     /// The page that its name opens; the name does the same as the button when there is none.
-    page: Option<Page>,
+    pub page: Option<Page>,
 }
 
 fn cell(glyph: char, text: &str, on: bool, act: Act, page: Option<Page>) -> Cell {
@@ -669,30 +711,6 @@ fn cell(glyph: char, text: &str, on: bool, act: Act, page: Option<Page>) -> Cell
     }
 }
 
-/// What the PC does not have is not there.
-fn link_cells(m: &Model) -> Vec<Cell> {
-    let mut c = Vec::new();
-    if let Some(on) = m.wifi {
-        c.push(cell(WIFI, "Wi-Fi", on, Act::Wifi, Some(Page::Wifi)));
-    }
-    if let Some(on) = m.bluetooth {
-        let page = Some(Page::Bluetooth);
-        c.push(cell(BLUETOOTH, "Bluetooth", on, Act::Bluetooth, page));
-    }
-    let page = Page::Cast;
-    let on = m.cast.on.is_some();
-    c.push(cell(CAST, "TV sem fio", on, Act::Open(page), Some(page)));
-    if m.shower != Shower::Nobody {
-        let text = match m.quiet.all.and_then(Until::clock) {
-            Some((h, m)) => format!("Até {h:02}:{m:02}"),
-            None => "Não perturbe".into(),
-        };
-        let on = m.still();
-        c.push(cell(BELL_OFF, &text, on, Act::Quiet, Some(Page::Quiet)));
-    }
-    c
-}
-
 /// With a capital letter, to begin a line.
 pub fn sentence(s: &str) -> String {
     let mut c = s.chars();
@@ -701,79 +719,138 @@ pub fn sentence(s: &str) -> String {
     })
 }
 
-fn screen_cells(m: &Model) -> Vec<Cell> {
-    let mut c = Vec::new();
-    if let Some(on) = m.dark {
-        c.push(cell(DARK, "Escuro", on, Act::Dark, None));
-    }
-    if let Some(on) = m.night {
-        c.push(cell(NIGHT, "Luz noturna", on, Act::Night, None));
-    }
-    let page = Page::Project;
-    c.push(cell(
-        PROJECT,
-        "Projetar",
-        false,
-        Act::Open(page),
-        Some(page),
-    ));
-    if let Some(hz) = m.rate {
-        c.push(Cell {
-            mark: Mark::Text(hz.to_string()),
-            text: "Hz".into(),
-            on: false,
-            act: Act::Open(Page::Rate),
-            page: Some(Page::Rate),
-        });
-    }
-    let page = Page::Record;
-    c.push(match m.record.step {
-        record::Step::Idle => cell(RECORD, "Gravar tela", false, Act::Open(page), Some(page)),
-        record::Step::Opening => cell(RECORD, "Abrindo…", true, Act::Open(page), Some(page)),
-        record::Step::Saving => cell(RECORD, "Salvando…", true, Act::Open(page), Some(page)),
-        // The button that began it is the one that ends it.
-        record::Step::On(s) => {
-            let text = format!("Parar {}", record::time(s));
-            cell(STOP, &text, true, Act::RecordStop, Some(page))
+/// The time at which no notification stops being shown, when it was chosen.
+fn quiet_end(m: &Model) -> Option<String> {
+    let (h, m) = m.quiet.all.and_then(Until::clock)?;
+    Some(format!("Até {h:02}:{m:02}"))
+}
+
+/// What one of the buttons is now. What the PC does not have is not there.
+fn cell_of(m: &Model, k: Key) -> Option<Cell> {
+    let opens = |glyph, text: &str, on, page| cell(glyph, text, on, Act::Open(page), Some(page));
+    Some(match k {
+        Key::Wifi => cell(WIFI, "Wi-Fi", m.wifi?, Act::Wifi, Some(Page::Wifi)),
+        Key::Bluetooth => {
+            let page = Some(Page::Bluetooth);
+            cell(BLUETOOTH, "Bluetooth", m.bluetooth?, Act::Bluetooth, page)
         }
-    });
-    c.push(cell(SCREEN_OFF, "Apagar tela", false, Act::ScreenOff, None));
-    c
+        Key::Cast => opens(CAST, "TV sem fio", m.cast.on.is_some(), Page::Cast),
+        Key::Quiet if m.shower == Shower::Nobody => return None,
+        Key::Quiet => {
+            let text = quiet_end(m).unwrap_or_else(|| "Não perturbe".into());
+            cell(BELL_OFF, &text, m.still(), Act::Quiet, Some(Page::Quiet))
+        }
+        Key::Dark => cell(DARK, "Escuro", m.dark?, Act::Dark, None),
+        Key::Night => cell(NIGHT, "Luz noturna", m.night?, Act::Night, None),
+        Key::Project => opens(PROJECT, "Projetar", false, Page::Project),
+        Key::Rate => Cell {
+            mark: Mark::Text(m.rate?.to_string()),
+            ..opens(' ', "Hz", false, Page::Rate)
+        },
+        Key::Record => match m.record.step {
+            record::Step::Idle => opens(RECORD, "Gravar tela", false, Page::Record),
+            record::Step::Opening => opens(RECORD, "Abrindo…", true, Page::Record),
+            record::Step::Saving => opens(RECORD, "Salvando…", true, Page::Record),
+            // The button that began it is the one that ends it.
+            record::Step::On(s) => {
+                let text = format!("Parar {}", record::time(s));
+                cell(STOP, &text, true, Act::RecordStop, Some(Page::Record))
+            }
+        },
+        Key::ScreenOff => cell(SCREEN_OFF, "Apagar tela", false, Act::ScreenOff, None),
+        Key::Power => opens(POWER, "Energia", false, Page::Power),
+        Key::Awake => {
+            let text = m.awake.until.as_deref().unwrap_or("Acordado");
+            let page = Some(Page::Awake);
+            cell(AWAKE_GLYPH, text, m.awake.on, Act::Awake, page)
+        }
+        Key::Mic => {
+            // Lit while it is closed: that is what the person turned on.
+            let muted = m.mic?.1;
+            let glyph = if muted { MIC_OFF } else { MIC };
+            let text = if muted { "Mic mudo" } else { "Microfone" };
+            cell(glyph, text, muted, Act::Mic, Some(Page::Mic))
+        }
+        Key::Clip => opens(CLIP, "Copiados", false, Page::Clip),
+        Key::Off => {
+            let text = m.off.as_ref().map_or("Desligar", |o| o.at.as_str());
+            opens(OFF_GLYPH, text, m.off.is_some(), Page::Off)
+        }
+        Key::Edit => cell(EDIT, "Editar", false, Act::Open(Page::Edit), None),
+    })
 }
 
-fn pc_cells(m: &Model) -> Vec<Cell> {
-    let mut c = Vec::new();
-    let page = Page::Power;
-    c.push(cell(POWER, "Energia", false, Act::Open(page), Some(page)));
-    let page = Some(Page::Awake);
-    let text = m.awake.until.as_deref().unwrap_or("Acordado");
-    c.push(cell(AWAKE_GLYPH, text, m.awake.on, Act::Awake, page));
-    if let Some((_, muted)) = m.mic {
-        // Lit while it is closed: that is what the person turned on.
-        let glyph = if muted { MIC_OFF } else { MIC };
-        let text = if muted { "Mic mudo" } else { "Microfone" };
-        c.push(cell(glyph, text, muted, Act::Mic, Some(Page::Mic)));
-    }
-    let page = Page::Clip;
-    c.push(cell(CLIP, "Copiados", false, Act::Open(page), Some(page)));
-    let page = Page::Off;
-    let text = m.off.as_ref().map_or("Desligar", |o| o.at.as_str());
-    let on = m.off.is_some();
-    c.push(cell(OFF_GLYPH, text, on, Act::Open(page), Some(page)));
-    c
+/// The name and how it is now, for a wide button.
+fn words_of(m: &Model, k: Key) -> (&'static str, String) {
+    let on = |on: Option<bool>| {
+        if on == Some(true) {
+            "Ligado"
+        } else {
+            "Desligado"
+        }
+    };
+    let (name, how) = match k {
+        Key::Wifi => ("Wi-Fi", on(m.wifi)),
+        Key::Bluetooth => ("Bluetooth", on(m.bluetooth)),
+        Key::Cast => ("TV sem fio", m.cast.on.as_deref().unwrap_or("Desconectada")),
+        Key::Quiet => {
+            let end = quiet_end(m).unwrap_or_else(|| on(Some(m.still())).into());
+            return ("Não perturbe", end);
+        }
+        Key::Dark => ("Escuro", on(m.dark)),
+        Key::Night if m.night == Some(true) => ("Luz noturna", "Ligada"),
+        Key::Night => ("Luz noturna", "Desligada"),
+        Key::Project => {
+            let mode = m.project.and_then(|i| crate::project::MODES.get(i));
+            ("Projetar", mode.copied().unwrap_or("Segunda tela"))
+        }
+        Key::Rate => {
+            let hz = m.rate.unwrap_or_default();
+            return ("Hz", format!("{hz} por segundo"));
+        }
+        Key::Record => match m.record.step {
+            record::Step::Idle => ("Gravar tela", "Parado"),
+            record::Step::Opening => ("Gravar tela", "Abrindo…"),
+            record::Step::Saving => ("Gravar tela", "Salvando…"),
+            record::Step::On(s) => return ("Parar", format!("Gravando {}", record::time(s))),
+        },
+        Key::ScreenOff => ("Apagar tela", "Agora"),
+        Key::Power => {
+            let mode = m.power.and_then(|i| crate::power::MODES.get(i));
+            ("Energia", mode.copied().unwrap_or("Modo do PC"))
+        }
+        Key::Awake => match &m.awake.until {
+            Some(t) => return ("Acordado", format!("Até {t}")),
+            None => ("Acordado", on(Some(m.awake.on))),
+        },
+        Key::Mic if m.mic.is_some_and(|m| m.1) => ("Microfone", "Mudo"),
+        Key::Mic => ("Microfone", "Ligado"),
+        Key::Clip => ("Copiados", "O que você copiou"),
+        Key::Off => match &m.off {
+            Some(o) if o.sleep => return ("Suspender", format!("Às {}", o.at)),
+            Some(o) => return ("Desligar", format!("Às {}", o.at)),
+            None => ("Desligar", "Ou suspender"),
+        },
+        Key::Edit => ("Editar", "O painel"),
+    };
+    (name, how.into())
 }
 
-fn rows_h(rows: usize) -> f32 {
-    let n = rows as f32;
-    n * (CIRCLE + TAG_H) + (n - 1.0).max(0.0) * CELL_GAP
+/// The buttons that this PC has, of a list of them.
+pub fn cells_of(m: &Model, keys: &[Button]) -> Vec<(Button, Cell)> {
+    let have = |b: &Button| Some((*b, cell_of(m, b.key)?));
+    keys.iter().filter_map(have).collect()
 }
 
-/// The height of a block with `rows` lines of round buttons.
-fn block_h(rows: usize) -> f32 {
-    2.0 * PAD + TITLE_H + GAP + rows_h(rows)
+/// The height of a block whose inside, under its name, is this tall.
+pub fn block_h(inner: f32) -> f32 {
+    2.0 * PAD + TITLE_H + GAP + inner
 }
 
-fn title(at: &Rect, u: f32, name: &'static str) -> Item {
+/// The two bars that stand are as tall as two lines of buttons.
+pub const BARS_H: f32 = 2.0 * (CIRCLE + TAG_H) + CELL_GAP;
+
+pub fn title(at: &Rect, u: f32, name: &'static str) -> Item {
     let r = Rect::new(
         at.x + (PAD + 4.0) * u,
         at.y + PAD * u,
@@ -796,40 +873,102 @@ fn title_pill(at: &Rect, u: f32, text: String, act: Act) -> Item {
     Item::new(r, Some(act), Look::Pill(text))
 }
 
-/// The round buttons of a block, two in a line.
-fn cells(out: &mut Vec<Item>, at: &Rect, u: f32, list: Vec<Cell>) {
-    let inner = at.w - 2.0 * PAD * u;
-    let w = inner / 2.0;
-    let top = at.y + (PAD + TITLE_H + GAP) * u;
-    for (i, c) in list.into_iter().enumerate() {
-        let x = at.x + PAD * u + (i % 2) as f32 * w;
-        let y = top + (i / 2) as f32 * (CIRCLE + TAG_H + CELL_GAP) * u;
-        let side = CIRCLE * u;
-        let alt = c.page.map(Act::Open);
-        out.push(
-            Item::new(
-                Rect::new((x + (w - side) / 2.0).round(), y.round(), side, side),
-                Some(c.act),
-                Look::Round {
-                    mark: c.mark,
-                    on: c.on,
-                },
-            )
-            .alt(alt),
-        );
-        out.push(
-            Item::new(
-                Rect::new(x, y + side, w, TAG_H * u),
-                Some(alt.unwrap_or(c.act)),
-                // The arrow says that the name opens a page.
-                Look::Tag(if c.page.is_some() {
-                    format!("{} ›", c.text)
-                } else {
-                    c.text
-                }),
-            )
-            .alt(alt),
-        );
+/// Where each button goes, in pixels from the corner of what is under the name of the block, and
+/// how tall they are together (at 100%). A line of only wide ones has no names under it.
+pub fn places(wide: &[bool], w: f32, columns: usize, u: f32) -> (Vec<Rect>, f32) {
+    let spots = shape::grid(wide.iter().copied(), columns);
+    let lines = spots.iter().map(|s| s.0 + 1).max().unwrap_or(0);
+    let tall = |line: usize| {
+        let round = |(s, w): (&(usize, usize), &bool)| s.0 == line && !w;
+        let named = spots.iter().zip(wide).any(round);
+        CIRCLE + if named { TAG_H } else { 0.0 }
+    };
+    let mut tops = Vec::with_capacity(lines);
+    let mut y = 0.0;
+    for line in 0..lines {
+        tops.push((y, tall(line)));
+        y += tall(line) + CELL_GAP;
+    }
+    let w = w / columns as f32;
+    let at = |(&(line, column), wide): (&(usize, usize), &bool)| {
+        let size = if *wide { 2.0 } else { 1.0 };
+        let (y, h) = tops[line];
+        Rect::new(column as f32 * w, y * u, size * w, h * u)
+    };
+    let all = spots.iter().zip(wide).map(at).collect();
+    (all, (y - CELL_GAP).max(0.0))
+}
+
+/// How many buttons a line of a block has.
+pub fn columns(full: bool) -> usize {
+    if full { 4 } else { 2 }
+}
+
+/// What is under the name of a block.
+pub fn under(at: &Rect, u: f32) -> Rect {
+    let top = (PAD + TITLE_H + GAP) * u;
+    Rect::new(
+        at.x + PAD * u,
+        at.y + top,
+        at.w - 2.0 * PAD * u,
+        (at.h - top - PAD * u).max(0.0),
+    )
+}
+
+/// One button in its place: round with its name under it, or wide with how it is beside it.
+pub fn button(out: &mut Vec<Item>, m: &Model, r: Rect, u: f32, (b, c): (Button, Cell)) {
+    let side = CIRCLE * u;
+    let alt = c.page.map(Act::Open);
+    // The arrow says that the name opens a page.
+    let arrow = |name: String| {
+        if c.page.is_some() {
+            format!("{name} ›")
+        } else {
+            name
+        }
+    };
+    let second = Some(alt.unwrap_or(c.act));
+    let round = |x: f32| {
+        let look = Look::Round {
+            mark: c.mark.clone(),
+            on: c.on,
+        };
+        let at = Rect::new(x.round(), r.y.round(), side, side);
+        Item::new(at, Some(c.act), look).alt(alt)
+    };
+    if b.wide {
+        let (name, sub) = words_of(m, b.key);
+        let look = Look::Wide {
+            name: arrow(name.into()),
+            sub,
+        };
+        let gap = CELL_GAP * u;
+        let x = (r.x + gap / 2.0).round();
+        let at = Rect::new(x, r.y.round(), r.w - gap, side);
+        out.push(Item::new(at, second, look).alt(alt));
+        out.push(round(x));
+    } else {
+        out.push(round(r.x + (r.w - side) / 2.0));
+        let at = Rect::new(r.x, r.y + side, r.w, TAG_H * u);
+        out.push(Item::new(at, second, Look::Tag(arrow(c.text))).alt(alt));
+    }
+}
+
+/// The buttons of a block, this many in a line.
+fn buttons(
+    out: &mut Vec<Item>,
+    m: &Model,
+    at: &Rect,
+    u: f32,
+    columns: usize,
+    all: Vec<(Button, Cell)>,
+) {
+    let inside = under(at, u);
+    let wide: Vec<bool> = all.iter().map(|(b, _)| b.wide).collect();
+    let (spots, _) = places(&wide, inside.w, columns, u);
+    for (one, r) in all.into_iter().zip(spots) {
+        let r = Rect::new(inside.x + r.x, inside.y + r.y, r.w, r.h);
+        button(out, m, r, u, one);
     }
 }
 
@@ -851,6 +990,40 @@ fn pillar(
         side,
     );
     out.push(Item::new(r, foot.1, Look::Spot(foot.0)));
+}
+
+/// How many of the two bars this PC has.
+pub fn bars(m: &Model) -> usize {
+    m.volume.is_some() as usize + !m.screens.is_empty() as usize
+}
+
+/// The bars of the volume and of the brightness, side by side; gives back where each one is.
+pub fn bars_block(out: &mut Vec<Item>, m: &Model, at: Rect, gap: f32, u: f32) -> Vec<Rect> {
+    let w = if bars(m) == 2 {
+        ((at.w - gap) / 2.0).floor()
+    } else {
+        at.w
+    };
+    let mut areas = Vec::with_capacity(2);
+    let mut x = at.x;
+    if let Some((level, muted)) = m.volume {
+        let at = Rect::new(x, at.y, w, at.h);
+        let label = if muted { "Mudo".into() } else { percent(level) };
+        let glyph = if muted { VOLUME_OFF } else { VOLUME };
+        let shown = if muted { 0.0 } else { level };
+        let foot = (glyph, Some(Act::Mute));
+        pillar(out, at, u, (shown, label, Act::Volume), foot);
+        areas.push(at);
+        x += w + gap;
+    }
+    if let Some(s) = m.screens.first() {
+        let at = Rect::new(x, at.y, at.x + at.w - x, at.h);
+        let more = (m.screens.len() > 1).then_some(Act::Open(Page::Bright));
+        let bar = (s.level, percent(s.level), Act::Bright(0));
+        pillar(out, at, u, bar, (SUN, more));
+        areas.push(at);
+    }
+    areas
 }
 
 pub fn percent(level: f32) -> String {
@@ -918,93 +1091,72 @@ pub fn main_page(m: &Model, inside: Rect, u: f32) -> Main {
         areas.push(at);
     }
 
-    // What connects, and the two bars.
-    let h = (block_h(2) * u).round();
-    let bars = m.volume.is_some() as usize + !m.screens.is_empty() as usize;
-    let at = Rect::new(x, y, if bars == 0 { w } else { half }, h);
-    out.push(title(&at, u, "Conexão"));
-    cells(&mut out, &at, u, link_cells(m));
-    areas.push(at);
-    let mut bx = x + half + gap;
-    let bw = if bars == 2 {
-        ((w - half - 2.0 * gap) / 2.0).floor()
-    } else {
-        w - half - gap
-    };
-    if let Some((level, muted)) = m.volume {
-        let at = Rect::new(bx, y, bw, h);
-        let label = if muted { "Mudo".into() } else { percent(level) };
-        let glyph = if muted { VOLUME_OFF } else { VOLUME };
-        let shown = if muted { 0.0 } else { level };
-        let foot = (glyph, Some(Act::Mute));
-        pillar(&mut out, at, u, (shown, label, Act::Volume), foot);
-        areas.push(at);
-        bx += bw + gap;
+    // The blocks, as the person arranged them.
+    let mut blocks: Vec<(&Piece, Vec<(Button, Cell)>)> = m
+        .shape
+        .pieces
+        .iter()
+        .filter(|p| !p.hidden)
+        .map(|p| (p, cells_of(m, &p.keys)))
+        .filter(|(p, cells)| !p.block.has_keys() || !cells.is_empty())
+        .collect();
+    let here = |b: Block| b != Block::Bars || bars(m) > 0;
+    let halves: Vec<_> = blocks
+        .iter()
+        .map(|(p, _)| (p.half, here(p.block)))
+        .collect();
+    let mut drives = !m.drives.is_empty();
+    for Line { first, second, .. } in shape::lines(&halves) {
+        // A pen drive: only while there is one.
+        if drives && blocks[first].0.block == Block::Apps {
+            areas.push(drives_block(&mut out, m, Rect::new(x, y, w, 0.0), u));
+            y += areas.last().map_or(0.0, |a| a.h) + gap;
+            drives = false;
+        }
+        // With nothing beside it, a block takes the whole line.
+        let columns = columns(second.is_none());
+        let room = (if second.is_none() { w } else { half }) - 2.0 * PAD * u;
+        let tall = |i: usize| match blocks[i].0.block {
+            Block::Bars => BARS_H,
+            Block::Sound => sound_h(m.mix.apps.len()),
+            _ => {
+                let wide: Vec<bool> = blocks[i].1.iter().map(|(b, _)| b.wide).collect();
+                places(&wide, room, columns, u).1
+            }
+        };
+        let inner = second.map_or(0.0, tall).max(tall(first));
+        let h = (block_h(inner) * u).round();
+        let left = Rect::new(x, y, if second.is_none() { w } else { half }, h);
+        let right = Rect::new(x + half + gap, y, w - half - gap, h);
+        let mut low = h;
+        for (i, at) in [(Some(first), left), (second, right)] {
+            let Some(i) = i else { continue };
+            let (piece, cells) = (blocks[i].0, std::mem::take(&mut blocks[i].1));
+            match piece.block {
+                Block::Bars => {
+                    areas.extend(bars_block(&mut out, m, at, gap, u));
+                    continue;
+                }
+                Block::Sound => sound_block(&mut out, m, &at, u, SOUNDS),
+                Block::Apps => {
+                    let at = apps_block(&mut out, m, at, u);
+                    low = at.h;
+                    areas.push(at);
+                    continue;
+                }
+                b => {
+                    out.push(title(&at, u, b.title()));
+                    buttons(&mut out, m, &at, u, columns, cells);
+                }
+            }
+            areas.push(at);
+        }
+        y += low + gap;
     }
-    if let Some(s) = m.screens.first() {
-        let at = Rect::new(bx, y, x + w - bx, h);
-        let more = (m.screens.len() > 1).then_some(Act::Open(Page::Bright));
-        let bar = (s.level, percent(s.level), Act::Bright(0));
-        pillar(&mut out, at, u, bar, (SUN, more));
-        areas.push(at);
+    if drives {
+        areas.push(drives_block(&mut out, m, Rect::new(x, y, w, 0.0), u));
+        y += areas.last().map_or(0.0, |a| a.h) + gap;
     }
-    y += h + gap;
-
-    // The sound of each app.
-    let shown = m.mix.apps.len().min(SOUNDS);
-    let lines = shown.max(1) as f32;
-    let inner = lines * SOUND_H + (lines - 1.0) * CELL_GAP;
-    let at = Rect::new(x, y, w, ((2.0 * PAD + TITLE_H + GAP + inner) * u).round());
-    out.push(title(&at, u, "Som"));
-    // "Fones de ouvido (WH-1000XM4)": the first part is enough here.
-    let place = m.mix.out.split(" (").next().unwrap_or_default();
-    let place = if place.is_empty() { "Saída" } else { place };
-    out.push(title_pill(&at, u, place.into(), Act::Open(Page::Sound)));
-    let row = |i: usize| {
-        Rect::new(
-            x + PAD * u,
-            at.y + (PAD + TITLE_H + GAP + i as f32 * (SOUND_H + CELL_GAP)) * u,
-            w - 2.0 * PAD * u,
-            SOUND_H * u,
-        )
-    };
-    for (i, a) in m.mix.apps.iter().take(SOUNDS).enumerate() {
-        sound_row(&mut out, row(i), i, a);
-    }
-    if shown == 0 {
-        let text = "Nenhum app com som agora";
-        out.push(Item::new(row(0), None, Look::Empty(text)));
-    }
-    y += at.h + gap;
-    areas.push(at);
-
-    // The screen and the PC, side by side.
-    let (left, right) = (screen_cells(m), pc_cells(m));
-    let rows = left.len().max(right.len()).div_ceil(2);
-    let h = (block_h(rows) * u).round();
-    let at = Rect::new(x, y, half, h);
-    out.push(title(&at, u, "Tela"));
-    cells(&mut out, &at, u, left);
-    areas.push(at);
-    let at = Rect::new(x + half + gap, y, w - half - gap, h);
-    out.push(title(&at, u, "PC"));
-    cells(&mut out, &at, u, right);
-    areas.push(at);
-    y += h + gap;
-
-    // A pen drive: only while there is one.
-    if !m.drives.is_empty() {
-        let h = PAD + TITLE_H + 2.0 + m.drives.len() as f32 * ROW_H + PAD - 4.0;
-        let at = Rect::new(x, y, w, (h * u).round());
-        drives_block(&mut out, m, at, u);
-        y += at.h + gap;
-        areas.push(at);
-    }
-
-    // The apps in the background, and the menu of the chosen one.
-    let at = apps_block(&mut out, m, Rect::new(x, y, w, 0.0), u);
-    y += at.h + gap;
-    areas.push(at);
 
     // The notifications take what is left, and never less than a little.
     let least = if total(m) == 0 {
@@ -1035,7 +1187,37 @@ pub fn main_page(m: &Model, inside: Rect, u: f32) -> Main {
     }
 }
 
-fn drives_block(out: &mut Vec<Item>, m: &Model, at: Rect, u: f32) {
+/// What is inside the block of the sound, with this many apps.
+fn sound_h(apps: usize) -> f32 {
+    let lines = apps.clamp(1, SOUNDS) as f32;
+    lines * SOUND_H + (lines - 1.0) * CELL_GAP
+}
+
+/// The sound of each app, up to this many of them.
+pub fn sound_block(out: &mut Vec<Item>, m: &Model, at: &Rect, u: f32, most: usize) {
+    out.push(title(at, u, Block::Sound.title()));
+    // "Fones de ouvido (WH-1000XM4)": the first part is enough here.
+    let place = m.mix.out.split(" (").next().unwrap_or_default();
+    let place = if place.is_empty() { "Saída" } else { place };
+    out.push(title_pill(at, u, place.into(), Act::Open(Page::Sound)));
+    let room = under(at, u);
+    let row = |i: usize| {
+        let y = room.y + i as f32 * (SOUND_H + CELL_GAP) * u;
+        Rect::new(room.x, y, room.w, SOUND_H * u)
+    };
+    for (i, a) in m.mix.apps.iter().take(most).enumerate() {
+        sound_row(out, row(i), i, a);
+    }
+    if m.mix.apps.is_empty() {
+        let text = "Nenhum app com som agora";
+        out.push(Item::new(row(0), None, Look::Empty(text)));
+    }
+}
+
+/// What can be pulled out of the PC; gives back the block, now with its height.
+fn drives_block(out: &mut Vec<Item>, m: &Model, mut at: Rect, u: f32) -> Rect {
+    let h = PAD + TITLE_H + 2.0 + m.drives.len() as f32 * ROW_H + PAD - 4.0;
+    at.h = (h * u).round();
     out.push(title(&at, u, "Pendrive"));
     let top = at.y + (PAD + TITLE_H + 2.0) * u;
     for (i, d) in m.drives.iter().enumerate() {
@@ -1071,17 +1253,49 @@ fn drives_block(out: &mut Vec<Item>, m: &Model, at: Rect, u: f32) {
             out.push(Item::new(r, Some(Act::DriveOut(i)), look));
         }
     }
+    at
 }
+
+/// The apps that the person lets in the block, with the number of each one.
+fn shown_apps(m: &Model) -> Vec<(usize, &App)> {
+    let all = m.apps.iter().enumerate();
+    all.filter(|(_, a)| m.prefs.shown(&a.exe)).collect()
+}
+
+/// One app in the background, the number `n` of those that are shown in `at`.
+fn app_icon(m: &Model, at: &Rect, n: usize, (i, a): (usize, &App), u: f32) -> Item {
+    let w = at.w / APPS_IN_ROW as f32;
+    let r = Rect::new(
+        at.x + (n % APPS_IN_ROW) as f32 * w,
+        at.y + (n / APPS_IN_ROW) as f32 * (APP_H + CELL_GAP) * u,
+        w,
+        APP_H * u,
+    );
+    let look = Look::AppIcon {
+        icon: a.icon.clone(),
+        name: a.name.clone(),
+        open: m.sel == Some(i),
+    };
+    Item::new(r, Some(Act::App(i)), look).alt(Some(Act::AppMenu(i)))
+}
+
+/// Only the first line of them, or what is said when there is none.
+pub fn apps_line(out: &mut Vec<Item>, m: &Model, at: Rect, u: f32) {
+    let shown = shown_apps(m);
+    for (n, one) in shown.iter().take(APPS_IN_ROW).enumerate() {
+        out.push(app_icon(m, &at, n, *one, u));
+    }
+    if shown.is_empty() {
+        out.push(Item::new(at, None, Look::Empty(NO_APPS)));
+    }
+}
+
+const NO_APPS: &str = "Nenhum app ao fundo agora";
 
 /// The apps in the background; gives back the block, now with its height.
 fn apps_block(out: &mut Vec<Item>, m: &Model, mut at: Rect, u: f32) -> Rect {
-    let shown: Vec<(usize, &App)> = m
-        .apps
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| m.prefs.shown(&a.exe))
-        .collect();
-    out.push(title(&at, u, "Apps ao fundo"));
+    let shown = shown_apps(m);
+    out.push(title(&at, u, Block::Apps.title()));
     let x = at.x + PAD * u;
     let w = at.w - 2.0 * PAD * u;
     let mut y = at.y + (PAD + TITLE_H + GAP) * u;
@@ -1094,23 +1308,12 @@ fn apps_block(out: &mut Vec<Item>, m: &Model, mut at: Rect, u: f32) -> Rect {
     out.push(title_pill(&at, u, text.into(), Act::Open(page)));
     if shown.is_empty() {
         let r = Rect::new(x, y, w, 28.0 * u);
-        out.push(Item::new(r, None, Look::Empty("Nenhum app ao fundo agora")));
+        out.push(Item::new(r, None, Look::Empty(NO_APPS)));
         y += r.h;
     }
-    let cw = w / APPS_IN_ROW as f32;
-    for (n, (i, a)) in shown.iter().enumerate() {
-        let r = Rect::new(
-            x + (n % APPS_IN_ROW) as f32 * cw,
-            y + (n / APPS_IN_ROW) as f32 * (APP_H + CELL_GAP) * u,
-            cw,
-            APP_H * u,
-        );
-        let look = Look::AppIcon {
-            icon: a.icon.clone(),
-            name: a.name.clone(),
-            open: m.sel == Some(*i),
-        };
-        out.push(Item::new(r, Some(Act::App(*i)), look).alt(Some(Act::AppMenu(*i))));
+    let icons = Rect::new(x, y, w, 0.0);
+    for (n, one) in shown.iter().enumerate() {
+        out.push(app_icon(m, &icons, n, *one, u));
     }
     let rows = shown.len().div_ceil(APPS_IN_ROW) as f32;
     if rows > 0.0 {

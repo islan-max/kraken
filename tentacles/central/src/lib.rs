@@ -9,6 +9,7 @@ mod cast;
 mod clip;
 mod devices;
 mod drives;
+mod edit;
 mod join;
 mod looks;
 mod mixer;
@@ -25,6 +26,7 @@ mod rate;
 mod reader;
 mod record;
 mod route;
+mod shape;
 mod snip;
 mod sound;
 mod startup;
@@ -43,6 +45,7 @@ use kraken_core::{Tentacle, info};
 use kraken_dock::glass::{Composer, Glass, Inner};
 use kraken_dock::gpu::{self, Gpu, WindowTarget};
 use kraken_dock::tray::Click;
+use shape::Shape;
 use ui::{Act, Item, Page, Rect, Step};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
@@ -141,6 +144,7 @@ struct Open {
     hwnd: HWND,
     win: WindowTarget,
     ctx: ID2D1DeviceContext,
+    kit: paint::Kit,
     /// The glass of the panel and the one of each block, made as they are needed.
     glass: Option<(Composer, Glass, Vec<Inner>)>,
     /// Pixels of the window, panel inside it.
@@ -154,6 +158,10 @@ struct Open {
     at: Option<(f32, f32)>,
     /// The bar being dragged.
     drag: Option<Item>,
+    /// What is in the hand of the person while the panel is arranged, and where the rest of it is
+    /// on its way to its place.
+    lift: Option<edit::Lift>,
+    glide: edit::Glide,
     /// The app that was clicked last, when, and what the person was using then.
     tapped: Option<(String, Instant, HWND)>,
     tracking: bool,
@@ -172,6 +180,8 @@ struct Open {
     scroll_max: f32,
     notes: Rect,
     slide_max: f32,
+    /// What scrolls while the panel is arranged.
+    view: Rect,
     /// What the top bar asked for, and its light while it blinks.
     pointed: Option<Place>,
     glow: Option<point::Glow>,
@@ -326,7 +336,10 @@ impl Tentacle for Central {
             going_in: false,
             last: Instant::now(),
             keyboard_hook,
-            model: ui::Model::new(),
+            model: ui::Model {
+                shape: Shape::load(),
+                ..ui::Model::new()
+            },
         };
         STATE.with(|s| *s.borrow_mut() = Some(state));
         info!("central ligada");
@@ -342,6 +355,9 @@ impl Tentacle for Central {
         drop(st.keyboard_hook.take());
         if let Some(o) = st.open.take() {
             end(o);
+        }
+        if st.model.page == Page::Edit {
+            st.model.shape.save();
         }
         if st.model.awake.on {
             unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
@@ -466,19 +482,29 @@ fn point(place: Place) {
         end(o);
     }
     show();
-    with_state(|st| {
-        if let Some(o) = &mut st.open {
-            if st.model.page != Page::Main {
-                open_page(&mut st.model, Page::Main);
-            }
-            o.pointed = Some(place);
-            o.glow = Some(point::Glow::new(place));
-            // It may have arrived long ago, and then nothing was moving.
-            kraken_dock::pace::run(st.control, WM_PACE);
-        }
-    });
+    with_state(|st| blink(st, place));
     repaint();
     keyboard();
+}
+
+/// The light goes over `place`; what the person hid has nowhere to blink, and its page opens.
+fn blink(st: &mut State, place: Place) {
+    let State { open, model, .. } = st;
+    let Some(o) = open.as_mut() else { return };
+    o.pointed = Some(place);
+    if !place.seen(&model.shape) {
+        o.glow = None;
+        let what = Act::Open(place.page());
+        let item = Item::new(Rect::default(), Some(what), ui::Look::Handle);
+        act(o, model, &item, item.act, (0.0, 0.0), &mut Vec::new());
+        return;
+    }
+    if model.page != Page::Main {
+        open_page(model, Page::Main);
+    }
+    o.glow = Some(point::Glow::new(place));
+    // It may have arrived long ago, and then nothing was moving.
+    kraken_dock::pace::run(st.control, WM_PACE);
 }
 
 /// One step of the light; false when it is over.
@@ -501,6 +527,31 @@ fn glow_step() -> bool {
         }
         kraken_dock::pace::apart(st.control, point::APART);
         o.glow.is_some()
+    })
+    .unwrap_or(false)
+}
+
+/// One step of what moves while the panel is arranged; false when nothing does.
+fn edit_step() -> bool {
+    with_state(|st| {
+        let State { open, model, .. } = st;
+        let Some(o) = open.as_mut().filter(|_| model.page == Page::Edit) else {
+            return false;
+        };
+        kraken_dock::pace::apart(st.control, Duration::ZERO);
+        let mut scrolls = false;
+        if let Some(l) = o.lift.as_ref().filter(|l| l.ghost.is_some()) {
+            let (inside, u) = (o.layout.inside(), o.layout.u);
+            let by = l.edge(&o.view, u) * o.glide.time();
+            let slide = (model.slide + by).clamp(0.0, o.slide_max);
+            scrolls = slide != model.slide;
+            model.slide = slide;
+            model.shape = edit::aim(model, inside, u, l);
+        }
+        if draw_open(o, model).is_err() {
+            Gpu::forget();
+        }
+        o.glide.moving || scrolls
     })
     .unwrap_or(false)
 }
@@ -594,7 +645,9 @@ fn hide() {
     WANTED.set(false);
     snip::stop();
     with_state(|st| {
-        if st.open.is_some() {
+        if let Some(o) = &mut st.open {
+            // What was in the hand stays where it would fall.
+            (o.lift, st.model.held) = (None, None);
             st.going_in = false;
             st.last = Instant::now();
             kraken_dock::pace::run(st.control, WM_PACE);
@@ -781,7 +834,7 @@ fn step() {
     if !done {
         return;
     }
-    if with_state(|st| st.going_in) == Some(true) && glow_step() {
+    if with_state(|st| st.going_in) == Some(true) && (glow_step() || edit_step()) {
         return;
     }
     // Arrived: no timer from now on. Gone: no window either.
@@ -807,10 +860,13 @@ fn draw_open(o: &mut Open, m: &mut ui::Model) -> windows::core::Result<()> {
     m.over = o.at.and_then(|(x, y)| ui::over(&o.items, x, y));
     let areas = compose(o, m, inside, u);
     // Nothing else lights up while a bar is in the hand of the person.
-    o.hover = match (o.at, &o.drag) {
-        (Some((x, y)), None) => ui::hit(&o.items, x, y),
+    o.hover = match (o.at, &o.drag, &o.lift) {
+        (Some((x, y)), None, None) => ui::hit(&o.items, x, y),
         _ => None,
     };
+    if o.glide.moving {
+        kraken_dock::pace::run(CONTROL.get(), WM_PACE);
+    }
     if let Some((composer, glass, blocks)) = &mut o.glass {
         while blocks.len() < areas.len() {
             blocks.push(glass.inner(composer)?);
@@ -828,11 +884,12 @@ fn draw_open(o: &mut Open, m: &mut ui::Model) -> windows::core::Result<()> {
         hover: o.hover,
         areas: &areas,
         light: o.glow.as_ref().and_then(|g| g.light(&o.items, &areas, u)),
+        ghost: o.lift.as_ref().and_then(|l| l.ghost.as_ref()),
     };
     paint::draw(
         &mut o.win,
         &o.ctx,
-        &o.layout,
+        (&o.layout, &o.kit),
         o.accent,
         o.glass.is_some(),
         &view,
@@ -849,6 +906,16 @@ fn compose(o: &mut Open, m: &mut ui::Model, inside: Rect, u: f32) -> Vec<Rect> {
         o.notes = main.notes;
         o.items = main.items;
         return main.areas;
+    }
+    if m.page == Page::Edit {
+        let board = edit::board(m, inside, u);
+        m.slide = m.slide.clamp(0.0, board.max);
+        (o.scroll_max, o.slide_max) = (0.0, board.max);
+        (o.notes, o.view) = (Rect::default(), board.view);
+        o.glide.step(&board, m.slide.round());
+        let (items, areas) = board.show(|g| o.glide.at(g), m.held);
+        o.items = items;
+        return areas;
     }
     let (items, max) = pages::items(m, inside.inset((ui::PAD * u).round()), u);
     m.scroll = m.scroll.clamp(0.0, max);
@@ -935,6 +1002,7 @@ fn open_window(
     };
     let built = (|| -> windows::core::Result<Open> {
         let ctx = gpu::context(gpu)?;
+        let kit = paint::Kit::new(&ctx, &layout)?;
         let win = WindowTarget::new(gpu, hwnd, w as u32, h as u32)?;
         let glass = composer.and_then(|c| {
             Glass::with(c, hwnd, kraken_dock::glass::CALM)
@@ -981,6 +1049,7 @@ fn open_window(
             hwnd,
             win,
             ctx,
+            kit,
             glass,
             layout,
             _mouse: MouseHook::new()?,
@@ -989,6 +1058,8 @@ fn open_window(
             hover: None,
             at: None,
             drag: None,
+            lift: None,
+            glide: Default::default(),
             tapped: None,
             tracking: false,
             sound,
@@ -1001,6 +1072,7 @@ fn open_window(
             scroll_max: 0.0,
             notes: Rect::default(),
             slide_max: 0.0,
+            view: Rect::default(),
             pointed: None,
             glow: None,
         };
@@ -1230,6 +1302,10 @@ fn wheel(delta: i16, y: f32) {
         if model.scroll == before.0 {
             model.slide = (model.slide + by).clamp(0.0, o.slide_max);
         }
+        if o.lift.is_some() {
+            // What is in the hand is now over something else.
+            kraken_dock::pace::run(st.control, WM_PACE);
+        }
         (model.scroll, model.slide) != before
     })
     .unwrap_or(false);
@@ -1273,7 +1349,14 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
                         let _ = TrackMouseEvent(&mut t);
                     }
                 }
-                if let Some(item) = o.drag.take() {
+                if let Some(l) = &mut o.lift {
+                    let (inside, u) = (o.layout.inside(), o.layout.u);
+                    if l.follow((x, y), u, || edit::board(model, inside, u)) {
+                        model.held = Some(l.grip);
+                        // Drawn with the next picture of the screen, however fast the mouse is.
+                        kraken_dock::pace::run(st.control, WM_PACE);
+                    }
+                } else if let Some(item) = o.drag.take() {
                     redraw |= act(o, model, &item, item.act, (x, y), &mut later);
                     o.drag = Some(item);
                 } else {
@@ -1290,6 +1373,11 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
                 redraw |= o.glow.take().is_some();
                 if let Some(i) = ui::hit(&o.items, x, y) {
                     let item = o.items[i].clone();
+                    if let Some(Act::Grab(grip, badge)) = item.act {
+                        // What it does is known when the button goes up, or the mouse goes away.
+                        o.lift = Some(edit::Lift::new(grip, badge, (x, y), &model.shape));
+                        unsafe { SetCapture(hwnd) };
+                    }
                     if item.act.is_some_and(Act::drags) {
                         o.drag = Some(item.clone());
                         unsafe { SetCapture(hwnd) };
@@ -1308,6 +1396,15 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
                 o.drag = None;
+                if let Some(l) = o.lift.take() {
+                    redraw = true;
+                    model.held = None;
+                    if l.ghost.is_some() {
+                        o.glide.let_go(&l);
+                    } else if msg == WM_LBUTTONUP {
+                        l.tap(&mut model.shape);
+                    }
+                }
                 // Even with no drag: the list may have changed and called it off half way.
                 if msg == WM_LBUTTONUP {
                     unsafe {
@@ -1447,6 +1544,15 @@ fn open_page(m: &mut ui::Model, page: Page) {
         };
         m.code.clear();
     }
+    if m.page == Page::Edit && page != Page::Edit {
+        let shape = m.shape.clone();
+        std::thread::spawn(move || {
+            if !shape.save() {
+                info!("central: não consegui guardar o arranjo do painel");
+            }
+        });
+    }
+    m.held = None;
     m.page = page;
     (m.scroll, m.slide) = (0.0, 0.0);
     (m.sel, m.sure, m.refused, m.hush) = (None, None, false, None);
@@ -1965,6 +2071,13 @@ fn act(
                 }
             }
         }
+        // The mouse deals with it: what it does depends on where it goes.
+        Act::Grab(..) => {}
+        Act::Resize(b) => m.shape.resize(b),
+        Act::HideBlock(b) => m.shape.hide_block(b),
+        Act::ShowBlock(b) => m.shape.show_block(b),
+        Act::EditReset if sure => m.shape = Shape::default(),
+        Act::EditReset => m.sure = Some(a),
         Act::OpenNote(g, n) => {
             if let Some(group) = m.notes.get(g)
                 && let Some(note) = group.notes.get(n)
@@ -2194,6 +2307,8 @@ static NO_NOTES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// anything on the screen.
 pub fn photo(file: &str, page: &str, height: i32, u: f32) -> windows::core::Result<()> {
     let mut m = sample();
+    // What is dragged, and over what.
+    let mut held = None;
     match page {
         "menu" => (m.sel, m.native) = (Some(1), true),
         "bluetooth" | "bluetooth-numero" | "bluetooth-falha" => {
@@ -2331,13 +2446,53 @@ pub fn photo(file: &str, page: &str, height: i32, u: f32) -> windows::core::Resu
                 drive(2, 'F', "Kingston", drives::How::Safe),
             ];
         }
+        "editar" => m.page = Page::Edit,
+        "editar-botao" | "editar-bloco" => {
+            m.page = Page::Edit;
+            use shape::{Block, Key};
+            held = Some(if page == "editar-botao" {
+                (ui::Grip::Key(Key::Wifi), ui::Grip::Key(Key::Awake))
+            } else {
+                (ui::Grip::Block(Block::Apps), ui::Grip::Block(Block::Sound))
+            });
+        }
+        "editar-escondidos" | "arranjado" => {
+            use shape::{Block, Key};
+            for k in [Key::Wifi, Key::Bluetooth, Key::Power, Key::Awake] {
+                m.shape.widen(k);
+            }
+            for k in [Key::Rate, Key::ScreenOff, Key::Cast] {
+                m.shape.hide(k);
+            }
+            m.shape.resize(Block::Screen);
+            m.shape.put(Key::Mic, Block::Screen, Some(Key::Dark));
+            m.shape.put_block(Block::Apps, Some(Block::Links));
+            m.shape.hide_block(Block::Sound);
+            if page != "arranjado" {
+                m.page = Page::Edit;
+            }
+        }
         _ => {}
     }
     let l = paint::Layout::new(u, (0, height));
     let inside = l.inside();
+    let lift = held.map(|(grip, to)| {
+        let from = edit::board(&m, inside, u).spot(grip);
+        let middle = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let mut l = edit::Lift::new(grip, false, middle(from), &m.shape);
+        let (x, y) = middle(edit::board(&m, inside, u).spot(to));
+        l.follow((x + 14.0 * u, y - 9.0 * u), u, || {
+            edit::board(&m, inside, u)
+        });
+        m.shape = edit::aim(&m, inside, u, &l);
+        m.held = Some(grip);
+        l
+    });
     let (items, areas) = if m.page == Page::Main {
         let main = ui::main_page(&m, inside, u);
         (main.items, main.areas)
+    } else if m.page == Page::Edit {
+        edit::board(&m, inside, u).show(|_| None, m.held)
     } else {
         let at = inside.inset((ui::PAD * u).round());
         (pages::items(&m, at, u).0, vec![inside])
@@ -2352,6 +2507,7 @@ pub fn photo(file: &str, page: &str, height: i32, u: f32) -> windows::core::Resu
         hover: None,
         areas: &areas,
         light,
+        ghost: lift.as_ref().and_then(|l| l.ghost.as_ref()),
     };
     let accent = kraken_dock::theme_for(&Config::load()).accent;
     let (w, h, px) = paint::photo(&Gpu::shared()?, &l, accent, &view)?;
@@ -2650,6 +2806,267 @@ mod tests {
         assert!(twice(&mut last));
         last = Instant::now().checked_sub(Duration::from_secs(6));
         assert!(!twice(&mut last));
+    }
+
+    /// A panel that is made but never shown, and the hand of a person on it.
+    struct Hand {
+        panel: HWND,
+        control: HWND,
+        frames: Vec<Duration>,
+    }
+
+    impl Hand {
+        fn new() -> Self {
+            register_class().unwrap();
+            let name = WideStr::new(CLASS);
+            let control = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    name.pcwstr(),
+                    None,
+                    WINDOW_STYLE(0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(HWND_MESSAGE),
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap();
+            CONTROL.set(control);
+            let mut model = ui::Model::new();
+            let composer = Composer::new().ok();
+            let open = open_window(
+                &Gpu::shared().unwrap(),
+                composer.as_ref(),
+                [0xd6, 0xbb, 0xa3],
+                control,
+                &mut model,
+            )
+            .unwrap();
+            let panel = open.hwnd;
+            STATE.with(|s| {
+                *s.borrow_mut() = Some(State {
+                    control,
+                    composer,
+                    config: Config::load(),
+                    open: Some(open),
+                    progress: 1.0,
+                    going_in: true,
+                    last: Instant::now(),
+                    keyboard_hook: None,
+                    // Made up things, and not those of this PC.
+                    model: sample(),
+                })
+            });
+            repaint();
+            Hand {
+                panel,
+                control,
+                frames: Vec::new(),
+            }
+        }
+
+        fn see<R>(&self, f: impl FnOnce(&Open, &ui::Model) -> R) -> R {
+            with_state(|st| f(st.open.as_ref().unwrap(), &st.model)).unwrap()
+        }
+
+        fn find(&self, act: Act) -> (f32, f32) {
+            self.see(|o, _| {
+                let i = o.items.iter().find(|i| i.act == Some(act));
+                let r = i.unwrap_or_else(|| panic!("não achei {act:?}")).rect;
+                (r.x + r.w / 2.0, r.y + r.h / 2.0)
+            })
+        }
+
+        fn tell(&self, msg: u32, (x, y): (f32, f32)) {
+            mouse(
+                self.panel,
+                msg,
+                LPARAM(((y as isize) << 16) | x as isize & 0xffff),
+            );
+        }
+
+        /// Draws while the panel asks for it.
+        fn wait(&mut self) {
+            let mut quiet = Instant::now();
+            let begin = quiet;
+            while quiet.elapsed() < Duration::from_millis(80) {
+                assert!(begin.elapsed() < Duration::from_secs(5), "não sossega");
+                let mut msg = MSG::default();
+                let c = Some(self.control);
+                if unsafe { PeekMessageW(&mut msg, c, WM_PACE, WM_PACE, PM_REMOVE) }.as_bool() {
+                    quiet = Instant::now();
+                    unsafe { DispatchMessageW(&msg) };
+                    self.frames.push(quiet.elapsed());
+                } else {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+
+        fn click(&mut self, act: Act) {
+            let at = self.find(act);
+            self.tell(WM_MOUSEMOVE, at);
+            self.tell(WM_LBUTTONDOWN, at);
+            self.tell(WM_LBUTTONUP, at);
+            self.wait();
+        }
+
+        fn drag(&mut self, what: ui::Grip, to: (f32, f32)) {
+            let from = self.find(Act::Grab(what, false));
+            self.tell(WM_LBUTTONDOWN, from);
+            for i in 1..=30 {
+                let t = i as f32 / 30.0;
+                let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                self.tell(WM_MOUSEMOVE, at);
+                if i % 3 == 0 {
+                    self.wait();
+                }
+            }
+            assert_eq!(self.see(|_, m| m.held), Some(what));
+            self.tell(WM_LBUTTONUP, to);
+            assert_eq!(self.see(|_, m| m.held), None);
+            self.wait();
+        }
+    }
+
+    #[test]
+    #[ignore = "abre um painel de verdade, sem mostrar: precisa da placa de vídeo e de rodar só"]
+    fn the_mouse_arranges_the_panel() {
+        use shape::{Block, Key};
+        use ui::Grip;
+        let dir = std::env::temp_dir().join(format!("kraken-arranjo-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("kraken")).unwrap();
+        unsafe { std::env::set_var("LOCALAPPDATA", &dir) };
+        let mut h = Hand::new();
+        h.click(Act::Open(Page::Edit));
+        assert_eq!(h.see(|_, m| m.page), Page::Edit);
+
+        let wifi = Act::Grab(Grip::Key(Key::Wifi), false);
+        let wide = |h: &Hand| h.see(|_, m| m.shape.piece(Block::Links).unwrap().keys[0].wide);
+        h.click(wifi);
+        assert!(wide(&h), "um toque alarga");
+        let to = h.find(Act::Grab(Grip::Key(Key::Awake), false));
+        h.drag(Grip::Key(Key::Wifi), to);
+        let place = |h: &Hand, k| h.see(|_, m| m.shape.place_of(k));
+        assert_eq!(place(&h, Key::Wifi), Some(Block::Pc));
+        let drawing = std::mem::take(&mut h.frames);
+
+        h.click(Act::Grab(Grip::Key(Key::Rate), true));
+        assert_eq!(place(&h, Key::Rate), None);
+        h.click(Act::Grab(Grip::Key(Key::Rate), false));
+        assert_eq!(place(&h, Key::Rate), Some(Block::Screen));
+        h.click(Act::Resize(Block::Screen));
+        // On a short screen it is out of sight: the wheel goes to it, and with it in the hand the
+        // page goes back up by itself.
+        wheel(-1200, 0.0);
+        h.wait();
+        let top = h.see(|o, _| (o.view.x + o.view.w / 2.0, o.view.y + 4.0));
+        h.drag(Grip::Block(Block::Apps), top);
+        assert_eq!(h.see(|_, m| m.slide), 0.0);
+        assert_eq!(h.see(|_, m| m.shape.pieces[0].block), Block::Apps);
+        h.click(Act::HideBlock(Block::Sound));
+        h.click(Act::ShowBlock(Block::Sound));
+        h.click(Act::HideBlock(Block::Bars));
+        let mine = h.see(|_, m| m.shape.clone());
+        h.click(Act::Back);
+        assert_eq!(h.see(|_, m| m.page), Page::Main);
+        assert!(h.see(|o, _| !o.items.iter().any(|i| i.act == Some(Act::Volume))));
+        // The bars are hidden: the top bar opens the page of the sound, and the rest still blinks.
+        with_state(|st| blink(st, Place::Volume));
+        assert_eq!(h.see(|_, m| m.page), Page::Sound);
+        with_state(|st| blink(st, Place::Battery));
+        h.wait();
+        assert_eq!(h.see(|o, m| (m.page, o.glow.is_none())), (Page::Main, true));
+        // It was written by another thread.
+        let mut kept = Shape::default();
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(20));
+            kept = Shape::load();
+            if kept == mine {
+                break;
+            }
+        }
+        assert_eq!(kept, mine);
+
+        h.click(Act::Open(Page::Edit));
+        h.click(Act::EditReset);
+        assert_eq!(
+            h.see(|_, m| m.shape.clone()),
+            mine,
+            "a primeira vez só pergunta"
+        );
+        h.click(Act::EditReset);
+        assert_eq!(h.see(|_, m| m.shape.clone()), Shape::default());
+
+        // Closed with something in the hand, as with Esc: nothing stays in the air.
+        let from = h.find(Act::Grab(Grip::Key(Key::Mic), false));
+        h.tell(WM_LBUTTONDOWN, from);
+        h.tell(WM_MOUSEMOVE, (from.0 - 200.0, from.1));
+        assert!(h.see(|o, m| o.lift.is_some() && m.held.is_some()));
+        hide();
+        let open = with_state(|st| {
+            let o = st.open.as_ref()?;
+            Some(o.lift.is_some() || st.model.held.is_some())
+        });
+        assert_eq!(open.flatten(), Some(false));
+
+        let mut times = drawing;
+        times.sort();
+        let all: Duration = times.iter().sum();
+        println!(
+            "{} quadros: {:?} em média, {:?} o pior",
+            times.len(),
+            all / times.len() as u32,
+            times.last().unwrap()
+        );
+        let open = with_state(|st| st.open.take()).flatten();
+        end(open.unwrap());
+        STATE.with(|s| s.borrow_mut().take());
+        Gpu::forget();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Memory that only this program uses, in KB.
+    fn memory() -> usize {
+        use windows::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let mut m = PROCESS_MEMORY_COUNTERS_EX2::default();
+        m.cb = size_of_val(&m) as u32;
+        unsafe {
+            let _ = K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut m).cast(), m.cb);
+        }
+        m.PrivateWorkingSetSize / 1024
+    }
+
+    #[test]
+    #[ignore = "mede a memória: abre 100 painéis, sem mostrar, e tem de rodar só"]
+    fn opening_many_times_keeps_the_memory() {
+        for i in 1..=100 {
+            let at = Instant::now();
+            let h = Hand::new();
+            let took = at.elapsed();
+            h.see(|o, _| assert!(!o.items.is_empty()));
+            let open = with_state(|st| st.open.take()).flatten();
+            end(open.unwrap());
+            let st = STATE.with(|s| s.borrow_mut().take());
+            unsafe {
+                let _ = DestroyWindow(st.unwrap().control);
+            }
+            // What counts is what stays after the card had time to let go.
+            if matches!(i, 20 | 60 | 100) {
+                let soon = memory();
+                std::thread::sleep(Duration::from_secs(6));
+                Gpu::rest();
+                println!("{i}: {soon} KB, depois {} KB, abriu em {took:?}", memory());
+            }
+        }
     }
 
     #[test]
