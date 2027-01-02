@@ -2,6 +2,12 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.15.1 (2027-01-01)
+
+### Corrigido
+- Sempre e Desfazer ficam no mesmo lugar, e um clique duplo num fazia também o outro. Agora só o primeiro clique vale.
+- Silenciar por 1 hora tarde da noite diz "até 00:30", e não mais "até amanhã às 00:30".
+
 ## 0.15.0 (2027-01-01)
 
 ### Novo

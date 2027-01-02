@@ -1919,6 +1919,9 @@ fn act(
             let id = m.notes.get(g).map(|g| g.aumid.clone());
             m.hush = id.filter(|id| m.hush.as_ref() != Some(id));
         }
+        // "Sempre" and "Desfazer" are at the same place: the second half of a double click would
+        // take back what the first one did.
+        Act::HushFor(..) | Act::Unhush(_) if twice(&mut m.hushed) => {}
         Act::HushFor(g, i) => {
             if let Some(g) = m.notes.get(g) {
                 let until = Until::after(ui::HUSH[i.min(2)].1);
@@ -2626,9 +2629,28 @@ pub fn read_picture(file: &str) -> windows::core::Result<Option<String>> {
     Ok(reader::read(w, h, &px))
 }
 
+/// Whether this click came right after the last one, as in a double click.
+fn twice(last: &mut Option<Instant>) -> bool {
+    let apart = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+    let again = last.is_some_and(|t| t.elapsed() < apart);
+    if !again {
+        *last = Some(Instant::now());
+    }
+    again
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_double_click_silences_only_once() {
+        let mut last = None;
+        assert!(!twice(&mut last));
+        assert!(twice(&mut last));
+        last = Instant::now().checked_sub(Duration::from_secs(6));
+        assert!(!twice(&mut last));
+    }
 
     #[test]
     fn the_slide_goes_from_nothing_to_all_without_going_back() {

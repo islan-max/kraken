@@ -3,6 +3,7 @@
 //! one for each subject (the plan central-plano4, idea 3); measures are at 100%.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use kraken_core::quiet::{Quiet, Shower, Span, Until};
 
@@ -346,6 +347,8 @@ pub struct Model {
     pub shower: Shower,
     /// The app (as Windows knows it) whose line of silence is open.
     pub hush: Option<String>,
+    /// When an app was last silenced or brought back in that line.
+    pub hushed: Option<Instant>,
     /// The notifications of which app are under the mouse.
     pub over: Option<usize>,
     /// How far the list of the notifications, or the page, is scrolled, in pixels.
@@ -411,6 +414,7 @@ impl Model {
             quiet: Quiet::default(),
             shower: Shower::Nobody,
             hush: None,
+            hushed: None,
             over: None,
             scroll: 0.0,
             slide: 0.0,

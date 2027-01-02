@@ -80,9 +80,14 @@ impl Until {
         match self.end(now) {
             None => "sempre".into(),
             Some((1, 0, 0)) => "hoje".into(),
-            Some((0, h, m)) => format!("até {h:02}:{m:02}"),
+            Some((day, h, m)) if day == 0 || self.near(now) => format!("até {h:02}:{m:02}"),
             Some((_, h, m)) => format!("até amanhã às {h:02}:{m:02}"),
         }
+    }
+
+    /// Just past midnight is still the same night: the time alone says it.
+    fn near(self, now: Now) -> bool {
+        matches!(self, Until::Time(t) if t.saturating_sub(now.unix) < 6 * 60 * 60)
     }
 
     /// The hour and the minute when it ends.
@@ -321,7 +326,7 @@ mod tests {
         let said = |span, now| Until::from(span, now).said(now);
         let night = at(23, 30);
         assert_eq!(said(Span::Hour, at(14, 40)), "até 15:40");
-        assert_eq!(said(Span::Hour, night), "até amanhã às 00:30");
+        assert_eq!(said(Span::Hour, night), "até 00:30");
         assert_eq!(said(Span::Today, at(14, 40)), "hoje");
         assert_eq!(said(Span::Today, night), "hoje");
         assert_eq!(said(Span::Morning, night), "até amanhã às 08:00");
