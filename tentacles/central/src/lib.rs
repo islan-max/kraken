@@ -37,6 +37,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use join::{Joined, Lock};
 use kraken_core::config::Config;
+use kraken_core::quiet::{self, Shower, Until};
 use kraken_core::win::WideStr;
 use kraken_core::{Tentacle, info};
 use kraken_dock::glass::{Composer, Glass, Inner};
@@ -49,7 +50,7 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromRect,
     MonitorFromWindow,
 };
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::DataExchange::AddClipboardFormatListener;
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -803,6 +804,7 @@ fn step() {
 fn draw_open(o: &mut Open, m: &mut ui::Model) -> windows::core::Result<()> {
     let u = o.layout.u;
     let inside = o.layout.inside();
+    m.over = o.at.and_then(|(x, y)| ui::over(&o.items, x, y));
     let areas = compose(o, m, inside, u);
     // Nothing else lights up while a bar is in the hand of the person.
     o.hover = match (o.at, &o.drag) {
@@ -958,6 +960,7 @@ fn open_window(
             follow_recording(hwnd, model);
         }
         model.notes.clear();
+        (model.quiet, model.shower) = (quiet::get(), quiet::shower());
         model.prefs = apps::Prefs::load();
         model.dark = looks::dark();
         model.night = looks::night();
@@ -1192,6 +1195,7 @@ fn told(msg: u32) {
                         found
                     };
                     model.hide = notify::screen_shared();
+                    (model.quiet, model.shower) = (quiet::get(), quiet::shower());
                 }
             }
             _ => {
@@ -1278,6 +1282,7 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
                         o.hover = h;
                         redraw = true;
                     }
+                    redraw |= ui::over(&o.items, x, y) != model.over;
                 }
             }
             WM_LBUTTONDOWN => {
@@ -1313,9 +1318,7 @@ fn mouse(hwnd: HWND, msg: u32, lp: LPARAM) {
             _ => {
                 o.tracking = false;
                 o.at = None;
-                if o.hover.take().is_some() {
-                    redraw = true;
-                }
+                redraw |= o.hover.take().is_some() || model.over.is_some();
             }
         }
     });
@@ -1446,7 +1449,7 @@ fn open_page(m: &mut ui::Model, page: Page) {
     }
     m.page = page;
     (m.scroll, m.slide) = (0.0, 0.0);
-    (m.sel, m.sure, m.refused) = (None, None, false);
+    (m.sel, m.sure, m.refused, m.hush) = (None, None, false, None);
     (m.ask, m.route, m.read, m.starts) = (None, None, None, None);
     m.clips.clear();
     if m.near != Default::default() {
@@ -1912,6 +1915,42 @@ fn act(
                 o.notify.remove(group.notes.iter().map(|n| n.id).collect());
             }
         }
+        Act::Hush(g) => {
+            let id = m.notes.get(g).map(|g| g.aumid.clone());
+            m.hush = id.filter(|id| m.hush.as_ref() != Some(id));
+        }
+        Act::HushFor(g, i) => {
+            if let Some(g) = m.notes.get(g) {
+                let until = Until::after(ui::HUSH[i.min(2)].1);
+                quiet::set_app(&g.aumid, &g.app, Some(until));
+            }
+            m.quiet = quiet::get();
+        }
+        Act::Unhush(g) => {
+            if let Some(g) = m.notes.get(g) {
+                quiet::set_app(&g.aumid, &g.app, None);
+            }
+            m.quiet = quiet::get();
+        }
+        Act::Heard(i) => {
+            if let Some(a) = m.quiet.apps.get(i) {
+                quiet::set_app(&a.id, &a.name, None);
+            }
+            m.quiet = quiet::get();
+        }
+        Act::Quiet if m.still() => {
+            quiet::wake();
+            m.quiet = quiet::get();
+            m.shower = Shower::Kraken;
+        }
+        Act::Quiet => {
+            quiet::set_all(Some(Until::after(ui::QUIET[0].1)));
+            m.quiet = quiet::get();
+        }
+        Act::QuietFor(i) => {
+            quiet::set_all(Some(Until::after(ui::QUIET[i.min(2)].1)));
+            m.quiet = quiet::get();
+        }
         Act::Remove(g, n) => {
             if let Some(group) = m.notes.get_mut(g)
                 && n < group.notes.len()
@@ -2186,6 +2225,32 @@ pub fn photo(file: &str, page: &str, height: i32, u: f32) -> windows::core::Resu
             (m.apps, m.notes) = (Vec::new(), Vec::new());
             m.mix.apps.clear();
         }
+        "setinha" => m.over = Some(0),
+        "silenciar" => (m.over, m.hush) = (Some(0), Some("WhatsApp Beta".into())),
+        "silenciado" => {
+            (m.over, m.hush) = (Some(0), Some("WhatsApp Beta".into()));
+            m.quiet = quiet::Quiet {
+                all: None,
+                apps: ["WhatsApp Beta", "Steam"]
+                    .map(|n| quiet::App {
+                        id: n.into(),
+                        name: n.into(),
+                        until: Until::after(ui::HUSH[if n == "Steam" { 2 } else { 0 }].1),
+                    })
+                    .into(),
+            };
+        }
+        "perturbe" | "perturbe-hora" => {
+            let i = if page == "perturbe" { 2 } else { 1 };
+            m.page = Page::Quiet;
+            m.quiet.all = Some(Until::after(ui::QUIET[i].1));
+            m.quiet.apps = vec![quiet::App {
+                id: "1".into(),
+                name: "WhatsApp Beta".into(),
+                until: Until::after(ui::HUSH[0].1),
+            }];
+        }
+        "principal-perturbe" => m.quiet.all = Some(Until::after(ui::QUIET[1].1)),
         "som" => m.page = Page::Sound,
         "mic" => m.page = Page::Mic,
         "apps" => m.page = Page::Apps,
@@ -2308,6 +2373,10 @@ pub fn photo(file: &str, page: &str, height: i32, u: f32) -> windows::core::Resu
 
 /// A panel full of made up things.
 fn sample() -> ui::Model {
+    // For the icons and the pictures, whoever calls it.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
     let mut m = ui::Model::new();
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let programs = [
@@ -2344,6 +2413,7 @@ fn sample() -> ui::Model {
         });
     }
     m.mix.routes = true;
+    m.shower = Shower::Kraken;
     for (name, signal, lock, connected, saved) in [
         ("Casa", 90, Lock::Wpa2, true, true),
         ("Casa 5G", 80, Lock::Wpa3, false, true),
@@ -2428,7 +2498,7 @@ fn sample() -> ui::Model {
     ] {
         let a = &m.apps[i];
         m.notes.push(notify::Group {
-            aumid: String::new(),
+            aumid: a.name.clone(),
             app: a.name.clone(),
             colour,
             icon: a.icon.clone(),

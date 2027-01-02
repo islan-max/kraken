@@ -899,7 +899,7 @@ fn item_draw(
                     );
                 }
             }
-            Look::Cross => {
+            Look::Cross | Look::Tiny(_) => {
                 if hot {
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
@@ -914,7 +914,11 @@ fn item_draw(
                     );
                 }
                 let faint = solid(ctx, INK, 0.6)?;
-                glyph(ctx, f, '\u{E711}', r, true, &faint);
+                let c = match &item.look {
+                    Look::Tiny(c) => *c,
+                    _ => '\u{E711}',
+                };
+                glyph(ctx, f, c, r, true, &faint);
             }
             Look::Empty(s) => {
                 text(ctx, s, &f.small_center, r, &dim);

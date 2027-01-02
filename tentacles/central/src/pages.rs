@@ -1,6 +1,8 @@
 //! The pages behind the main one: one subject each, from top to bottom, with a way back. A page
 //! longer than the panel scrolls under its title.
 
+use kraken_core::quiet::Until;
+
 use crate::cast;
 use crate::clip::What;
 use crate::join::Lock;
@@ -9,8 +11,8 @@ use crate::net::Bt;
 use crate::pair::{self, Pairing};
 use crate::record;
 use crate::ui::{
-    AWAKE, Act, Ask, EYE, EYE_OFF, GAP, HEADER_H, Item, Look, MIC, Model, OFF, Page, ROW_H, Rect,
-    SLIDER_H, SUN, Step, menu_of, sound_row,
+    AWAKE, Act, Ask, BELL_OFF, EYE, EYE_OFF, GAP, HEADER_H, Item, Look, MIC, Model, OFF, Page,
+    QUIET, ROW_H, Rect, SLIDER_H, SUN, Step, menu_of, sentence, sound_row,
 };
 
 /// A picture that was copied.
@@ -112,6 +114,7 @@ pub fn items(m: &Model, at: Rect, u: f32) -> (Vec<Item>, f32) {
         Page::Apps => apps(m, at, u),
         Page::Startup => startup(m, at, u),
         Page::Clip => clip(m, at, u),
+        Page::Quiet => quiet(m, at, u),
     };
     let max = (s.y - at.y - at.h).max(0.0);
     let up = m.scroll.clamp(0.0, max).round();
@@ -165,6 +168,44 @@ fn awake(m: &Model, at: Rect, u: f32) -> Sheet {
     for (i, label) in AWAKE.iter().enumerate() {
         s.choice(*label, Some(Act::AwakeFor(i)), m.awake.choice == i);
     }
+    s
+}
+
+fn quiet(m: &Model, at: Rect, u: f32) -> Sheet {
+    let mut s = Sheet::new(at, u, "Não perturbe");
+    let on = m.still();
+    let sub = match m.quiet.all {
+        Some(t @ Until::Time(_)) => sentence(&t.words()),
+        None if on => "Ligado pelo Windows".into(),
+        _ => "Nada aparece nem toca".into(),
+    };
+    s.switch("Não perturbe", &sub, Act::Quiet, on);
+    s.note("Por quanto tempo");
+    for (i, (label, _)) in QUIET.iter().enumerate() {
+        s.choice(*label, Some(Act::QuietFor(i)), m.span() == Some(i));
+    }
+    s.space(10.0);
+    s.note("Apps silenciados");
+    for (i, a) in m.quiet.apps.iter().enumerate() {
+        let r = s.take(ROW_H);
+        let look = Look::Line {
+            glyph: BELL_OFF,
+            name: a.name.clone(),
+            sub: sentence(&a.until.words()),
+        };
+        s.out.push(Item::new(r, None, look));
+        let (w, h) = (90.0 * u, 30.0 * u);
+        let y = (r.y + (r.h - h) / 2.0).round();
+        let r = Rect::new(r.x + r.w - w - 4.0 * u, y, w, h);
+        let look = Look::Pill("Desfazer".into());
+        s.out.push(Item::new(r, Some(Act::Heard(i)), look));
+    }
+    if m.quiet.apps.is_empty() {
+        s.choice("Nenhum app", None, false);
+    }
+    s.space(6.0);
+    s.note("Para silenciar um app, passe o mouse nas notificações dele");
+    s.note("O que chega em silêncio fica guardado aqui na Central");
     s
 }
 
@@ -718,7 +759,7 @@ mod tests {
     use crate::clip::Clip;
     use crate::net::Net;
 
-    const ALL: [Page; 15] = [
+    const ALL: [Page; 16] = [
         Page::Mic,
         Page::Power,
         Page::Awake,
@@ -734,6 +775,7 @@ mod tests {
         Page::Apps,
         Page::Startup,
         Page::Clip,
+        Page::Quiet,
     ];
 
     fn clips(n: usize) -> Vec<Clip> {

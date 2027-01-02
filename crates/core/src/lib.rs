@@ -3,6 +3,7 @@
 pub mod config;
 pub mod log;
 pub mod names;
+pub mod quiet;
 pub mod win;
 
 /// Version of kraken as a whole.

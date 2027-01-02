@@ -4,14 +4,18 @@ Aqui fica a versão do sistema inteiro. Cada tentáculo tem a própria versão e
 
 | Parte | Versão | Histórico |
 | --- | --- | --- |
-| Central | 0.14.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
-| Ilha | 0.6.0 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
+| Central | 0.15.0 | [tentacles/central/CHANGELOG.md](tentacles/central/CHANGELOG.md) |
+| Ilha | 0.6.1 | [tentacles/island/CHANGELOG.md](tentacles/island/CHANGELOG.md) |
 | Launchpad | 1.0.0 | [tentacles/launchpad/CHANGELOG.md](tentacles/launchpad/CHANGELOG.md) |
 | Barra de cima | 0.10.0 | [tentacles/topbar/CHANGELOG.md](tentacles/topbar/CHANGELOG.md) |
 | Barra de tarefas | 1.6.14 | [tentacles/dock/CHANGELOG.md](tentacles/dock/CHANGELOG.md) |
 | Painel | 0.5.1 | [crates/panel/CHANGELOG.md](crates/panel/CHANGELOG.md) |
 | Vigia | 0.1.0 | [crates/watcher/CHANGELOG.md](crates/watcher/CHANGELOG.md) |
 | Gravador | 0.1.0 | [crates/recorder/CHANGELOG.md](crates/recorder/CHANGELOG.md) |
+
+## 0.39.0-alpha (2027-01-01)
+- Central 0.15.0: silenciar um app pela setinha das notificações dele, não perturbe com tempo e uma queda rara corrigida na lista dos apps ao fundo.
+- Ilha 0.6.1: não mostra nem toca o que está silenciado na Central.
 
 ## 0.38.0-alpha (2026-12-29)
 - Barra de cima 0.10.0: o clique em rede, Bluetooth, som, tela e bateria abre a Central, e não mais uma página do Windows.

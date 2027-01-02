@@ -2,6 +2,12 @@
 
 A ilha tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.6.1 (2027-01-01)
+
+### Mudado
+- As notificações de um app silenciado na Central, e todas elas no não perturbe, não aparecem na ilha nem tocam. Continuam guardadas na Central.
+- Ligar o silêncio do Kraken com os balões do Windows de volta faz a ilha assumir as notificações de novo.
+
 ## 0.6.0 (2026-12-17)
 
 ### Novo

@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use kraken_core::quiet::{Quiet, Shower, Span, Until};
+
 use crate::apps::{App, Prefs};
 use crate::bright::Screen;
 use crate::cast;
@@ -66,6 +68,8 @@ pub enum Page {
     /// The apps that open with Windows.
     Startup,
     Clip,
+    /// No notification for a while, and the apps that are quiet.
+    Quiet,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -155,6 +159,15 @@ pub enum Act {
     Route(usize),
     RouteTo(usize),
     ClearGroup(usize),
+    /// The notifications of one app: the line that asks for how long it stays quiet, one of
+    /// [`HUSH`], and letting it in again.
+    Hush(usize),
+    HushFor(usize, usize),
+    Unhush(usize),
+    /// Every notification: on or off, one of [`QUIET`], and one of the quiet apps let in again.
+    Quiet,
+    QuietFor(usize),
+    Heard(usize),
     /// Group, then note.
     Remove(usize, usize),
     OpenNote(usize, usize),
@@ -174,6 +187,18 @@ impl Act {
 pub const AWAKE: [&str; 4] = ["Até eu desligar", "30 minutos", "1 hora", "3 horas"];
 /// In how long the PC shuts down or sleeps.
 pub const OFF: [&str; 3] = ["30 minutos", "1 hora", "2 horas"];
+/// For how long one app stays quiet.
+pub const HUSH: [(&str, Span); 3] = [
+    ("1 hora", Span::Hour),
+    ("Hoje", Span::Today),
+    ("Sempre", Span::Always),
+];
+/// And for how long all of them do. The first is what the round button does.
+pub const QUIET: [(&str, Span); 3] = [
+    ("Até eu desligar", Span::Always),
+    ("1 hora", Span::Hour),
+    ("Até as 8h da manhã", Span::Morning),
+];
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Rect {
@@ -316,6 +341,13 @@ pub struct Model {
     /// What Windows keeps, by app, and whether someone is seeing the screen (then no text).
     pub notes: Vec<Group>,
     pub hide: bool,
+    /// Who is quiet, and who takes care of the notifications.
+    pub quiet: Quiet,
+    pub shower: Shower,
+    /// The app (as Windows knows it) whose line of silence is open.
+    pub hush: Option<String>,
+    /// The notifications of which app are under the mouse.
+    pub over: Option<usize>,
     /// How far the list of the notifications, or the page, is scrolled, in pixels.
     pub scroll: f32,
     /// How far the whole main page is scrolled.
@@ -376,6 +408,10 @@ impl Model {
             off: None,
             notes: Vec::new(),
             hide: false,
+            quiet: Quiet::default(),
+            shower: Shower::Nobody,
+            hush: None,
+            over: None,
             scroll: 0.0,
             slide: 0.0,
             apps: Vec::new(),
@@ -411,6 +447,21 @@ impl Model {
             Page::Cast => matches!(self.cast.trying, Some((_, cast::Step::Code))),
             _ => false,
         }
+    }
+
+    /// No notification is shown, because of the person or of Windows.
+    pub fn still(&self) -> bool {
+        self.quiet.all.is_some() || self.shower == Shower::Nothing
+    }
+
+    /// The one of [`QUIET`] that is on.
+    pub fn span(&self) -> Option<usize> {
+        let morning = |t: Until| t.clock() == Some((8, 0));
+        self.quiet.all.map(|t| match t {
+            Until::Always => 0,
+            t if morning(t) => 2,
+            _ => 1,
+        })
     }
 
     /// The app with sound that is this app of the background.
@@ -529,6 +580,8 @@ pub enum Look {
     },
     /// The small cross that takes away one notification or all of an app.
     Cross,
+    /// A small picture that works like it.
+    Tiny(char),
     /// Said in the middle of the list.
     Empty(&'static str),
 }
@@ -588,6 +641,9 @@ pub const EYE: char = '\u{E7B3}';
 pub const EYE_OFF: char = '\u{ED1A}';
 pub const PIN: char = '\u{E718}';
 pub const PINNED: char = '\u{E840}';
+pub const BELL_OFF: char = '\u{E7ED}';
+const DOWN: char = '\u{E70D}';
+const UP: char = '\u{E70E}';
 
 /// One round button of a block.
 struct Cell {
@@ -622,7 +678,23 @@ fn link_cells(m: &Model) -> Vec<Cell> {
     let page = Page::Cast;
     let on = m.cast.on.is_some();
     c.push(cell(CAST, "TV sem fio", on, Act::Open(page), Some(page)));
+    if m.shower != Shower::Nobody {
+        let text = match m.quiet.all.and_then(Until::clock) {
+            Some((h, m)) => format!("Até {h:02}:{m:02}"),
+            None => "Não perturbe".into(),
+        };
+        let on = m.still();
+        c.push(cell(BELL_OFF, &text, on, Act::Quiet, Some(Page::Quiet)));
+    }
     c
+}
+
+/// With a capital letter, to begin a line.
+pub fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| {
+        f.to_uppercase().collect::<String>() + c.as_str()
+    })
 }
 
 fn screen_cells(m: &Model) -> Vec<Cell> {
@@ -1111,6 +1183,32 @@ const BLOCK_GAP: f32 = 8.0;
 const CROSS: f32 = 28.0;
 const NOTE_TITLE_ONLY_H: f32 = 12.0 + 20.0;
 const GROUP_H: f32 = 30.0;
+/// The line that asks for how long an app stays quiet.
+const HUSH_H: f32 = 40.0;
+
+/// The notifications of which app are under the point.
+pub fn over(items: &[Item], x: f32, y: f32) -> Option<usize> {
+    items
+        .iter()
+        .filter(|i| matches!(i.look, Look::Block(_)))
+        .position(|i| i.rect.contains(x, y) && i.clip.is_none_or(|c| c.contains(x, y)))
+}
+
+/// What is said of an app in that line, and its buttons.
+fn hush_line(m: &Model, g: usize) -> (String, Vec<(String, Act)>) {
+    match m.quiet.app(&m.notes[g].aumid) {
+        Some(a) => (
+            format!("Silenciado {}", a.until.words()),
+            vec![("Desfazer".into(), Act::Unhush(g))],
+        ),
+        None => (
+            "Silenciar".into(),
+            (0..HUSH.len())
+                .map(|i| (HUSH[i].0.into(), Act::HushFor(g, i)))
+                .collect(),
+        ),
+    }
+}
 
 /// The items of the notifications, inside the area `at` of the panel, scrolled by `m.scroll`.
 /// Also how far it can be scrolled.
@@ -1140,13 +1238,17 @@ pub fn note_items(m: &Model, at: Rect, u: f32) -> (Vec<Item>, f32) {
         let start = y;
         let mut rows = Vec::new();
         y += (GROUP_H + 6.0) * u;
+        let asks = m.shower != Shower::Nobody && m.hush.as_ref() == Some(&group.aumid);
+        if asks {
+            y += HUSH_H * u;
+        }
         for (n, note) in group.notes.iter().enumerate() {
             let h = (NOTE_TITLE_ONLY_H + 17.0 * lines_of(&text_of(m, note), room / u)) * u;
             rows.push((g, n, y, h));
             y += h;
         }
         y += 4.0 * u;
-        layout.push((g, start, y - start, rows));
+        layout.push((g, start, y - start, rows, asks));
         y += BLOCK_GAP * u;
     }
     let content = (y - BLOCK_GAP * u).max(0.0);
@@ -1157,7 +1259,7 @@ pub fn note_items(m: &Model, at: Rect, u: f32) -> (Vec<Item>, f32) {
         item.clip = Some(list);
         out.push(item);
     };
-    for (g, start, height, rows) in layout {
+    for (g, start, height, rows, asks) in layout {
         let group = &m.notes[g];
         let block = Rect::new(list.x, top + start, list.w, height);
         add(block, None, Look::Block(group.colour));
@@ -1183,6 +1285,38 @@ pub fn note_items(m: &Model, at: Rect, u: f32) -> (Vec<Item>, f32) {
             Some(Act::ClearGroup(g)),
             Look::Cross,
         );
+        // The arrow comes with the mouse; who is quiet says it all the time.
+        let quiet = m.quiet.app(&group.aumid).is_some();
+        if m.shower != Shower::Nobody && (quiet || asks || m.over == Some(g)) {
+            let look = match (quiet, asks) {
+                (true, false) => BELL_OFF,
+                (_, true) => UP,
+                _ => DOWN,
+            };
+            let r = Rect::new(
+                block.x + block.w - (56.0 + CROSS) * u,
+                block.y + 4.0 * u,
+                CROSS * u,
+                CROSS * u,
+            );
+            add(r, Some(Act::Hush(g)), Look::Tiny(look));
+        }
+        if asks {
+            let (text, buttons) = hush_line(m, g);
+            let (w, gap) = (76.0 * u, 6.0 * u);
+            let y = block.y + (GROUP_H + 8.0) * u;
+            let mut x = block.x + block.w - 10.0 * u - buttons.len() as f32 * (w + gap) + gap;
+            let left = block.x + 10.0 * u;
+            add(
+                Rect::new(left, y, x - left - gap, 30.0 * u),
+                None,
+                Look::Note(text),
+            );
+            for (text, act) in buttons {
+                add(Rect::new(x, y, w, 30.0 * u), Some(act), Look::Pill(text));
+                x += w + gap;
+            }
+        }
         for (g, n, ry, rh) in rows {
             let note = &group.notes[n];
             let row = Rect::new(block.x + 10.0 * u, top + ry, block.w - 20.0 * u, rh);
@@ -1499,6 +1633,73 @@ mod tests {
             .rfind(|i| matches!(i.look, Look::Block(_)))
             .unwrap();
         assert!(last.rect.y + last.rect.h <= at.y + at.h);
+    }
+
+    fn acts(items: &[Item]) -> Vec<Act> {
+        items.iter().filter_map(|i| i.act).collect()
+    }
+
+    #[test]
+    fn the_arrow_comes_with_the_mouse_and_opens_the_line_of_silence() {
+        let at = Rect::new(0.0, 0.0, 412.0, 700.0);
+        let mut m = Model::new();
+        m.notes = vec![group("A", 2), group("B", 1)];
+        m.shower = Shower::Kraken;
+        let (items, _) = note_items(&m, at, 1.0);
+        assert!(!acts(&items).iter().any(|a| matches!(a, Act::Hush(_))));
+        // The mouse over the second app.
+        let b = items.iter().filter(|i| matches!(i.look, Look::Block(_)));
+        let b = b.clone().nth(1).unwrap().rect;
+        m.over = over(&items, b.x + 30.0, b.y + 50.0);
+        assert_eq!(m.over, Some(1));
+        let (items, _) = note_items(&m, at, 1.0);
+        assert!(acts(&items).contains(&Act::Hush(1)) && !acts(&items).contains(&Act::Hush(0)));
+        // Open, each of its buttons answers where it is drawn, and over no message.
+        m.hush = Some("B".into());
+        let (items, _) = note_items(&m, at, 1.0);
+        for i in 0..HUSH.len() {
+            let act = Some(Act::HushFor(1, i));
+            let r = items.iter().find(|i| i.act == act).unwrap().rect;
+            let hit = hit(&items, r.x + r.w / 2.0, r.y + r.h / 2.0).unwrap();
+            assert_eq!(items[hit].act, act);
+            let under = items.iter().any(|i| {
+                matches!(i.look, Look::Message { .. }) && i.rect.cut(&r).h * i.rect.cut(&r).w > 0.0
+            });
+            assert!(!under);
+        }
+    }
+
+    #[test]
+    fn a_quiet_app_says_it_without_the_mouse_and_can_come_back() {
+        let at = Rect::new(0.0, 0.0, 412.0, 700.0);
+        let mut m = Model::new();
+        m.notes = vec![group("A", 1)];
+        m.shower = Shower::Kraken;
+        m.quiet.apps = vec![kraken_core::quiet::App {
+            id: "A".into(),
+            name: "A".into(),
+            until: Until::Always,
+        }];
+        let (items, _) = note_items(&m, at, 1.0);
+        assert!(items.iter().any(|i| i.look == Look::Tiny(BELL_OFF)));
+        m.hush = Some("A".into());
+        let (items, _) = note_items(&m, at, 1.0);
+        let has = acts(&items);
+        assert!(has.contains(&Act::Unhush(0)) && !has.contains(&Act::HushFor(0, 0)));
+    }
+
+    #[test]
+    fn with_the_island_off_nothing_offers_silence() {
+        let mut m = full();
+        (m.over, m.hush) = (Some(0), Some("A".into()));
+        let has = |m: &Model| {
+            let all = acts(&main_page(m, inside(1400.0), 1.0).items);
+            all.iter()
+                .any(|a| matches!(a, Act::Hush(_) | Act::HushFor(..) | Act::Quiet))
+        };
+        assert!(!has(&m));
+        m.shower = Shower::Kraken;
+        assert!(has(&m));
     }
 
     #[test]

@@ -2,6 +2,19 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.15.0 (2027-01-01)
+
+### Novo
+- Silenciar um app: com o mouse nas notificações dele aparece uma setinha, que abre 1 hora, Hoje (até meia-noite) e Sempre. Quem está silenciado mostra um sino riscado o tempo todo, e Desfazer traz o app de volta.
+- Não perturbe, no bloco Conexão: um toque liga até a pessoa desligar. A página dele tem 1 hora e até as 8h da manhã, e a lista dos apps silenciados, também dos que não têm notificação na hora.
+- O que chega em silêncio não aparece na ilha nem toca, mas fica guardado nas notificações da Central. A escolha continua valendo depois de reiniciar o PC.
+- Se o não perturbe foi ligado no próprio Windows, o botão aparece aceso e também desliga ele.
+
+Os dois precisam da ilha ligada: é ela que mostra as notificações. Com ela desligada, os botões não aparecem.
+
+### Corrigido
+- A lista dos apps ao fundo podia derrubar o Kraken ao ler os ícones, se outra parte terminasse de usar o mesmo recurso do Windows naquele instante. Visto nos testes, não no uso.
+
 ## 0.14.0 (2026-12-29)
 
 ### Novo
