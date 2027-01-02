@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kraken_core::info;
+use kraken_core::quiet::{self, Shower};
 use kraken_core::win::WideStr;
 use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
@@ -76,6 +77,8 @@ enum Word {
     Rang,
     /// The focus mode changed, by Windows, by the user or by us.
     Focus,
+    /// The person changed who stays quiet, in the Central.
+    Quiet,
     Quit,
 }
 
@@ -112,6 +115,12 @@ unsafe extern "system" fn heard(
         });
     }
     0
+}
+
+fn quiet_changed() {
+    if let Some(b) = &*BELL.lock().unwrap_or_else(|e| e.into_inner()) {
+        let _ = b.send(Word::Quiet);
+    }
 }
 
 fn library(name: &str) -> Option<HMODULE> {
@@ -227,6 +236,15 @@ enum Mode {
     Windows,
 }
 
+impl Mode {
+    fn shower(self) -> Shower {
+        match self {
+            Mode::Island | Mode::Windows => Shower::Kraken,
+            Mode::Silence => Shower::Nothing,
+        }
+    }
+}
+
 /// Who shows the notifications after the focus mode changed to `now`.
 fn turn(mode: Mode, now: &str) -> Mode {
     match (mode, now) {
@@ -258,12 +276,14 @@ impl Notes {
     pub fn new(tell: HWND) -> Self {
         let (bell, hear) = channel();
         *BELL.lock().unwrap_or_else(|e| e.into_inner()) = Some(bell);
+        quiet::listen(Some(quiet_changed));
         let tell = tell.0 as isize;
         Notes(Some(std::thread::spawn(move || {
             with_com(|| {
                 if let Err(e) = follow(tell, &hear) {
                     info!("ilha: sem as notificações ({e})");
                 }
+                quiet::set_shower(Shower::Nobody);
                 give_back();
             })
         })))
@@ -272,6 +292,7 @@ impl Notes {
 
 impl Drop for Notes {
     fn drop(&mut self) {
+        quiet::listen(None);
         let bell = BELL.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(b) = bell {
             let _ = b.send(Word::Quit);
@@ -308,12 +329,14 @@ fn follow(tell: isize, hear: &Receiver<Word>) -> Result<()> {
         _ => Mode::Silence,
     };
     info!("ilha: notificações ligadas ({mode:?})");
+    quiet::set_shower(mode.shower());
     let mut icons = HashMap::new();
     loop {
-        let (mut rang, mut changed) = (false, false);
+        let (mut rang, mut changed, mut asked) = (false, false, false);
         match hear.recv_timeout(CHECK) {
             Ok(Word::Rang) => rang = true,
             Ok(Word::Focus) => changed = true,
+            Ok(Word::Quiet) => asked = true,
             Err(RecvTimeoutError::Timeout) => {}
             Ok(Word::Quit) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -321,6 +344,7 @@ fn follow(tell: isize, hear: &Receiver<Word>) -> Result<()> {
             match w {
                 Word::Rang => rang = true,
                 Word::Focus => changed = true,
+                Word::Quiet => asked = true,
                 Word::Quit => return Ok(()),
             }
         }
@@ -334,14 +358,34 @@ fn follow(tell: isize, hear: &Receiver<Word>) -> Result<()> {
                 info!("ilha: notificações agora em {mode:?}");
             }
         }
+        if asked {
+            match mode {
+                // Who uses the silence of kraken wants the island, not the balloons.
+                Mode::Windows => mode = take(),
+                // The answer of Windows comes as a change of the focus mode.
+                Mode::Silence if quiet::woken() => {
+                    let _ = set_focus(FREE);
+                }
+                _ => {
+                    quiet::woken();
+                }
+            }
+        }
+        quiet::set_shower(mode.shower());
         let new = fresh(&listener, &mut known)?;
         if mode == Mode::Island {
+            let mut loud = None;
             for n in &new {
+                let id = app_of(n).unwrap_or_default();
+                if quiet::hushed(&id) {
+                    continue;
+                }
                 if let Ok(note) = read(n, &mut icons) {
                     alert(tell, Alert::Message(note));
                 }
+                loud = Some(n);
             }
-            if let Some(n) = new.last() {
+            if let Some(n) = loud {
                 ring(n.Id()?);
             }
         }
@@ -383,9 +427,13 @@ fn fresh(
 
 type Icons = HashMap<String, Option<Arc<Cover>>>;
 
+fn app_of(n: &UserNotification) -> Result<String> {
+    Ok(n.AppInfo()?.AppUserModelId()?.to_string_lossy())
+}
+
 fn read(n: &UserNotification, icons: &mut Icons) -> Result<Note> {
     let app = n.AppInfo()?;
-    let id = app.AppUserModelId()?.to_string_lossy();
+    let id = app_of(n)?;
     let name = app.DisplayInfo()?.DisplayName()?.to_string_lossy();
     let mut lines = Vec::new();
     for b in n.Notification()?.Visual()?.Bindings()? {

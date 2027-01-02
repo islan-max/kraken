@@ -13,6 +13,7 @@ use kraken_dock::actions;
 use kraken_dock::apps::AppGroup;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -151,6 +152,11 @@ pub fn spawn(notify: HWND) {
     let _ = std::thread::Builder::new()
         .name("central-apps".into())
         .spawn(move || {
+            // The icons are read through COM. Without this the thread would live on the one
+            // another thread started, which can end in the middle of the reading.
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
             let apps = running();
             // The icons of who was already open when kraken started: asked for once, so that a
             // click here is the click on the icon.
@@ -159,6 +165,7 @@ pub fn spawn(notify: HWND) {
             *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(apps);
             unsafe {
                 let _ = PostMessageW(Some(HWND(tell as *mut _)), WM_APPS, WPARAM(0), LPARAM(0));
+                CoUninitialize();
             }
         });
 }

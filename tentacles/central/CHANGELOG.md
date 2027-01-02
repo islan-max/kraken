@@ -2,6 +2,35 @@
 
 A Central tem versão própria, separada da do Kraken. O número do meio sobe quando algo muda para quem usa, e o último quando é só correção.
 
+## 0.16.0 (2027-01-02)
+
+### Novo
+- Editar o painel: o botão Editar, no bloco PC, abre a própria tela principal em edição. Botões e blocos mudam de lugar arrastando, e um botão pode ir para outro bloco. O resto abre espaço na hora.
+- Tamanho: um toque num botão troca entre redondo e largo, com o estado escrito ao lado do nome. Conexão, Barras, Tela e PC podem ter meia largura ou a linha inteira.
+- Esconder: no menos de cada um, ou arrastando para Escondidos, embaixo. Dali tudo volta com um toque ou arrastando. Padrão desfaz tudo, e pergunta antes.
+- O que foi escondido não some da barra de cima: o clique nela abre a página dele.
+
+O botão Editar não dá para esconder, e as notificações ficam sempre no fim, com o espaço que sobrar. Quem não editar nada vê o painel igual ao de antes, só com o botão novo no lugar que estava vazio.
+
+## 0.15.1 (2027-01-01)
+
+### Corrigido
+- Sempre e Desfazer ficam no mesmo lugar, e um clique duplo num fazia também o outro. Agora só o primeiro clique vale.
+- Silenciar por 1 hora tarde da noite diz "até 00:30", e não mais "até amanhã às 00:30".
+
+## 0.15.0 (2027-01-01)
+
+### Novo
+- Silenciar um app: com o mouse nas notificações dele aparece uma setinha, que abre 1 hora, Hoje (até meia-noite) e Sempre. Quem está silenciado mostra um sino riscado o tempo todo, e Desfazer traz o app de volta.
+- Não perturbe, no bloco Conexão: um toque liga até a pessoa desligar. A página dele tem 1 hora e até as 8h da manhã, e a lista dos apps silenciados, também dos que não têm notificação na hora.
+- O que chega em silêncio não aparece na ilha nem toca, mas fica guardado nas notificações da Central. A escolha continua valendo depois de reiniciar o PC.
+- Se o não perturbe foi ligado no próprio Windows, o botão aparece aceso e também desliga ele.
+
+Os dois precisam da ilha ligada: é ela que mostra as notificações. Com ela desligada, os botões não aparecem.
+
+### Corrigido
+- A lista dos apps ao fundo podia derrubar o Kraken ao ler os ícones, se outra parte terminasse de usar o mesmo recurso do Windows naquele instante. Visto nos testes, não no uso.
+
 ## 0.14.0 (2026-12-29)
 
 ### Novo

@@ -7,10 +7,11 @@ use kraken_dock::gpu::{self, WindowTarget, color, rect, solid, upload};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ,
-    D2D1_BITMAP_OPTIONS_TARGET, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_DASH_STYLE_DASH, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
-    D2D1_MAP_OPTIONS_READ, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    ID2D1DeviceContext, ID2D1SolidColorBrush,
+    D2D1_MAP_OPTIONS_READ, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory,
+    ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -22,7 +23,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::core::Result;
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::notify::Icon;
 use crate::ui::{self, Item, Look, Mark, Rect};
@@ -130,6 +131,8 @@ struct Fonts {
     /// Two lines, cut with dots.
     body: IDWriteTextFormat,
     note: IDWriteTextFormat,
+    /// Under the name of a wide button.
+    sub: IDWriteTextFormat,
     percent: IDWriteTextFormat,
     icon: IDWriteTextFormat,
     icon_small: IDWriteTextFormat,
@@ -186,6 +189,7 @@ impl Fonts {
                 f
             },
             note: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 13.0, left)?,
+            sub: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 11.5, left)?,
             percent: make(TEXT, DWRITE_FONT_WEIGHT_NORMAL, 14.0, right)?,
             icon: make(ICONS, DWRITE_FONT_WEIGHT_NORMAL, 17.0, center)?,
             icon_small: make(ICONS, DWRITE_FONT_WEIGHT_NORMAL, 13.0, center)?,
@@ -231,13 +235,47 @@ pub fn choosing(
     Ok(())
 }
 
+/// What is the same in all the drawings of an open panel: made once, when it opens.
+pub struct Kit {
+    fonts: Fonts,
+    shadow: ID2D1Bitmap1,
+}
+
+impl Kit {
+    pub fn new(ctx: &ID2D1DeviceContext, l: &Layout) -> Result<Self> {
+        let small = |v: f32| (v / SHADOW_SHRINK).round().max(1.0) as usize;
+        let (w, h) = (small(l.w), small(l.h));
+        let px = gpu::shadow_pixels(w, h, small(l.margin), l.panel.radius / SHADOW_SHRINK);
+        Ok(Kit {
+            fonts: Fonts::new(l.u)?,
+            shadow: upload(ctx, w, h, &px)?,
+        })
+    }
+}
+
 /// What changes from one drawing to the next.
 pub struct View<'a> {
     pub items: &'a [Item],
     pub hover: Option<usize>,
     pub areas: &'a [Rect],
     pub light: Option<Spotlight>,
+    pub ghost: Option<&'a Ghost>,
 }
+
+/// What the person drags: over everything, a little bigger and away from where it was.
+pub struct Ghost {
+    pub sheet: Rect,
+    pub radius: f32,
+    pub items: Vec<Item>,
+    pub by: (f32, f32),
+}
+
+const GHOST_SIZE: f32 = 1.04;
+const GHOST_ALPHA: f32 = 0.9;
+/// What is only to be seen, while the panel is arranged.
+const FAINT: f32 = 0.45;
+/// The small button over another.
+const BADGE: [u8; 3] = [0xe9, 0xe9, 0xe9];
 
 /// The light that blinks over what the person asked for in the top bar.
 pub struct Spotlight {
@@ -269,36 +307,32 @@ fn dots(dw: &IDWriteFactory, f: &IDWriteTextFormat) -> Result<()> {
 pub fn draw(
     win: &mut WindowTarget,
     ctx: &ID2D1DeviceContext,
-    l: &Layout,
+    (l, kit): (&Layout, &Kit),
     accent: [u8; 3],
     glass: bool,
     view: &View,
 ) -> Result<()> {
     win.frame(ctx, l.w as u32, l.h as u32, || {
-        scene(ctx, l, accent, glass, view)
+        scene(ctx, (l, kit), accent, glass, view)
     })
 }
 
 /// The picture itself, on whatever `ctx` is drawing to.
 pub fn scene(
     ctx: &ID2D1DeviceContext,
-    l: &Layout,
+    (l, kit): (&Layout, &Kit),
     accent: [u8; 3],
     glass: bool,
     view: &View,
 ) -> Result<()> {
     let u = l.u;
-    let small = |v: f32| (v / SHADOW_SHRINK).round().max(1.0) as usize;
-    let (sw, sh) = (small(l.w), small(l.h));
-    let px = gpu::shadow_pixels(sw, sh, small(l.margin), l.panel.radius / SHADOW_SHRINK);
-    let shadow = upload(ctx, sw, sh, &px)?;
-    let fonts = Fonts::new(u)?;
+    let fonts = &kit.fonts;
     unsafe {
         // The window is see-through: coloured text edges would look dirty.
         ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         ctx.Clear(Some(&color([0, 0, 0], 0.0)));
         ctx.DrawBitmap(
-            &shadow,
+            &kit.shadow,
             Some(&rect(0.0, 0.0, l.w, l.h)),
             1.0,
             D2D1_INTERPOLATION_MODE_LINEAR,
@@ -354,7 +388,7 @@ pub fn scene(
             if let Some(c) = &item.clip {
                 ctx.PushAxisAlignedClip(&rect(c.x, c.y, c.w, c.h), D2D1_ANTIALIAS_MODE_ALIASED);
             }
-            let drawn = item_draw(ctx, &fonts, item, hot, accent, u);
+            let drawn = item_draw(ctx, fonts, item, hot, accent, u);
             if item.clip.is_some() {
                 ctx.PopAxisAlignedClip();
             }
@@ -366,6 +400,26 @@ pub fn scene(
             let fill = solid(ctx, accent, LIGHT_ALPHA * s.level)?;
             ctx.FillRoundedRectangle(&shape, &fill);
             ctx.DrawRoundedRectangle(&shape, &solid(ctx, accent, s.level)?, w, None);
+        }
+        if let Some(g) = view.ghost {
+            let r = &g.sheet;
+            let middle = Vector2 {
+                x: r.x + r.w / 2.0,
+                y: r.y + r.h / 2.0,
+            };
+            // It does not go out of the panel.
+            let edge = rect(p.x, p.y, p.w, p.h);
+            ctx.PushAxisAlignedClip(&edge, D2D1_ANTIALIAS_MODE_ALIASED);
+            let grow = Matrix3x2::scale_around(GHOST_SIZE, GHOST_SIZE, middle);
+            ctx.SetTransform(&(grow * Matrix3x2::translation(g.by.0, g.by.1)));
+            let shape = rounded(r, g.radius * u);
+            ctx.FillRoundedRectangle(&shape, &solid(ctx, rgb(WINDOW_DARK_SOLID), GHOST_ALPHA)?);
+            ctx.DrawRoundedRectangle(&shape, &rim, line, None);
+            let mut all = g.items.iter();
+            let drawn = all.try_for_each(|i| item_draw(ctx, fonts, i, false, accent, u));
+            ctx.SetTransform(&Matrix3x2::identity());
+            ctx.PopAxisAlignedClip();
+            drawn?;
         }
         Ok(())
     }
@@ -454,7 +508,7 @@ fn toggle(ctx: &ID2D1DeviceContext, r: &Rect, on: bool, accent: [u8; 3], u: f32)
 }
 
 /// The icon of an app in the middle of `at`.
-fn picture(ctx: &ID2D1DeviceContext, icon: &Icon, at: &Rect, side: f32) {
+fn picture(ctx: &ID2D1DeviceContext, icon: &Icon, at: &Rect, side: f32, alpha: f32) {
     let n = crate::notify::ICON as usize;
     let Ok(bitmap) = upload(ctx, n, n, &icon.px) else {
         return;
@@ -464,7 +518,7 @@ fn picture(ctx: &ID2D1DeviceContext, icon: &Icon, at: &Rect, side: f32) {
         ctx.DrawBitmap(
             &bitmap,
             Some(&rect(x, y, side, side)),
-            1.0,
+            alpha,
             D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
             None,
             None,
@@ -482,6 +536,7 @@ pub fn photo(
     view: &View,
 ) -> Result<(u32, u32, Vec<u8>)> {
     let ctx = gpu::context(gpu)?;
+    let kit = Kit::new(&ctx, l)?;
     let (w, h) = (l.w as u32, l.h as u32);
     let size = D2D_SIZE_U {
         width: w,
@@ -492,7 +547,7 @@ pub fn photo(
         let target = make(D2D1_BITMAP_OPTIONS_TARGET)?;
         ctx.SetTarget(&target);
         ctx.BeginDraw();
-        let drawn = scene(&ctx, l, accent, false, view);
+        let drawn = scene(&ctx, (l, &kit), accent, false, view);
         ctx.EndDraw(None, None)?;
         ctx.SetTarget(None);
         drawn?;
@@ -518,6 +573,9 @@ fn item_draw(
     u: f32,
 ) -> Result<()> {
     let r = &item.rect;
+    // What is only to be seen is weaker, all of it alike.
+    let full = if item.faint { FAINT } else { 1.0 };
+    let solid = |ctx: &ID2D1DeviceContext, c: [u8; 3], a: f32| gpu::solid(ctx, c, a * full);
     let white = |a: f32| solid(ctx, [255, 255, 255], a);
     let ink = solid(ctx, INK, 1.0)?;
     let dim = solid(ctx, DIM, 1.0)?;
@@ -560,6 +618,50 @@ fn item_draw(
                 }
                 text(ctx, t, &f.tag, r, &ink);
             }
+            Look::Wide { name, sub } => {
+                let a = AREA_ALPHA + if hot { 0.05 } else { 0.0 };
+                ctx.FillRoundedRectangle(&rounded(r, r.h / 2.0), &white(a)?);
+                let line = |y: f32, h: f32| {
+                    let x = r.h + 8.0 * u;
+                    Rect::new(r.x + x, r.y + y * u, r.w - x - 10.0 * u, h * u)
+                };
+                text(ctx, name, &f.note, &line(5.0, 19.0), &ink);
+                text(ctx, sub, &f.sub, &line(23.0, 17.0), &dim);
+            }
+            Look::Handle => {
+                if hot {
+                    ctx.FillRoundedRectangle(&rounded(r, AREA_RADIUS * u), &white(0.03)?);
+                }
+            }
+            Look::Badge(more) => {
+                let c = circle(r, 10.0 * u);
+                let ground = if hot { [255; 3] } else { BADGE };
+                ctx.FillEllipse(&c, &solid(ctx, ground, 1.0)?);
+                let sign = solid(ctx, ON_ACCENT, 1.0)?;
+                let (x, y, half) = (c.point.x, c.point.y, 4.5 * u);
+                let at = |x, y| Vector2 { x, y };
+                ctx.DrawLine(at(x - half, y), at(x + half, y), &sign, 1.8 * u, None);
+                if *more {
+                    ctx.DrawLine(at(x, y - half), at(x, y + half), &sign, 1.8 * u, None);
+                }
+            }
+            Look::Slot(radius) => {
+                let factory: ID2D1Factory = ctx.GetFactory()?;
+                let dashes = D2D1_STROKE_STYLE_PROPERTIES {
+                    dashStyle: D2D1_DASH_STYLE_DASH,
+                    ..Default::default()
+                };
+                let dashes = factory.CreateStrokeStyle(&dashes, None)?;
+                let line = (1.2 * u).max(1.0);
+                let shape = rounded(&r.inset(line / 2.0), radius * u - line / 2.0);
+                ctx.DrawRoundedRectangle(&shape, &white(0.28)?, line, &dashes);
+            }
+            Look::Go(label) => {
+                let ground = if hot { accent.map(lighter) } else { accent };
+                let shape = rounded(r, r.h / 2.0);
+                ctx.FillRoundedRectangle(&shape, &solid(ctx, ground, 1.0)?);
+                text(ctx, label, &f.small_center, r, &solid(ctx, ON_ACCENT, 1.0)?);
+            }
             Look::Pillar { level, label } => {
                 let shape = rounded(r, AREA_RADIUS * u);
                 let up = r.h * level.clamp(0.0, 1.0);
@@ -595,7 +697,7 @@ fn item_draw(
                 let g = Rect::new(r.x, r.y, r.h * 1.1, r.h);
                 match icon {
                     _ if *muted => glyph(ctx, f, ui::VOLUME_OFF, &g, true, &ink),
-                    Some(i) => picture(ctx, i, &g, 22.0 * u),
+                    Some(i) => picture(ctx, i, &g, 22.0 * u, full),
                     None => glyph(ctx, f, ui::VOLUME, &g, true, &ink),
                 }
                 let t = Rect::new(r.x + g.w + 6.0 * u, r.y, r.w - g.w - 72.0 * u, r.h);
@@ -615,7 +717,7 @@ fn item_draw(
                 }
                 let g = Rect::new(r.x, r.y + 5.0 * u, r.w, 36.0 * u);
                 match icon {
-                    Some(i) => picture(ctx, i, &g, 34.0 * u),
+                    Some(i) => picture(ctx, i, &g, 34.0 * u, full),
                     None => glyph(ctx, f, ui::APP, &g, false, &ink),
                 }
                 let t = Rect::new(r.x + 2.0 * u, r.y + 43.0 * u, r.w - 4.0 * u, 16.0 * u);
@@ -637,7 +739,7 @@ fn item_draw(
                 }
                 if let Some(i) = icon {
                     let g = Rect::new(r.x + 6.0 * u, r.y, 28.0 * u, r.h);
-                    picture(ctx, i, &g, 26.0 * u);
+                    picture(ctx, i, &g, 26.0 * u, full);
                 }
                 let sw = if side.len() > 12 { 170.0 } else { 80.0 } * u;
                 let t = Rect::new(r.x + 44.0 * u, r.y, r.w - 52.0 * u - sw, r.h);
@@ -730,7 +832,7 @@ fn item_draw(
                 }
                 let g = Rect::new(r.x + 6.0 * u, r.y, 28.0 * u, r.h);
                 match icon {
-                    Some(i) => picture(ctx, i, &g, 26.0 * u),
+                    Some(i) => picture(ctx, i, &g, 26.0 * u, full),
                     None => glyph(ctx, f, ui::APP, &g, false, &dim),
                 }
                 two_lines(
@@ -839,7 +941,7 @@ fn item_draw(
                     h: side,
                 };
                 if let Some(i) = icon {
-                    picture(ctx, i, &at, side);
+                    picture(ctx, i, &at, side, full);
                 }
                 let name = Rect {
                     x: at.x + side + 8.0 * u,
@@ -899,7 +1001,7 @@ fn item_draw(
                     );
                 }
             }
-            Look::Cross => {
+            Look::Cross | Look::Tiny(_) => {
                 if hot {
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
@@ -914,7 +1016,11 @@ fn item_draw(
                     );
                 }
                 let faint = solid(ctx, INK, 0.6)?;
-                glyph(ctx, f, '\u{E711}', r, true, &faint);
+                let c = match &item.look {
+                    Look::Tiny(c) => *c,
+                    _ => '\u{E711}',
+                };
+                glyph(ctx, f, c, r, true, &faint);
             }
             Look::Empty(s) => {
                 text(ctx, s, &f.small_center, r, &dim);

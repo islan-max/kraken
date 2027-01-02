@@ -30,10 +30,11 @@ fn main() -> windows::core::Result<()> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     // A flag written wrong must not turn on a whole second Central.
-    const FLAGS: [&str; 7] = [
+    const FLAGS: [&str; 8] = [
         "--sair",
         "--com-gpu",
         "--com-bandeja",
+        "--com-ilha",
         "--sem-notificacoes",
         "--sondar",
         "--ler",
@@ -116,6 +117,10 @@ fn main() -> windows::core::Result<()> {
     let hears = std::env::args().any(|a| a == "--com-bandeja");
     if hears {
         kraken_dock::progress::start(|| {});
+    }
+    // `--com-ilha`: offers what needs the island (silence), as if it were here.
+    if std::env::args().any(|a| a == "--com-ilha") {
+        kraken_core::quiet::set_shower(kraken_core::quiet::Shower::Kraken);
     }
     let mut central = kraken_central::Central;
     central.enable()?;
